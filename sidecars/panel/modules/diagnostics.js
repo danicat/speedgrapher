@@ -746,6 +746,7 @@ export function computeBlockDiagnostics(block, blockIdx) {
     !block ||
     block.type === 'frontmatter' ||
     block.type === 'code' ||
+    block.type === 'table' ||
     block.type === 'hr' ||
     block.type === 'image' ||
     block.type === 'math'
@@ -773,11 +774,8 @@ export function computeBlockDiagnostics(block, blockIdx) {
     return null;
   }
 
-  const sentenceMatches = stripped.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [stripped];
-  let sentenceCount = Math.max(
-    1,
-    sentenceMatches.filter((s) => /[a-zA-Z0-9]/.test(s)).length
-  );
+  const termMatches = stripped.match(/[.!?]+["'”’)\]*_]*(?:\s+|$)/g);
+  let sentenceCount = Math.max(1, termMatches ? termMatches.length : 1);
   let wordCount = words.length;
   let complexWords = 0;
   for (const w of words) {

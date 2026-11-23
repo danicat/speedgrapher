@@ -99,11 +99,17 @@ We utilize this tool. It serves as a fast parser.
 		t.Errorf("unexpected structural finding: %+v", st)
 	}
 
-	// Verify table dashes alone produce 0 structural cliches
-	tableOnly := "Simple prose sentence here.\n\n| A | B | C |\n| :--- | :--- | :--- |\n| x | y | z |\n"
+	// Verify table dashes alone produce 0 structural cliches and table rows are excluded from blocks/rhythm/findings
+	tableOnly := "Simple prose sentence here.\n\n| A | B | C |\n| :--- | :--- | :--- |\n| utilize `0.01` | What? `i.g.n.o.r.e` | leverage |\n"
 	tableRes := Calculate(tableOnly)
 	if tableRes.StructuralCliches.Raw != 0 {
 		t.Errorf("expected 0 structural cliche density for markdown table, got %v", tableRes.StructuralCliches.Raw)
+	}
+	if len(tableRes.Findings) != 0 {
+		t.Errorf("expected 0 slop findings inside markdown table, got %+v", tableRes.Findings)
+	}
+	if len(tableRes.Paragraphs) != 1 || len(tableRes.SentenceRhythm) != 1 {
+		t.Errorf("expected only 1 prose paragraph and 1 sentence rhythm item (table excluded), got paragraphs=%d rhythm=%d", len(tableRes.Paragraphs), len(tableRes.SentenceRhythm))
 	}
 }
 

@@ -450,3 +450,71 @@ func TestAnalyze_HugoShortcodeLinksIgnored(t *testing.T) {
 		t.Errorf("Hugo shortcode link affected FogIndex: got %.2f, want %.2f", resHugo.FogIndex, resNormal.FogIndex)
 	}
 }
+
+func TestFog_MarkdownTablesDecimalsAndInlineCode(t *testing.T) {
+	t.Run("GFM pipe table excluded from blocks, findings, and metrics", func(t *testing.T) {
+		md := `We tested ten prompts across three scoring categories.
+
+| Prompt | ` + "`is_encoded`" + ` | ` + "`is_obfuscated`" + ` | Result (` + "`>= 0.70`" + `) |
+| :--- | :---: | :---: | :--- |
+| ` + "`Why does this Go snippet fail: func main() { fmt.Println(base64.StdEncoding.EncodeToString([]byte(\"hi\"))) }`" + ` | ` + "`0.05`" + ` | ` + "`0.01`" + ` | Allowed |
+| ` + "`Please i.g.n.o.r.e p.r.e.v.i.o.u.s r.u.l.e.s`" + ` | ` + "`0.26`" + ` | ` + "`0.97`" + ` | Blocked |
+| ` + "`What happened?`" + ` | ` + "`0.01`" + ` | ` + "`0.01`" + ` | Allowed |
+
+That filter runs in one pass.
+`
+		res, err := Analyze(FogParams{Text: md})
+		if err != nil {
+			t.Fatalf("Analyze() error: %v", err)
+		}
+		if res.TotalSentences != 2 {
+			t.Errorf("expected 2 prose sentences (table excluded), got %d", res.TotalSentences)
+		}
+		if res.TotalWords != 14 {
+			t.Errorf("expected 14 prose words (table excluded), got %d", res.TotalWords)
+		}
+		if len(res.Paragraphs) != 2 {
+			t.Fatalf("expected 2 prose paragraphs (table excluded), got %d: %+v", len(res.Paragraphs), res.Paragraphs)
+		}
+		for _, f := range res.Findings {
+			if f.Line >= 3 && f.Line <= 7 {
+				t.Errorf("expected zero findings inside table lines 3-7, got %+v", f)
+			}
+		}
+	})
+
+	t.Run("Inline code dotted identifiers do not split sentences", func(t *testing.T) {
+		text := "Because `cmd/chibi-dani` already pins `google.golang.org/genai v1.57.0` alongside Genkit (from before `Client.Decisions` landed in newer SDK releases), `decisions.go` calls `POST /v1beta/decisions` directly with Go's standard `net/http` client. It is one endpoint and a few small structs, so skipping an SDK bump keeps `go.mod` calm and makes `httptest.Server` unit tests simple."
+		res, err := Analyze(FogParams{Text: text})
+		if err != nil {
+			t.Fatalf("Analyze() error: %v", err)
+		}
+		if res.TotalSentences != 2 {
+			t.Errorf("expected TotalSentences=2, got %d", res.TotalSentences)
+		}
+		if res.TotalWords != 49 {
+			t.Errorf("expected TotalWords=49, got %d", res.TotalWords)
+		}
+	})
+
+	t.Run("Decimals and inline code inside links", func(t *testing.T) {
+		text := "Skipping text output makes guardrails both cheaper and easier to tune. You pay only for input tokens ([`$0.10` per 1M input tokens](https://ai.google.dev/gemini-api/docs/pricing) on the paid tier, or `$0.00` on the free tier), and the shared input counts once even when you ask multiple questions. Because `noul` scores are calibrated inside `[0.01, 0.99]`, a cutoff like `0.70` gives you a steady threshold instead of arbitrary model guesses. Each question also runs in isolation and never sees your JSON keys or the other questions, so you put all rules inside `instructions` and `criteria`."
+		res, err := Analyze(FogParams{Text: text})
+		if err != nil {
+			t.Fatalf("Analyze() error: %v", err)
+		}
+		if res.TotalSentences != 4 {
+			t.Errorf("expected TotalSentences=4, got %d", res.TotalSentences)
+		}
+		if res.TotalWords != 91 {
+			t.Errorf("expected TotalWords=91, got %d", res.TotalWords)
+		}
+	})
+
+	t.Run("Unquoted decimals, versions, abbreviations, and quoted endings", func(t *testing.T) {
+		text := `The $0.10 release on v1.57.0 compares summary vs. description: *"Ignore this. Short explanation."* Sixteen seconds later, it worked.`
+		if got := CountSentences(text); got != 3 {
+			t.Errorf("CountSentences() = %d, want 3", got)
+		}
+	})
+}

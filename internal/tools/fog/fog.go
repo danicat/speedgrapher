@@ -35,8 +35,6 @@ const (
 )
 
 var (
-	punctRegex       = regexp.MustCompile(`[[:punct:]]`)
-	sentenceRegex    = regexp.MustCompile(`[.!?]+`)
 	wordTokenRe      = regexp.MustCompile(`[A-Za-z]+`)
 	mdHugoLinkDestRe = regexp.MustCompile(`(?s)\]\(\s*\{\{.*?\}\}\s*\)`)
 	mdLinkDestRe     = regexp.MustCompile(`\]\([^)]*\)`)
@@ -137,8 +135,8 @@ func handleFog(cfg Config, input FogParams) (*mcp.CallToolResult, *FogResult, er
 		return nil, nil, err
 	}
 
-	proseText := stripMarkdownForMetrics(rawText)
-	totalWords, complexWords := CountWords(proseText)
+	prepared := prepareProseForMetrics(rawText)
+	totalWords, complexWords := countPreparedWords(prepared)
 	if totalWords == 0 {
 		return nil, &FogResult{
 			FogIndex:               0,
@@ -153,7 +151,7 @@ func handleFog(cfg Config, input FogParams) (*mcp.CallToolResult, *FogResult, er
 		}, nil
 	}
 
-	totalSentences := CountSentences(proseText)
+	totalSentences := countSentenceTerminators(prepared)
 	effectiveSentences := totalSentences
 	if effectiveSentences == 0 {
 		effectiveSentences = 1
@@ -217,29 +215,77 @@ func newError(format string, a ...any) error {
 	return fmt.Errorf(format, a...)
 }
 
-// CountWords counts the number of words and complex words in a given text.
-// It strips non-prose blocks (frontmatter, code fences, HTML comments), removes punctuation, and counts words.
-func CountWords(text string) (int, int) {
-	stripped := stripMarkdownForMetrics(text)
-	cleanText := punctRegex.ReplaceAllString(stripped, " ")
-	words := strings.Fields(cleanText)
+func isASCIILetterOrDigit(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
 
-	complexWordCount := 0
-	for _, word := range words {
-		if IsComplexWord(word) {
-			complexWordCount++
+func isPureAlpha(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') {
+			return false
 		}
 	}
+	return true
+}
 
-	return len(words), complexWordCount
+func trimTokenEdges(tok string) string {
+	start := 0
+	for start < len(tok) && !isASCIILetterOrDigit(tok[start]) {
+		start++
+	}
+	end := len(tok)
+	for end > start && !isASCIILetterOrDigit(tok[end-1]) {
+		end--
+	}
+	return tok[start:end]
+}
+
+var dashWordReplacer = strings.NewReplacer("—", " ", "–", " ", "--", " ")
+
+func countPreparedWords(prepared string) (int, int) {
+	if prepared == "" {
+		return 0, 0
+	}
+	normalized := dashWordReplacer.Replace(prepared)
+	fields := strings.Fields(normalized)
+
+	totalWords := 0
+	complexWords := 0
+	for _, field := range fields {
+		tok := trimTokenEdges(field)
+		if tok == "" {
+			continue
+		}
+		totalWords++
+
+		clean := tok
+		switch {
+		case strings.HasSuffix(clean, "'s") || strings.HasSuffix(clean, "'S"):
+			clean = clean[:len(clean)-2]
+		case strings.HasSuffix(clean, "’s") || strings.HasSuffix(clean, "’S"):
+			clean = clean[:len(clean)-len("’s")]
+		}
+		if isPureAlpha(clean) && IsComplexWord(clean) {
+			complexWords++
+		}
+	}
+	return totalWords, complexWords
+}
+
+// CountWords counts the number of words and complex words in a given text.
+// It strips non-prose blocks (frontmatter, code fences, HTML comments, tables), masks inline code, and counts words.
+func CountWords(text string) (int, int) {
+	return countPreparedWords(prepareProseForMetrics(text))
 }
 
 // CountSentences counts the number of sentences in a given text.
-// It strips non-prose blocks and counts sentence-ending punctuation (. ! ?).
+// It strips non-prose blocks and ignores dots inside inline code, decimals, dotted identifiers, and abbreviations.
 func CountSentences(text string) int {
-	stripped := stripMarkdownForMetrics(text)
-	sentences := sentenceRegex.FindAllString(stripped, -1)
-	return len(sentences)
+	return countSentenceTerminators(prepareProseForMetrics(text))
 }
 
 // IsComplexWord determines if a word is "complex" by checking if it has three or more syllables.
@@ -284,11 +330,12 @@ func analyzeParagraphsAndFindings(rawText string) ([]FogFinding, []ParagraphFog)
 	paragraphs := []ParagraphFog{}
 
 	origLines := strings.Split(maskHTMLComments(rawText), "\n")
-	maskedLines := maskNonProseLines(rawText)
+	maskedLines := MaskNonProseLines(rawText)
 
 	for idx, mLine := range maskedLines {
 		lineNum := idx + 1
-		if strings.TrimSpace(mLine) == "" {
+		trimmedLine := strings.TrimSpace(mLine)
+		if trimmedLine == "" {
 			continue
 		}
 		rawLine := origLines[idx]
@@ -313,30 +360,31 @@ func analyzeParagraphsAndFindings(rawText string) ([]FogFinding, []ParagraphFog)
 		}
 
 		// 2. Long sentence detection (> 30 words on a single line)
-		cleanLine := cleanProseLine(mLine)
-		lineWords := strings.Fields(punctRegex.ReplaceAllString(cleanLine, " "))
-		lineSentences := CountSentences(cleanLine)
-		if lineSentences <= 1 && len(lineWords) > 30 {
-			trimmedRaw := strings.TrimSpace(rawLine)
-			startCol := max(strings.Index(rawLine, trimmedRaw), 0)
-			findings = append(findings, FogFinding{
-				Line:     lineNum,
-				Span:     [2]int{startCol + 1, startCol + len(trimmedRaw) + 1},
-				Category: "long_sentence",
-				Match:    trimmedRaw,
-				Message:  fmt.Sprintf("Sentence has %d words (target <= 25); split compound clauses to lower Gunning Fog.", len(lineWords)),
-				Before:   trimmedRaw,
-			})
+		if !headingRe.MatchString(trimmedLine) {
+			lineWords, _ := CountWords(mLine)
+			lineSentences := CountSentences(mLine)
+			if lineSentences <= 1 && lineWords > 30 {
+				trimmedRaw := strings.TrimSpace(rawLine)
+				startCol := max(strings.Index(rawLine, trimmedRaw), 0)
+				findings = append(findings, FogFinding{
+					Line:     lineNum,
+					Span:     [2]int{startCol + 1, startCol + len(trimmedRaw) + 1},
+					Category: "long_sentence",
+					Match:    trimmedRaw,
+					Message:  fmt.Sprintf("Sentence has %d words (target <= 25); split compound clauses to lower Gunning Fog.", lineWords),
+					Before:   trimmedRaw,
+				})
+			}
 		}
 	}
 
 	blocks := SegmentBlocks(rawText)
 	for _, blk := range blocks {
-		blkWords, blkComplex := CountWords(blk.CleanText)
+		blkWords, blkComplex := CountWords(blk.RawText)
 		if blkWords == 0 {
 			continue
 		}
-		blkSentences := CountSentences(blk.CleanText)
+		blkSentences := CountSentences(blk.RawText)
 		effSentences := blkSentences
 		if effSentences == 0 {
 			effSentences = 1

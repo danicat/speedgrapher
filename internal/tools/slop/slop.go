@@ -155,11 +155,6 @@ var (
 	lexicalSlopRegex    = buildLexicalRegex()
 	structuralRegex     = regexp.MustCompile(strings.Join(append(clichePatterns, analogyBridges...), "|"))
 	bridgeRegexes       = buildBridgeRegexes()
-	frontmatterRegex    = regexp.MustCompile(`(?m)\A(?:\s*\n)*(?:---[\s\S]*?^(?:---|\.\.\.)|\+\+\+[\s\S]*?^\+\+\+)`)
-	codeBlockRegex      = regexp.MustCompile("(?s)(?:```[\\s\\S]*?```|~~~[\\s\\S]*?~~~)")
-	htmlCommentRegex    = regexp.MustCompile(`(?s)<!--.*?-->`)
-	mdTableSepRegex     = regexp.MustCompile(`(?m)^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$`)
-	hrLineRegex         = regexp.MustCompile(`^(?:\*\s*){3,}$|^(?:-\s*){3,}$|^(?:_\s*){3,}$`)
 	mdHugoImageRegex    = regexp.MustCompile(`(?s)!\[([^\]]*)\]\(\s*\{\{.*?\}\}\s*\)`)
 	mdHugoLinkRegex     = regexp.MustCompile(`(?s)\[([^\]]+)\]\(\s*\{\{.*?\}\}\s*\)`)
 	mdHugoLinkURLSpanRe = regexp.MustCompile(`(?s)\]\(\s*\{\{.*?\}\}\s*\)`)
@@ -170,7 +165,6 @@ var (
 	shortcodeRegex      = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
 	htmlTagRegex        = regexp.MustCompile(`(?s)<[^>]*>`)
 	nonAlphaNumRegex    = regexp.MustCompile(`(?i)[^a-z0-9\s]`)
-	sentenceSplitRe     = regexp.MustCompile(`[.!?]+(?:\s+|$)`)
 	multiSpaceCollapse  = regexp.MustCompile(`\s{2,}`)
 	cliFlagRegex        = regexp.MustCompile(`(?:^|[\s"'` + "`" + `])--[a-zA-Z0-9]`)
 
@@ -402,10 +396,6 @@ func maskPreserveNewlines(s string) string {
 	return b.String()
 }
 
-func maskHTMLComments(raw string) string {
-	return htmlCommentRegex.ReplaceAllStringFunc(raw, maskPreserveNewlines)
-}
-
 func maskInlineSpans(line string) string {
 	masked := inlineCodeRegex.ReplaceAllStringFunc(line, func(m string) string {
 		return strings.Repeat(" ", len(m))
@@ -537,58 +527,12 @@ func sentenceHasAnalogyTarget(text string) bool {
 
 func extractFindings(rawText string) []SlopFinding {
 	var findings []SlopFinding
-	maskedComments := maskHTMLComments(rawText)
 	origLines := strings.Split(rawText, "\n")
-	lines := strings.Split(maskedComments, "\n")
+	maskedLines := fog.MaskNonProseLines(rawText)
 
-	inFrontmatter := false
-	frontmatterDelim := ""
-	inFence := false
-	fenceMarker := ""
-	seenContent := false
-
-	for idx, rawLine := range lines {
+	for idx, rawLine := range maskedLines {
 		lineNum := idx + 1
-		trimmed := strings.TrimSpace(rawLine)
-
-		if !seenContent && trimmed == "" {
-			continue
-		}
-		if !seenContent && idx == 0 && (trimmed == "---" || trimmed == "+++") {
-			inFrontmatter = true
-			frontmatterDelim = trimmed
-			seenContent = true
-			continue
-		}
-		seenContent = true
-
-		if inFrontmatter {
-			if trimmed == frontmatterDelim || (frontmatterDelim == "---" && trimmed == "...") {
-				inFrontmatter = false
-			}
-			continue
-		}
-
-		if !inFence {
-			if strings.HasPrefix(trimmed, "```") {
-				inFence = true
-				fenceMarker = "```"
-				continue
-			}
-			if strings.HasPrefix(trimmed, "~~~") {
-				inFence = true
-				fenceMarker = "~~~"
-				continue
-			}
-		} else {
-			if strings.HasPrefix(trimmed, fenceMarker) {
-				inFence = false
-				fenceMarker = ""
-			}
-			continue
-		}
-
-		if trimmed == "" || mdTableSepRegex.MatchString(rawLine) || hrLineRegex.MatchString(trimmed) {
+		if strings.TrimSpace(rawLine) == "" {
 			continue
 		}
 
@@ -651,16 +595,8 @@ func extractFindings(rawText string) []SlopFinding {
 func extractSentenceRhythm(blocks []fog.ProseBlock) []SentenceRhythmItem {
 	var rhythm []SentenceRhythmItem
 	for _, blk := range blocks {
-		if len(blk.CleanLines) == 0 {
-			continue
-		}
-		joined := strings.Join(blk.CleanLines, " ")
-		parts := sentenceSplitRe.Split(joined, -1)
-		for _, p := range parts {
-			pTrim := strings.TrimSpace(p)
-			if pTrim == "" {
-				continue
-			}
+		parts := fog.SplitBlockSentences(blk)
+		for _, pTrim := range parts {
 			wc := len(strings.Fields(nonAlphaNumRegex.ReplaceAllString(pTrim, "")))
 			if wc == 0 {
 				continue
@@ -712,14 +648,10 @@ func computeParagraphSlop(rawText string, findings []SlopFinding) ([]ParagraphSl
 			}
 		}
 
-		sentences := sentenceSplitRe.Split(blkText, -1)
+		sentences := fog.SplitBlockSentences(blk)
 		sentenceLengths := []int{}
 		var floatLens []float64
-		for _, s := range sentences {
-			sTrim := strings.TrimSpace(s)
-			if sTrim == "" {
-				continue
-			}
+		for _, sTrim := range sentences {
 			l := len(strings.Fields(nonAlphaNumRegex.ReplaceAllString(sTrim, "")))
 			if l > 0 {
 				sentenceLengths = append(sentenceLengths, l)
@@ -770,11 +702,8 @@ func computeParagraphSlop(rawText string, findings []SlopFinding) ([]ParagraphSl
 
 // Calculate computes the AI slop score for the given text.
 func Calculate(rawText string) SlopResult {
-	// Strip HTML comments, frontmatter (YAML/TOML), code blocks, markdown table separator lines, and markdown links
-	text := maskHTMLComments(rawText)
-	text = frontmatterRegex.ReplaceAllString(text, "")
-	text = codeBlockRegex.ReplaceAllString(text, "")
-	text = mdTableSepRegex.ReplaceAllString(text, "")
+	// Strip HTML comments, frontmatter (YAML/TOML), code blocks, horizontal rules, markdown tables, and markdown links
+	text := strings.Join(fog.MaskNonProseLines(rawText), "\n")
 	text = mdHugoImageRegex.ReplaceAllString(text, "$1")
 	text = mdHugoLinkRegex.ReplaceAllString(text, "$1")
 	text = mdImageRegex.ReplaceAllString(text, "$1")
@@ -810,7 +739,7 @@ func Calculate(rawText string) SlopResult {
 	fillerRatio := math.Round((fillerCount/totalW)*10000) / 10000
 
 	// 2. Structural Patterns
-	sentences := sentenceSplitRe.Split(text, -1)
+	sentences := fog.SplitSentences(text)
 	actualStructCount := 0.0
 	for _, s := range sentences {
 		sTrim := strings.TrimSpace(s)
