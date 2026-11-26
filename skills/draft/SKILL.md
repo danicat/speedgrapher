@@ -56,8 +56,9 @@ Every draft must serve both time-constrained human readers (*The Scanner*) and A
 ### C. Grounded Code Pedagogy (*Why* Before *How*)
 Code blocks are primary engineering evidence, not decorative padding:
 1. **Explain *Why* Before *How***: Introduce every code snippet by stating the constraint, failure mode, or design decision it solves *before* the code block appears. Never drop an unintroduced code block immediately below a heading.
-2. **Self-Contained & Idiomatic Snippets**: Keep examples focused, idiomatic for the target language, and runnable in principle. Strip repetitive boilerplate, but never omit error handling when error handling is part of the lesson.
+2. **Core Mechanism Over Boilerplate**: Show the essential API call or architectural pattern directly rather than plumbing, logging glue, or error-handling hacks. When explaining multiple points, pair short focused snippets with their corresponding bullets instead of dumping one long unreadable block. Keep inline code spans sparse inside prose so paragraphs read smoothly.
 3. **Highlight the Critical Mechanism**: After the code block, direct the reader's eye to the specific struct field, concurrency primitive, or syscall that makes the pattern work rather than narrating every line mechanically.
+4. **Show Real Artifacts in Full**: Display real prompts, system instructions, and encoded payloads in full inside blockquotes or fenced code blocks rather than truncating them inline inside a paragraph. Never invent placeholder examples or synthetic command outputs; every example must come from a real run.
 
 ### D. Canonical Citation Hygiene
 Anchor every tool, library, standard, and specification to its authoritative upstream source:
@@ -82,7 +83,9 @@ Prevent synthetic phrasing and status-signaling jargon during initial compositio
 | :--- | :--- | :--- |
 | **Zero Inflated Verbs & Nouns** | *delve*, *tapestry*, *landscape*, *paradigm*, *synergy*, *testament*, *beacon*, *catalyst*, *leverage*, *utilize*, *harness* | Use exact system nouns and direct verbs (*use*, *build*, *measure*, *parse*, *route*). |
 | **Zero Unverified Adjectives** | *robust*, *seamless*, *transformative*, *cutting-edge* | State the verifiable mechanism (*retries expired tokens automatically*, *processes 1.4 GB/s*). |
-| **Zero Negative Parallelisms** | *"It's not X — it's Y"*, *"Not X. Not Y. Just Z."*, *"The result? Devastating."* | Write a single affirmative cause-and-effect clause. |
+| **Zero Contrast Openers & Gotcha Hooks** | *"It's not X, it's Y"*, *"Not X. Not Y. Just Z."*, *"You don't need X"*, *"When teams need X, a common habit is Y"*, *"One detail catches people off guard"* | Pick up directly from the preceding section's segue and state the concrete mechanism affirmatively. |
+| **Zero Overselling & Single-Hero Focus** | Reaffirming a fact just stated (*"not on X, and it rejects X tokens"*), repeating a secondary version caveat everywhere, or injecting pricing/sales talk into a non-cost article | State a constraint or caveat once and move on; keep every section loyal to the article's primary thesis. |
+| **Zero Fake Examples, Opinions, or Unbacked Claims** | Placeholder JSON (`{"is_encoded": true, "confidence": 0.92}`), invented author opinions (*"What I really like"*, *"to my surprise"*, *"boring"*), or generalizing from one case | Use only verified real outputs, cite official docs/limitations for third-party behavior, and scope claims strictly to what was observed (*"this particular request"*). |
 | **Functional Precision vs. Jargon** | Undefined acronyms (*"E2E SLOs via eBPF CIL"*), noun stacks (*"orchestration layer validation methodology"*) | Expand unfamiliar acronyms on first use and convert noun stacks into active verbs (*"how the coordinator validates requests"*). |
 | **Controlled Punctuation & Lists** | Multiple em-dashes (`—`) per paragraph or mechanical `**Bold Keyword**: Description` listicles | Use commas, parentheses, or periods; use prose paragraphs or multi-column comparison tables. |
 | **Natural Voice Over Forced Active** | Contorting natural passive technical sentences into clumsy active ones (*"The runtime's execution engine performs packet dropping"*) | Keep clean passive voice when the object or state transition is the focus (*"Malformed packets are dropped at ingress"*). |
@@ -126,7 +129,7 @@ Linters are milestone quality checks, not generative targets. Run `speedgrapher`
 
 ## Operational Constraints
 
-- **Zero Silent Edits & Voice Integrity**: When iterating on or editing an existing user draft, never silently overwrite files on disk or sanitize the author's conversational voice. Present proposed improvements as line-indexed recommendations and wait for user sign-off.
+- **Zero Silent Edits, Live Comment Safety & Voice Integrity**: Never silently overwrite files on disk or sanitize the author's voice. Before editing any Markdown file, re-read the target range from disk so live `<!-- review(...) -->` comments in Speedgrapher are never erased, and never run concurrent edits on the same file. Present proposed improvements as line-indexed recommendations and wait for user sign-off.
 - **Strictly No Em Dashes**: Never use em dashes (`—` or `--`) as mid-sentence connectors. Break thoughts into clean, crisp sentences using periods, commas, or colons.
 - **Never Fabricate Technical Facts**: Do not invent CLI flags, package names, API signatures, or benchmark numbers. Verify every symbol against the workspace or official documentation.
 - **No Git Operations**: Never execute `git commit`, `git push`, or other git state changes.

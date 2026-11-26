@@ -42,12 +42,13 @@ Across **all writing stages** (ideating, drafting, readability copyediting, or p
 3. **Wait for Explicit Commands**: Always invite the user to choose which edits to apply (`"apply all"`, `"apply 1, 3"`, `"discuss 2"`, or `"reject"`). Never apply edits until the user signs off.
 4. **Preserve Authentic Cadence Over Rigid Style Guides**: Static linters (like Vale's Google style rules) are designed for formal product documentation, not personal essays or developer social posts. Never let a linter strip out the author's personality, contractions, internet terminology (e.g. "TL;DR"), exclamation marks, or conversational turns of phrase.
 5. **Strictly No Em Dashes**: Never use em dashes (`—` or `--`) as mid-sentence connectors. Break thoughts into clean, crisp sentences using periods, commas, or colons.
+6. **Protect Live Review Comments & Avoid Edit Races**: Before editing any Markdown file on disk, re-read the target line range fresh from disk so concurrent `<!-- review(...) -->` tags added in Speedgrapher are never overwritten. Never run parallel `edit_file` calls against the same file. When a file contains a user progress marker (such as `<!-- human writing stopped here ... -->`), never edit above it and pick up directly from the closing sentence above it.
 
 ## Analysis tools
 
 The `speedgrapher` server provides four tools. Always pass absolute file paths in the `path` field when you audit workspace files.
 
-The `fog` tool computes file and per-paragraph Gunning Fog readability scores from sentence length and words with three or more syllables. Aim for a score between **12 and 14**.
+The `fog` tool computes file and per-paragraph Gunning Fog readability scores from sentence length and words with three or more syllables. Aim for a score between **12 and 14** (neither oversimplified below 10 nor overly dense above 16).
 
 The `slop` tool scores text from 0 to 100 across four dimensions: structural clichés, lexical tells, filler words, and sentence rhythm variance. Keep scores **under 20**, and never over 25. Passive voice is not slop; keep natural passive phrasing when the actor is obvious or secondary instead of forcing awkward active rewrites.
 

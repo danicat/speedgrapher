@@ -6,7 +6,7 @@ This reference catalog accompanies [`skills/readability/SKILL.md`](../SKILL.md).
 
 ## 1. Status-Signaling Jargon vs. Functional Precision (HBR Framework)
 
-As demonstrated by Zachariah Brown, Eric M. Anicich, and Adam D. Galinsky in [*"Does Your Office Have a Jargon Problem?"*](https://hbr.org/2021/03/do-you-have-a-jargon-problem) (*Harvard Business Review*, March 2021), communicators experiencing lower status or evaluative insecurity compensate by packing text with abstract corporate buzzwords, bureaucratic nominalizations, and unexpanded acronyms to project competence—even though readers consistently find plain, concrete language clearer and more authoritative.
+As demonstrated by Zachariah Brown, Eric M. Anicich, and Adam D. Galinsky in [*"Does Your Office Have a Jargon Problem?"*](https://hbr.org/2021/03/do-you-have-a-jargon-problem) (*Harvard Business Review*, March 2021), communicators experiencing lower status or evaluative insecurity compensate by packing text with abstract corporate buzzwords, bureaucratic nominalizations, and unexpanded acronyms to project competence, even though readers consistently find plain, concrete language clearer and more authoritative.
 
 Use this table to separate **Functional Precision** (exact engineering primitives that must stay) from **Status-Signaling Jargon** (opaque abstractions that must be cut or expanded):
 
@@ -39,7 +39,7 @@ Large language models substitute concrete technical mechanisms with ornate spati
 
 ## 3. "Magic" Adverbs
 
-Models attach intensifying or minimizing adverbs to ordinary technical actions—either to manufacture drama (*quietly*, *deeply*, *fundamentally*) or to trivialize implementation effort (*merely*, *simply*):
+Models attach intensifying or minimizing adverbs to ordinary technical actions, either to manufacture drama (*quietly*, *deeply*, *fundamentally*) or to trivialize implementation effort (*merely*, *simply*):
 
 | Category | Pattern / Tell | Why It Weakens Technical Prose | Bad Example (❌) | Clean Human Rewrite (✅) |
 | :--- | :--- | :--- | :--- | :--- |
@@ -63,6 +63,8 @@ Synthetic prose relies heavily on formulaic rhetorical pivots that frame routine
 | **Copula Evasion** | *serves as* / *stands as* / *marks* / *represents* | Evades simple *is* or *are* verbs due to repetition-penalty biases, producing stiff, indirect sentences. | Envoy serves as the ingress gateway and represents our primary rate-limiting boundary. | Envoy is our ingress gateway and enforces per-tenant rate limits. |
 | **Trailing Participle** | *, highlighting / underscoring / reflecting...* | Appends a generic `-ing` participial clause that asserts vague significance instead of technical detail. | We migrated to gRPC, underscoring our commitment to high-performance microservices. | We migrated from JSON-over-HTTP to gRPC, cutting serialization CPU overhead by 38%. |
 | **Invented Compound Label** | *the [noun] paradox / trap / creep / divide* | Coins an ungrounded sociological label as rhetorical shorthand instead of analyzing the mechanism. | Teams adopting microservice meshes often fall into the observability inversion trap. | Adding sidecar proxies without sampling policies can double telemetry ingestion costs. |
+| **Strawman Contrast Opener / Gotcha Hook** | *When teams need X, a common habit is Y* / *You don't need X* / *One detail catches people off guard* | Delays the real subject behind an invented foil or fake drama instead of following the previous section's segue. | When teams need a yes-or-no check, a common habit is asking a chat model for JSON. | The Decisions API runs on `gemini-decision-1`, a multimodal model built for classification and scoring. |
+| **Overselling / Redundant Reaffirmation** | Re-proving a constraint right after stating it | Lowers confidence and pads prose by repeating what the reader already accepted. | The model runs only on the Developer API, not on Gemini Enterprise, and it rejects Enterprise tokens with `PERMISSION_DENIED`. | The model runs only on the Gemini Developer API (`v1beta`), not on Gemini Enterprise. |
 
 ---
 
@@ -95,3 +97,5 @@ Technical readers trust specific, verifiable engineering evidence. Synthetic ton
 | **Patronizing Analogy** | *Think of it as a Swiss Army knife / highway system...* | Interrupts technical explanations with clichés that are less accurate than the mechanism itself. | Think of a mutex like a single-occupancy restroom key shared by threads. | A mutex serializes access to shared memory so only one goroutine can mutate the struct at a time. |
 | **Vague Attribution** | *Experts argue...* / *Industry reports suggest...* | Appeals to unnamed authority instead of citing a specific benchmark, RFC, or incident report. | Industry experts argue that tail latency matters more than average latency in distributed systems. | As Dean and Barroso demonstrated in *[The Tail at Scale](https://cacm.acm.org/magazines/2013/2/160173-the-tail-at-scale/fulltext)*, a single slow shard degrades p99 response time across fan-out queries. |
 | **Formulaic Concession** | *Despite these challenges, X continues to thrive* | Dismisses real operational trade-offs with a synthetic optimistic wrap-up. | Despite these memory overhead challenges, WebAssembly continues to thrive at the edge. | Because each WebAssembly instance reserves a minimum 64 KiB linear memory page, we pool warm instances rather than cold-starting one per request. |
+| **Fabricated Author Opinion / Fake Example** | *What I really like...* / *to my surprise* / invented sample JSON | Puts unearned feelings in the author's mouth or replaces real evidence with synthetic placeholders. | What I really like is avoiding JSON like `{"is_encoded": true, "confidence": 0.92}`. | The API returns calibrated probabilities directly, with zero output tokens. |
+| **Over-Generalization From One Case** | Extrapolating a single observation into a universal rule | Makes unverified claims about third-party behavior that readers will rightly challenge. | Model Armor did not consider requests for Python code harmful and does not decode ROT13. | Model Armor may have let it through because it did not consider this particular request harmful. |
