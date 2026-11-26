@@ -59,6 +59,7 @@ Inspect the manuscript line by line against six qualitative standards:
 4. **Grounded Code Pedagogy**: Is every code block introduced with *why* before *how*?
 5. **Sentence-Case Headings**: Do all headings (`H1`–`H4`) use strict sentence case?
 6. **Google Developer Brand & Legal Safety**: Flag unverifiable superlatives (*"fastest"*, *"best"*), possessives on product names (*"Google's Cloud Run's"*), unsubstantiated claims, or mentions of unreleased roadmaps (*"coming soon"*).
+7. **Reader-First Signal Over Noise**: Flag and strip useless benchmarks (timings or counts without a clear target, baseline, or cost bound), useless log dates or timestamp gaps (*"Nov 20"*, *"16 seconds later"*), and documentation spec-sheet dumps before release.
 
 ### C. Bidirectional Inline Review Comment Workflow (`<!-- review: ... -->`)
 
