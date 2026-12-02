@@ -1,22 +1,16 @@
-/**
- * Copyright 2026 Google LLC
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
-
-// ---------------------------------------------------------------------------
-// File Browser, Document Navigation, Live Sync & External Disk Polling
-// ---------------------------------------------------------------------------
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 
 import {
   state,
@@ -30,8 +24,9 @@ import {
   setSyncStatus,
   showError,
   clearError,
+  hasMessageCapability,
 } from './state.js';
-import { apiPost } from './api.js';
+import { callMcpTool, openExternalLink } from './api.js';
 import {
   parseDocumentIntoBlocks,
   serializeBlocksToMarkdown,
@@ -42,22 +37,39 @@ import {
   resetHistoryForDocument,
   recordHistorySnapshot,
 } from './markdown.js';
-import {
-  buildAmbientSpansFromAudit,
-} from './diagnostics.js';
-import {
-  closeAllPopovers,
-  hideLensPopover,
-  updateHeaderTelemetry,
-} from './popovers.js';
+import { buildAmbientSpansFromAudit } from './diagnostics.js';
+import { closeAllPopovers, hideLensPopover, updateHeaderTelemetry } from './popovers.js';
 import { closeCommentPopover } from './comments.js';
-import {
-  setStudioMode,
-  renderEmptyState,
-  renderCanvas,
-  enterBlockEditMode,
-} from './canvas.js';
+import { setStudioMode, renderEmptyState, renderCanvas, enterBlockEditMode } from './canvas.js';
 import { reconcileExternalDiskUpdate } from './ai.js';
+
+export function scheduleSaveUiPreferences() {
+  if (runtime.prefsDebounceTimer) {
+    clearTimeout(runtime.prefsDebounceTimer);
+  }
+  runtime.prefsDebounceTimer = setTimeout(() => {
+    runtime.prefsDebounceTimer = null;
+    persistUiPreferencesNow();
+  }, 200);
+}
+
+export async function persistUiPreferencesNow() {
+  try {
+    await callMcpTool('app_save_settings', {
+      ui: {
+        lastFile: state.filePath || '',
+        lastWorkspace: state.workspacePath || '',
+        studioMode: state.studioMode,
+        activeLenses: Array.from(state.activeLenses),
+        docType: state.docType,
+        keyword: state.keyword,
+        themeMode: state.userToggledTheme ? state.themeMode : '',
+      },
+    });
+  } catch {
+    // Non-fatal preference sync; explicit save/error paths surface their own errors.
+  }
+}
 
 export function updateFilePickerLabel() {
   const newBtn = document.getElementById('btn-new-file');
@@ -90,21 +102,13 @@ export function updateFilePickerLabel() {
     );
   }
 
-  if (newBtn) {
-    newBtn.setAttribute('data-tooltip', 'New File (⌘N)');
-  }
-
-  if (openBtn) {
-    openBtn.setAttribute('data-tooltip', 'Open File… (⌘O)');
-  }
+  if (newBtn) newBtn.setAttribute('data-tooltip', 'New File (⌘N)');
+  if (openBtn) openBtn.setAttribute('data-tooltip', 'Open File… (⌘O)');
 
   if (saveBtn) {
     saveBtn.disabled = !hasDoc;
     saveBtn.classList.toggle('is-unsaved-draft', isUnsavedDraft);
-    saveBtn.setAttribute(
-      'data-tooltip',
-      isUnsavedDraft ? 'Save (⌘S)' : 'Save (⌘S)'
-    );
+    saveBtn.setAttribute('data-tooltip', 'Save (⌘S)');
   }
 
   if (saveAsBtn) {
@@ -117,7 +121,7 @@ export function updateFilePickerLabel() {
   }
 
   if (sendChatTopBtn) {
-    setHidden(sendChatTopBtn, !hasDoc);
+    setHidden(sendChatTopBtn, !hasDoc || !hasMessageCapability());
   }
 }
 
@@ -155,11 +159,6 @@ export function startNewFile() {
       busyLabel: '',
     },
   ];
-  try {
-    const url = new URL(window.location.href);
-    url.searchParams.delete('file');
-    window.history.replaceState({}, '', url.toString());
-  } catch {}
   resetHistoryForDocument('', 'New file');
   setStudioMode('editor');
   updateFilePickerLabel();
@@ -201,8 +200,7 @@ export function closeFileBrowserPopover() {
 export function toggleNewFileBar(forceVisible = undefined, defaultName = '', options = {}) {
   const next = typeof forceVisible === 'boolean' ? forceVisible : !fileBrowserState.creatingNewFile;
   const hasDoc = Boolean(state.filePath || state.blocks.length > 0);
-  const saveDraft =
-    typeof options.saveDraftMode === 'boolean' ? options.saveDraftMode : hasDoc;
+  const saveDraft = typeof options.saveDraftMode === 'boolean' ? options.saveDraftMode : hasDoc;
 
   fileBrowserState.creatingNewFile = next;
   fileBrowserState.saveDraftMode = next ? saveDraft : false;
@@ -282,15 +280,14 @@ export async function createNewDocument(rawFilename, rawDir = '', options = {}) 
   try {
     clearError();
     setSyncStatus('saving', 'Saving file…');
-    const res = await apiPost('/api/doc/create', {
+    const res = await callMcpTool('app_create_doc', {
       dir: targetDir,
       filename: cleanName,
       content: initialContent,
       baseDocPath: state.filePath || '',
-      workspacePath: state.workspacePath || '',
+      workspaceDir: state.workspacePath || '',
       docType: state.docType,
       keyword: state.keyword,
-      conversationId: window.sidecar?.conversationId || '',
     });
 
     closeFileBrowserPopover();
@@ -363,11 +360,10 @@ export async function toggleFileBrowserPopover(forceOpen = undefined) {
 
 export async function loadFileBrowserDirectory(targetDir = '') {
   try {
-    const res = await apiPost('/api/fs/list-dir', {
+    const res = await callMcpTool('app_list_dir', {
       dir: targetDir,
       currentFilePath: state.filePath || '',
-      workspaceUri: state.workspacePath || '',
-      conversationId: window.sidecar?.conversationId || '',
+      workspaceDir: state.workspacePath || '',
     });
 
     if (res.isFile && res.filePath) {
@@ -382,11 +378,14 @@ export async function loadFileBrowserDirectory(targetDir = '') {
 
     fileBrowserState.currentDir = res.currentDir || '';
     fileBrowserState.parentDir = res.parentDir || '';
-    fileBrowserState.homeDir = res.homeDir || '';
+    fileBrowserState.homeDir = res.homeDir || state.homeDir || '';
     fileBrowserState.workspaceDir = res.workspaceDir || state.workspacePath || '';
-    fileBrowserState.sessionDir = res.sessionDir || state.sessionDir || '';
     fileBrowserState.directories = Array.isArray(res.directories) ? res.directories : [];
     fileBrowserState.files = Array.isArray(res.files) ? res.files : [];
+    if (Array.isArray(res.recentFiles)) {
+      fileBrowserState.recentFiles = res.recentFiles;
+      state.recentFiles = res.recentFiles;
+    }
     fileBrowserState.filterText = '';
     fileBrowserState.selectedIndex = 0;
 
@@ -416,7 +415,6 @@ export function renderFileBrowserPopover() {
   const dirLabel = document.getElementById('fb-current-dir');
   const upBtn = document.getElementById('fb-btn-up');
   const wsBtn = document.getElementById('fb-root-workspace');
-  const sessBtn = document.getElementById('fb-root-session');
   const homeBtn = document.getElementById('fb-root-home');
   const listEl = document.getElementById('fb-entry-list');
   if (!listEl) return;
@@ -442,13 +440,6 @@ export function renderFileBrowserPopover() {
       Boolean(fileBrowserState.workspaceDir && fileBrowserState.currentDir === fileBrowserState.workspaceDir)
     );
   }
-  if (sessBtn) {
-    setHidden(sessBtn, !fileBrowserState.sessionDir);
-    sessBtn.classList.toggle(
-      'active',
-      Boolean(fileBrowserState.sessionDir && fileBrowserState.currentDir === fileBrowserState.sessionDir)
-    );
-  }
   if (homeBtn) {
     homeBtn.classList.toggle('active', Boolean(home && fileBrowserState.currentDir === home));
   }
@@ -463,8 +454,8 @@ export function renderFileBrowserPopover() {
     const empty = document.createElement('div');
     empty.className = 'fb-empty-msg';
     empty.textContent = fileBrowserState.filterText
-      ? `No matching folders or .md files in this directory.`
-      : `No subdirectories or .md files in this folder.`;
+      ? 'No matching folders or .md files in this directory.'
+      : 'No subdirectories or .md files in this folder.';
     listEl.appendChild(empty);
   } else {
     entries.forEach((entry, idx) => {
@@ -539,33 +530,6 @@ export async function activateFileBrowserEntry(entry) {
   }
 }
 
-export async function scanWorkspaceAndSessionFiles(workspaceUriOrDir = '') {
-  try {
-    const res = await apiPost('/api/files', {
-      workspaceUri: workspaceUriOrDir || state.workspacePath || '',
-      conversationId: window.sidecar?.conversationId || '',
-    });
-
-    if (res.workspacePath) state.workspacePath = res.workspacePath;
-    if (res.sessionDir) state.sessionDir = res.sessionDir;
-    state.files = [];
-
-    updateFilePickerLabel();
-    if (!state.filePath && state.blocks.length === 0) {
-      renderEmptyState();
-    }
-    setSyncStatus(
-      state.filePath ? 'synced' : 'idle',
-      state.filePath ? 'Synced' : 'Ready'
-    );
-    return state.files;
-  } catch (err) {
-    setSyncStatus('idle', 'Error');
-    showError(`Workspace metadata lookup failed: ${err.message}`);
-    return [];
-  }
-}
-
 export function closeCurrentDocument() {
   if (runtime.pollIntervalId) {
     clearInterval(runtime.pollIntervalId);
@@ -587,16 +551,12 @@ export function closeCurrentDocument() {
   state.spans = [];
   runtime.undoStack = [];
   runtime.redoStack = [];
-  try {
-    const url = new URL(window.location.href);
-    url.searchParams.delete('file');
-    window.history.replaceState({}, '', url.toString());
-  } catch {}
   updateFilePickerLabel();
   updateDocNavButtons();
   updateHeaderTelemetry();
   renderCanvas();
   setSyncStatus('idle', 'Ready');
+  scheduleSaveUiPreferences();
 }
 
 export function scrollToDocumentAnchor(rawAnchor) {
@@ -727,6 +687,10 @@ export function handleMarkdownLinkClick(e, linkEl) {
 
   if (/^(https?:\/\/|mailto:)/i.test(rawHref)) {
     e.stopPropagation();
+    if (state.hostCapabilities?.openLinks) {
+      e.preventDefault();
+      openExternalLink(rawHref).catch(() => {});
+    }
     return;
   }
 
@@ -769,16 +733,6 @@ function applyOpenedDocumentResponse(res, options = {}) {
   if (res.workspacePath && !state.workspacePath) {
     state.workspacePath = res.workspacePath;
   }
-  try {
-    const url = new URL(window.location.href);
-    if (state.filePath) {
-      url.searchParams.set('file', state.filePath);
-    } else {
-      url.searchParams.delete('file');
-    }
-    window.history.replaceState({}, '', url.toString());
-    window.__lastObservedSearch = window.location.search;
-  } catch {}
 
   const hasBaselineDiff =
     typeof res.baselineContent === 'string' &&
@@ -808,7 +762,7 @@ function applyOpenedDocumentResponse(res, options = {}) {
   const kwInput = document.getElementById('keyword-input');
   if (kwInput) kwInput.value = state.keyword;
 
-  const nextMode = options.targetMode || (options.preserveMode ? state.studioMode : 'reader');
+  const nextMode = options.targetMode || (options.preserveMode ? state.studioMode : state.studioMode || 'reader');
   setStudioMode(nextMode);
 
   if (hasBaselineDiff) {
@@ -842,10 +796,6 @@ function applyOpenedDocumentResponse(res, options = {}) {
   if (state.filePath) {
     startLiveDiskPolling();
   }
-
-  if (res.auditError) {
-    showError(`Document opened, but audit returned an error:\n${res.auditError}`);
-  }
 }
 
 export async function openDocument(targetPath, options = {}) {
@@ -856,13 +806,12 @@ export async function openDocument(targetPath, options = {}) {
   try {
     clearError();
     setSyncStatus('saving', 'Loading document…');
-    const res = await apiPost('/api/doc/open', {
+    const res = await callMcpTool('app_open_doc', {
       path: targetPath,
       baseDocPath: options.baseDocPath ?? state.filePath ?? '',
-      workspacePath: state.workspacePath || '',
-      docType: state.docType,
-      keyword: state.keyword,
-      conversationId: window.sidecar?.conversationId || '',
+      workspaceDir: state.workspacePath || '',
+      docType: options.docType ?? state.docType,
+      keyword: options.keyword ?? state.keyword,
     });
     applyOpenedDocumentResponse(res, options);
     return true;
@@ -900,11 +849,11 @@ export async function syncDocumentToDisk(source = 'user', label = 'Edited prose'
     const markdown = serializeBlocksToMarkdown(state.blocks);
 
     if (!state.filePath) {
-      const res = await apiPost('/api/audit', {
+      const res = await callMcpTool('app_audit_text', {
         text: markdown,
         docType: state.docType,
         keyword: state.keyword,
-        workspacePath: state.workspacePath || '',
+        workspaceDir: state.workspacePath || '',
       });
       if (!runtime.pendingSyncRequest) {
         state.audit = res.audit;
@@ -921,17 +870,28 @@ export async function syncDocumentToDisk(source = 'user', label = 'Edited prose'
     }
 
     const baselineMarkdown = serializeBaselineBlocksToMarkdown(state.blocks);
-    const res = await apiPost('/api/doc/sync', {
+    const res = await callMcpTool('app_sync_doc', {
       path: state.filePath,
-      workspacePath: state.workspacePath || '',
-      conversationId: window.sidecar?.conversationId || '',
+      workspaceDir: state.workspacePath || '',
       content: markdown,
       baselineContent: baselineMarkdown,
-      source,
-      label,
+      expectedMtimeMs: state.mtimeMs || 0,
+      expectedContent: state.lastDiskContent,
+      forceOverwrite: Boolean(options.forceOverwrite),
       docType: state.docType,
       keyword: state.keyword,
     });
+
+    if (res.conflict && typeof res.content === 'string') {
+      state.mtimeMs = res.mtimeMs;
+      if (typeof res.size === 'number') state.fileSize = res.size;
+      state.lastDiskContent = res.content;
+      reconcileExternalDiskUpdate(res.content, res.audit, res.metrics, {
+        fromDisk: true,
+        source: '✨ Concurrent External Edit',
+      });
+      return;
+    }
 
     state.mtimeMs = res.mtimeMs;
     if (typeof res.size === 'number') state.fileSize = res.size;
@@ -951,10 +911,6 @@ export async function syncDocumentToDisk(source = 'user', label = 'Edited prose'
       if (!state.activeBlockId) {
         renderCanvas();
       }
-    }
-
-    if (res.auditError) {
-      showError(`Saved to disk, but audit returned an error:\n${res.auditError}`);
     }
   } catch (err) {
     setSyncStatus('idle', 'Sync Error');
@@ -983,10 +939,9 @@ export async function pollDiskNow() {
   try {
     const hasPendingDiffs = state.blocks.some((b) => Boolean(b.diff));
     const currentMd = state.lastDiskContent || serializeBlocksToMarkdown(state.blocks);
-    const res = await apiPost('/api/doc/poll', {
+    const res = await callMcpTool('app_poll_doc', {
       path: state.filePath,
-      workspacePath: state.workspacePath || '',
-      conversationId: window.sidecar?.conversationId || '',
+      workspaceDir: state.workspacePath || '',
       knownMtimeMs: state.mtimeMs,
       currentContent: currentMd,
       hasPendingDiffs,
@@ -1003,9 +958,6 @@ export async function pollDiskNow() {
     }
     if (typeof res?.mtimeMs === 'number') state.mtimeMs = res.mtimeMs;
     if (typeof res?.size === 'number') state.fileSize = res.size;
-    if (res?.auditError) {
-      showError(`Live disk audit error:\n${res.auditError}`);
-    }
     if (res?.changed && typeof res.content === 'string') {
       state.lastDiskContent = res.content;
       state.activeBlockId = null;
@@ -1054,5 +1006,5 @@ export function startLiveDiskPolling() {
   if (runtime.pollIntervalId) clearInterval(runtime.pollIntervalId);
   runtime.pollIntervalId = setInterval(() => {
     pollDiskNow();
-  }, 1000);
+  }, 1500);
 }

@@ -9,7 +9,7 @@ metadata:
   category: writing
   tags: "brainstorming, interview, outline, blog, readme, documentation, writing"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.13.3"
+  version: "0.14.0"
 ---
 
 # Ideate: Socratic Discovery & Inverted-Pyramid Outlining
@@ -124,7 +124,7 @@ Once discovery is complete, synthesize the material into this exact template so 
 ```markdown
 # Article Brief & Outline: [Working Title in Sentence Case]
 
-Open in [Speedgrapher](sidecar://speedgrapher/panel/)
+<!-- Open the saved outline file in the side pane via the `open_speedgrapher` MCP tool. -->
 
 ## 1. Narrative & Persona Metadata
 - **Document Type**: [Technical Blog Post | README.md | Architecture Doc | SKILL.md]

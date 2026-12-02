@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -29,12 +28,13 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/danicat/speedgrapher/internal/app"
+	"github.com/danicat/speedgrapher/internal/audit"
 	"github.com/danicat/speedgrapher/internal/tools/fog"
 	"github.com/danicat/speedgrapher/internal/tools/seo"
 	"github.com/danicat/speedgrapher/internal/tools/slop"
 	"github.com/danicat/speedgrapher/internal/tools/vale"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"golang.org/x/sync/errgroup"
 )
 
 const defaultVersion = "dev"
@@ -101,30 +101,12 @@ type auditParams struct {
 }
 
 // BlockHealthTelemetry holds unified per-block readability, slop, and Vale health metrics.
-type BlockHealthTelemetry struct {
-	BlockIndex   int     `json:"block_index"`
-	BlockType    string  `json:"block_type"`
-	StartLine    int     `json:"start_line"`
-	EndLine      int     `json:"end_line"`
-	WordCount    int     `json:"word_count"`
-	FogIndex     float64 `json:"fog_index"`
-	SlopScore    float64 `json:"slop_score"`
-	ValeErrors   int     `json:"vale_errors"`
-	ValeWarnings int     `json:"vale_warnings"`
-	HealthScore  float64 `json:"health_score"`
-	HeatmapTint  string  `json:"heatmap_tint"`
-}
+type BlockHealthTelemetry = audit.BlockHealthTelemetry
 
-type auditResult struct {
-	Fog    *fog.FogResult         `json:"fog"`
-	Slop   *slop.SlopResult       `json:"slop"`
-	Vale   *vale.ValeResult       `json:"vale"`
-	SEO    *seo.SEOResult         `json:"seo"`
-	Blocks []BlockHealthTelemetry `json:"blocks"`
-}
+type auditResult = audit.Result
 
 const usageText = `Usage:
-  speedgrapher [mcp]                                           Run MCP server over stdio
+  speedgrapher [mcp] [--data-dir <dir>] [--plugin-root <dir>]  Run MCP server over stdio
   speedgrapher audit ['<json>']                                Run all analyzers (fog, slop, vale, seo)
   speedgrapher call <fog|slop|vale|vale_rules|seo> ['<json>']  Invoke a single analyzer or rule manager
   speedgrapher version                                         Print version
@@ -149,17 +131,59 @@ func runMain() int {
 	return 0
 }
 
+type mcpServerOptions struct {
+	dataDir    string
+	pluginRoot string
+}
+
+func parseMCPArgs(args []string) (mcpServerOptions, error) {
+	var opts mcpServerOptions
+	var positional []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--data-dir" || arg == "--data_dir":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("flag %s requires a value", arg)
+			}
+			i++
+			opts.dataDir = args[i]
+		case strings.HasPrefix(arg, "--data-dir="):
+			opts.dataDir = strings.TrimPrefix(arg, "--data-dir=")
+		case strings.HasPrefix(arg, "--data_dir="):
+			opts.dataDir = strings.TrimPrefix(arg, "--data_dir=")
+		case arg == "--plugin-root" || arg == "--plugin_root":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("flag %s requires a value", arg)
+			}
+			i++
+			opts.pluginRoot = args[i]
+		case strings.HasPrefix(arg, "--plugin-root="):
+			opts.pluginRoot = strings.TrimPrefix(arg, "--plugin-root=")
+		case strings.HasPrefix(arg, "--plugin_root="):
+			opts.pluginRoot = strings.TrimPrefix(arg, "--plugin_root=")
+		default:
+			positional = append(positional, arg)
+		}
+	}
+	if len(positional) > 0 {
+		return opts, fmt.Errorf("unexpected arguments for mcp: %v", positional)
+	}
+	return opts, nil
+}
+
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, _ io.Writer) error {
 	if len(args) == 0 {
-		return runMCPServer(ctx)
+		return runMCPServerWithOptions(ctx, mcpServerOptions{})
 	}
 
 	switch args[0] {
 	case "mcp":
-		if len(args) > 1 {
-			return fmt.Errorf("unexpected arguments for mcp: %v", args[1:])
+		opts, err := parseMCPArgs(args[1:])
+		if err != nil {
+			return err
 		}
-		return runMCPServer(ctx)
+		return runMCPServerWithOptions(ctx, opts)
 	case "version", "--version", "-version", "-v":
 		_, _ = fmt.Fprintln(stdout, version)
 		return nil
@@ -179,7 +203,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, _ io.Write
 }
 
 func resolveWorkspaceDir() (string, error) {
-	if ws := os.Getenv("SPEEDGRAPHER_WORKSPACE"); ws != "" {
+	if ws := strings.TrimSpace(os.Getenv("SPEEDGRAPHER_WORKSPACE")); ws != "" {
 		return filepath.Abs(filepath.Clean(ws))
 	}
 	cwd, err := os.Getwd()
@@ -189,7 +213,19 @@ func resolveWorkspaceDir() (string, error) {
 	return cwd, nil
 }
 
-func newSpeedgrapherMCPServer(workspaceDir, valeBin string) *mcp.Server {
+func resolveMCPWorkspaceDir() (string, error) {
+	if ws := strings.TrimSpace(os.Getenv("SPEEDGRAPHER_WORKSPACE")); ws != "" {
+		return filepath.Abs(filepath.Clean(ws))
+	}
+	return "", nil
+}
+
+func newSpeedgrapherMCPServer(workspaceDir, valeBin string, opts ...mcpServerOptions) (*mcp.Server, error) {
+	var cfgOpts mcpServerOptions
+	if len(opts) > 0 {
+		cfgOpts = opts[0]
+	}
+
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "speedgrapher",
 		Version: version,
@@ -200,16 +236,36 @@ func newSpeedgrapherMCPServer(workspaceDir, valeBin string) *mcp.Server {
 	seo.Register(server, seo.Config{WorkspaceDir: workspaceDir})
 	vale.Register(server, vale.Config{WorkspaceDir: workspaceDir, ValeBinPath: valeBin})
 
-	return server
+	pluginRoot := strings.TrimSpace(cfgOpts.pluginRoot)
+	if pluginRoot == "" {
+		pluginRoot = strings.TrimSpace(os.Getenv("SPEEDGRAPHER_PLUGIN_ROOT"))
+	}
+	if err := app.Register(server, app.Config{
+		DataDir:      cfgOpts.dataDir,
+		WorkspaceDir: workspaceDir,
+		PluginRoot:   pluginRoot,
+		ValeBinPath:  valeBin,
+	}); err != nil {
+		return nil, err
+	}
+
+	return server, nil
 }
 
 func runMCPServer(ctx context.Context, customTransport ...mcp.Transport) error {
-	workspaceDir, err := resolveWorkspaceDir()
+	return runMCPServerWithOptions(ctx, mcpServerOptions{}, customTransport...)
+}
+
+func runMCPServerWithOptions(ctx context.Context, opts mcpServerOptions, customTransport ...mcp.Transport) error {
+	workspaceDir, err := resolveMCPWorkspaceDir()
 	if err != nil {
 		return err
 	}
 
-	server := newSpeedgrapherMCPServer(workspaceDir, valeBinOverride)
+	server, err := newSpeedgrapherMCPServer(workspaceDir, valeBinOverride, opts)
+	if err != nil {
+		return err
+	}
 
 	var transport mcp.Transport = &mcp.StdioTransport{}
 	if len(customTransport) > 0 && customTransport[0] != nil {
@@ -239,110 +295,8 @@ func readJSONPayload(args []string, stdin io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-type valeAlertJSON struct {
-	Line     int    `json:"Line"`
-	Severity string `json:"Severity"`
-}
-
 func buildBlockHealthTelemetry(fogRes *fog.FogResult, slopRes *slop.SlopResult, valeRes *vale.ValeResult) ([]BlockHealthTelemetry, error) {
-	if fogRes == nil || len(fogRes.Paragraphs) == 0 {
-		return []BlockHealthTelemetry{}, nil
-	}
-
-	var slopCap int
-	if slopRes != nil {
-		slopCap = len(slopRes.Paragraphs)
-	}
-	slopByRange := make(map[[2]int]slop.ParagraphSlop, slopCap)
-	if slopRes != nil {
-		for _, sp := range slopRes.Paragraphs {
-			slopByRange[[2]int{sp.StartLine, sp.EndLine}] = sp
-		}
-	}
-
-	var valeAlerts []valeAlertJSON
-	if valeRes != nil && strings.TrimSpace(valeRes.Output) != "" {
-		var rawMap map[string][]valeAlertJSON
-		if err := json.Unmarshal([]byte(valeRes.Output), &rawMap); err != nil {
-			return nil, fmt.Errorf("failed to parse Vale JSON output for block telemetry: %w", err)
-		}
-		for _, alerts := range rawMap {
-			valeAlerts = append(valeAlerts, alerts...)
-		}
-	}
-
-	blocks := make([]BlockHealthTelemetry, 0, len(fogRes.Paragraphs))
-	for _, fp := range fogRes.Paragraphs {
-		sp, hasSlop := slopByRange[[2]int{fp.StartLine, fp.EndLine}]
-		slopScore := 0.0
-		if hasSlop {
-			slopScore = sp.SlopScore
-		}
-
-		vErrors := 0
-		vWarnings := 0
-		for _, a := range valeAlerts {
-			if a.Line >= fp.StartLine && a.Line <= fp.EndLine {
-				switch strings.ToLower(a.Severity) {
-				case "error":
-					vErrors++
-				case "warning":
-					vWarnings++
-				}
-			}
-		}
-
-		effectiveFog := fp.FogIndex
-		if fp.BlockType == "heading" || fp.TotalWords < 8 {
-			effectiveFog = 0
-		}
-
-		health := 100.0
-		if effectiveFog > 14.0 {
-			health -= (effectiveFog - 14.0) * 2.2
-		}
-		health -= slopScore * 0.45
-		health -= float64(vErrors) * 8.0
-		health -= float64(vWarnings) * 5.0
-		if health < 0.0 {
-			health = 0.0
-		}
-		health = math.Round(health*100) / 100
-
-		var tint string
-		switch {
-		case health >= 96.0 && vErrors == 0 && vWarnings == 0 && slopScore == 0 && (effectiveFog == 0 || effectiveFog <= 14.5):
-			tint = "pristine"
-		case health >= 88.0:
-			tint = "clean"
-		case health >= 76.0:
-			tint = "mild"
-		case health >= 64.0:
-			tint = "fair"
-		case health >= 50.0:
-			tint = "warn"
-		case health >= 36.0:
-			tint = "high"
-		default:
-			tint = "bad"
-		}
-
-		blocks = append(blocks, BlockHealthTelemetry{
-			BlockIndex:   fp.BlockIndex,
-			BlockType:    fp.BlockType,
-			StartLine:    fp.StartLine,
-			EndLine:      fp.EndLine,
-			WordCount:    fp.TotalWords,
-			FogIndex:     fp.FogIndex,
-			SlopScore:    slopScore,
-			ValeErrors:   vErrors,
-			ValeWarnings: vWarnings,
-			HealthScore:  health,
-			HeatmapTint:  tint,
-		})
-	}
-
-	return blocks, nil
+	return audit.BuildBlockHealthTelemetry(fogRes, slopRes, valeRes)
 }
 
 func runAudit(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
@@ -386,75 +340,20 @@ func runAudit(ctx context.Context, args []string, stdin io.Reader, stdout io.Wri
 		}
 	}
 
-	var (
-		fogRes  *fog.FogResult
-		slopRes *slop.SlopResult
-		valeRes *vale.ValeResult
-		seoRes  *seo.SEOResult
-	)
-
-	g, gctx := errgroup.WithContext(ctx)
-
-	g.Go(func() error {
-		var err error
-		fogRes, err = fog.Analyze(fog.FogParams{Text: text, Path: absPath}, fog.Config{WorkspaceDir: workspaceDir})
-		if err != nil {
-			return fmt.Errorf("fog analysis failed: %w", err)
-		}
-		return nil
+	res, err := audit.Run(ctx, audit.Params{
+		Text:    text,
+		Path:    absPath,
+		Keyword: params.Keyword,
+		DocType: params.DocType,
+	}, audit.Config{
+		WorkspaceDir: workspaceDir,
+		ValeBinPath:  valeBinOverride,
 	})
-
-	g.Go(func() error {
-		var err error
-		slopRes, err = slop.Analyze(slop.SlopParams{Text: text, Path: absPath}, slop.Config{WorkspaceDir: workspaceDir})
-		if err != nil {
-			return fmt.Errorf("slop analysis failed: %w", err)
-		}
-		return nil
-	})
-
-	g.Go(func() error {
-		var err error
-		valeRes, err = vale.Analyze(gctx, vale.ValeParams{Text: text, Path: absPath}, vale.Config{
-			WorkspaceDir: workspaceDir,
-			ValeBinPath:  valeBinOverride,
-		})
-		if err != nil {
-			return fmt.Errorf("vale analysis failed: %w", err)
-		}
-		return nil
-	})
-
-	g.Go(func() error {
-		var err error
-		seoRes, err = seo.Analyze(gctx, seo.SEOParams{
-			HTML:    text,
-			Path:    absPath,
-			Keyword: params.Keyword,
-			DocType: params.DocType,
-		}, seo.Config{WorkspaceDir: workspaceDir})
-		if err != nil {
-			return fmt.Errorf("seo analysis failed: %w", err)
-		}
-		return nil
-	})
-
-	if err := g.Wait(); err != nil {
-		return err
-	}
-
-	blocks, err := buildBlockHealthTelemetry(fogRes, slopRes, valeRes)
 	if err != nil {
 		return err
 	}
 
-	return writeJSON(stdout, auditResult{
-		Fog:    fogRes,
-		Slop:   slopRes,
-		Vale:   valeRes,
-		SEO:    seoRes,
-		Blocks: blocks,
-	})
+	return writeJSON(stdout, res)
 }
 
 func runCall(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {

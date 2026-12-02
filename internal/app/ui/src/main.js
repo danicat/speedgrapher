@@ -1,17 +1,25 @@
-// Copyright 2026 Google LLC
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
+import './styles.css';
+import {
+  App,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from '@modelcontextprotocol/ext-apps';
 import {
   state,
   fileBrowserState,
@@ -19,13 +27,14 @@ import {
   countWordsInText,
   detectIdeThemeMode,
   applyThemeMode,
+  setSyncStatus,
   showError,
   clearError,
 } from './modules/state.js';
+import { setMcpAppInstance, callMcpTool } from './modules/api.js';
 import {
   parseDocumentIntoBlocks,
   recomputeBlockLineNumbers,
-  resetHistoryForDocument,
   scheduleTypingHistorySnapshot,
   flushPendingHistorySnapshot,
   isUndoShortcut,
@@ -42,7 +51,6 @@ import {
   renderValeRulesTab,
   addTermToValeVocab,
   renderSettingsPopover,
-  loadStudioAiSettings,
   saveStudioAiSettings,
   scheduleHideLensPopover,
   hideLensPopover,
@@ -62,7 +70,6 @@ import {
   performUndo,
   performRedo,
   renderCanvas,
-  enterBlockEditMode,
   exitBlockEditMode,
 } from './modules/canvas.js';
 import {
@@ -71,7 +78,6 @@ import {
   closeFileBrowserPopover,
   toggleFileBrowserPopover,
   toggleNewFileBar,
-  openNewFilePrompt,
   openSaveDraftPrompt,
   openSaveAsPrompt,
   createNewDocument,
@@ -79,7 +85,6 @@ import {
   getFilteredFileBrowserEntries,
   renderFileBrowserPopover,
   activateFileBrowserEntry,
-  scanWorkspaceAndSessionFiles,
   closeCurrentDocument,
   navigateToLinkedDocument,
   navigateBackDocument,
@@ -88,6 +93,7 @@ import {
   scheduleDebouncedSync,
   syncDocumentToDisk,
   pollDiskNow,
+  scheduleSaveUiPreferences,
 } from './modules/sync.js';
 
 window.addEventListener('error', (e) => {
@@ -98,24 +104,135 @@ window.addEventListener('unhandledrejection', (e) => {
   showError(`Unhandled promise rejection: ${e.reason?.message || e.reason || 'Unknown error'}`);
 });
 
+let openSequence = 0;
+
+function applyHostCapabilities(caps) {
+  state.hostCapabilities = {
+    serverTools: caps?.serverTools !== false,
+    message: Boolean(caps?.message),
+    updateModelContext: Boolean(caps?.updateModelContext),
+    openLinks: Boolean(caps?.openLinks),
+  };
+  updateFilePickerLabel();
+  updateHeaderTelemetry();
+  renderCanvas();
+}
+
+function applyHostContext(ctx) {
+  if (!ctx || typeof ctx !== 'object') return;
+  if (ctx.styles?.variables) {
+    applyHostStyleVariables(ctx.styles.variables);
+  }
+  if (!state.userToggledTheme) {
+    const nextTheme =
+      ctx.theme === 'dark' || ctx.theme === 'light'
+        ? ctx.theme
+        : detectIdeThemeMode();
+    applyDocumentTheme(nextTheme);
+    applyThemeMode(nextTheme);
+  }
+}
+
+async function applyToolPayload(payload, options = {}) {
+  if (!payload || typeof payload !== 'object') return;
+  const seq = ++openSequence;
+
+  if (typeof payload.workspaceDir === 'string' && payload.workspaceDir) {
+    state.workspacePath = payload.workspaceDir;
+  } else if (typeof payload.workspace === 'string' && payload.workspace) {
+    state.workspacePath = payload.workspace;
+  }
+  if (Array.isArray(payload.recentFiles)) {
+    state.recentFiles = payload.recentFiles;
+  }
+
+  const targetMode = typeof payload.mode === 'string' && payload.mode ? payload.mode.toLowerCase() : '';
+  const targetDocType = typeof (payload.docType ?? payload.doc_type) === 'string'
+    ? (payload.docType ?? payload.doc_type)
+    : '';
+  const targetKeyword = typeof payload.keyword === 'string' ? payload.keyword : '';
+
+  if (targetDocType) {
+    state.docType = targetDocType;
+  }
+  if (targetKeyword) {
+    state.keyword = targetKeyword;
+    const kwInput = document.getElementById('keyword-input');
+    if (kwInput) kwInput.value = state.keyword;
+  }
+  if (targetMode && !options.skipModeApply) {
+    setStudioMode(targetMode, { skipPersist: true });
+  }
+
+  const targetPath = String(payload.path || payload.file || '').trim();
+  if (targetPath && targetPath !== state.filePath) {
+    await openDocument(targetPath, {
+      targetMode: targetMode || undefined,
+      docType: targetDocType || undefined,
+      keyword: targetKeyword || undefined,
+    });
+  } else if (targetPath && targetPath === state.filePath && options.fromToolResult) {
+    await pollDiskNow();
+  } else if (!state.filePath && seq === openSequence) {
+    updateFilePickerLabel();
+    updateHeaderTelemetry();
+    renderCanvas();
+  }
+}
+
+async function loadInitialAppState() {
+  try {
+    const res = await callMcpTool('app_get_state', {});
+    if (!res || typeof res !== 'object') return;
+
+    if (res.aiSettings) {
+      state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
+    }
+    if (res.workspaceDir && !state.workspacePath) {
+      state.workspacePath = res.workspaceDir;
+    }
+    if (res.homeDir) {
+      state.homeDir = res.homeDir;
+    }
+
+    const ui = res.uiState || {};
+    if (Array.isArray(ui.recentFiles) && state.recentFiles.length === 0) {
+      state.recentFiles = ui.recentFiles;
+    }
+    if (Array.isArray(ui.activeLenses) && ui.activeLenses.length > 0) {
+      state.activeLenses = new Set(ui.activeLenses);
+    }
+    if (ui.docType && state.docType === 'auto') {
+      state.docType = ui.docType;
+    }
+    if (ui.keyword && !state.keyword) {
+      state.keyword = ui.keyword;
+      const kwInput = document.getElementById('keyword-input');
+      if (kwInput) kwInput.value = state.keyword;
+    }
+    if ((ui.themeMode === 'dark' || ui.themeMode === 'light') && !state.userToggledTheme) {
+      state.userToggledTheme = true;
+      applyDocumentTheme(ui.themeMode);
+      applyThemeMode(ui.themeMode);
+    }
+    if (ui.studioMode && openSequence === 0) {
+      setStudioMode(ui.studioMode, { skipPersist: true });
+    }
+
+    renderSettingsPopover();
+    updateFilePickerLabel();
+    updateHeaderTelemetry();
+    renderCanvas();
+  } catch (err) {
+    showError(`Failed to load Speedgrapher state: ${err.message}`);
+  }
+}
+
 function initStudioEvents() {
-  applyThemeMode(detectIdeThemeMode());
-  setTimeout(() => {
-    if (!state.userToggledTheme) {
-      applyThemeMode(detectIdeThemeMode());
-    }
-  }, 120);
+  const initialTheme = detectIdeThemeMode();
+  applyDocumentTheme(initialTheme);
+  applyThemeMode(initialTheme);
 
-  window.addEventListener('message', (event) => {
-    if (event.data && event.data.type === 'theme-change') {
-      setTimeout(() => {
-        state.userToggledTheme = false;
-        applyThemeMode(detectIdeThemeMode());
-      }, 20);
-    }
-  });
-
-  // Immediately check disk for external edits when panel regains focus or becomes visible
   window.addEventListener('focus', () => {
     pollDiskNow();
   });
@@ -128,7 +245,10 @@ function initStudioEvents() {
 
   document.getElementById('btn-theme-toggle')?.addEventListener('click', () => {
     state.userToggledTheme = true;
-    applyThemeMode(state.themeMode === 'dark' ? 'light' : 'dark');
+    const nextTheme = state.themeMode === 'dark' ? 'light' : 'dark';
+    applyDocumentTheme(nextTheme);
+    applyThemeMode(nextTheme);
+    scheduleSaveUiPreferences();
   });
 
   // 4-Mode Segmented Control (Reader | Editor | Reviewer | Raw)
@@ -274,12 +394,6 @@ function initStudioEvents() {
     }
   });
 
-  document.getElementById('fb-root-session')?.addEventListener('click', () => {
-    if (fileBrowserState.sessionDir) {
-      loadFileBrowserDirectory(fileBrowserState.sessionDir);
-    }
-  });
-
   document.getElementById('fb-root-home')?.addEventListener('click', () => {
     if (fileBrowserState.homeDir) {
       loadFileBrowserDirectory(fileBrowserState.homeDir);
@@ -356,6 +470,7 @@ function initStudioEvents() {
       }
       updateHeaderTelemetry();
       renderCanvas();
+      scheduleSaveUiPreferences();
     });
   });
 
@@ -493,6 +608,7 @@ function initStudioEvents() {
     chip.addEventListener('click', () => {
       state.docType = chip.dataset.docType || 'auto';
       renderSeoAndGeoPopover();
+      scheduleSaveUiPreferences();
       syncDocumentToDisk('user', `Set profile to ${state.docType}`);
     });
   });
@@ -500,12 +616,14 @@ function initStudioEvents() {
   const kwInput = document.getElementById('keyword-input');
   kwInput?.addEventListener('change', (e) => {
     state.keyword = e.target.value.trim();
+    scheduleSaveUiPreferences();
     syncDocumentToDisk('user', `Updated keyword "${state.keyword}"`);
   });
   kwInput?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       state.keyword = e.target.value.trim();
+      scheduleSaveUiPreferences();
       syncDocumentToDisk('user', `Updated keyword "${state.keyword}"`);
     }
   });
@@ -650,92 +768,66 @@ function initStudioEvents() {
       closeCommentPopover();
     }
   });
-
-  // Dynamic URL & postMessage watcher for sidecar pill navigation while panel is open
-  let pendingOpenFile = null;
-  window.__lastObservedSearch = window.location.search;
-
-  const checkUrlFileChanges = () => {
-    if (window.location.search === window.__lastObservedSearch) {
-      return;
-    }
-    window.__lastObservedSearch = window.location.search;
-    const currentParams = new URLSearchParams(window.location.search);
-    const targetFile = currentParams.get('file');
-    if (targetFile && targetFile !== state.filePath && targetFile !== pendingOpenFile) {
-      pendingOpenFile = targetFile;
-      openDocument(targetFile).finally(() => {
-        if (pendingOpenFile === targetFile) {
-          pendingOpenFile = null;
-        }
-      });
-    } else if (!targetFile && state.filePath && !pendingOpenFile) {
-      pendingOpenFile = '';
-      closeCurrentDocument();
-      pendingOpenFile = null;
-    }
-  };
-
-  window.addEventListener('popstate', checkUrlFileChanges);
-  window.addEventListener('hashchange', checkUrlFileChanges);
-  setInterval(checkUrlFileChanges, 300);
-
-  window.addEventListener('message', (event) => {
-    try {
-      const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-      if (data && typeof data === 'object') {
-        const file = data.file || data.path || data.filePath;
-        if (file && typeof file === 'string' && file !== state.filePath && file !== pendingOpenFile) {
-          pendingOpenFile = file;
-          openDocument(file).finally(() => {
-            if (pendingOpenFile === file) {
-              pendingOpenFile = null;
-            }
-          });
-        }
-      }
-    } catch {}
-  });
 }
 
 async function bootstrap() {
   initStudioEvents();
-  await loadStudioAiSettings();
 
-  const params = new URLSearchParams(window.location.search);
-  const deepLinkFile = params.get('file');
+  const app = new App(
+    { name: 'Speedgrapher', version: '0.14.0' },
+    {},
+    { autoResize: false }
+  );
+  setMcpAppInstance(app);
 
-  let initialOpenPromise = null;
-  if (deepLinkFile) {
-    initialOpenPromise = openDocument(deepLinkFile);
+  // Register host/tool lifecycle handlers BEFORE app.connect().
+  app.ontoolinput = (params) => {
+    const toolArgs = params?.arguments;
+    if (toolArgs && typeof toolArgs === 'object') {
+      applyToolPayload(toolArgs, { fromToolInput: true });
+    }
+  };
+
+  app.ontoolresult = (result) => {
+    if (result?.isError) {
+      const msg = (result.content || [])
+        .filter((c) => c?.type === 'text')
+        .map((c) => c.text)
+        .join('\n');
+      showError(msg || 'Failed to open Speedgrapher.');
+      return;
+    }
+    if (result?.structuredContent && typeof result.structuredContent === 'object') {
+      applyToolPayload(result.structuredContent, { fromToolResult: true });
+    }
+  };
+
+  app.ontoolcancelled = () => {
+    setSyncStatus(state.filePath ? 'synced' : 'idle', 'Cancelled');
+  };
+
+  app.onhostcontextchanged = (ctx) => {
+    applyHostContext(ctx);
+  };
+
+  try {
+    await app.connect();
+  } catch (err) {
+    showError(`Failed to connect Speedgrapher to MCP App host: ${err.message}`);
+    return;
   }
 
-  scanWorkspaceAndSessionFiles('').then(async () => {
-    if (initialOpenPromise) {
-      await initialOpenPromise;
-    }
-    if (!state.filePath) {
-      renderCanvas();
-    }
-  });
+  applyCapabilitiesSafe(app);
+  applyHostContext(app.getHostContext());
 
-  window.sidecar?.onWorkspaceChange?.((newUris) => {
-    if (Array.isArray(newUris) && newUris[0]) {
-      scanWorkspaceAndSessionFiles(newUris[0]);
-    }
-  });
+  await loadInitialAppState();
+}
 
-  if (window.sidecar?.getWorkspaceUris) {
-    window.sidecar
-      .getWorkspaceUris()
-      .then((uris) => {
-        if (Array.isArray(uris) && uris[0]) {
-          scanWorkspaceAndSessionFiles(uris[0]);
-        }
-      })
-      .catch((err) => {
-        showError(`Failed to query host workspace URIs: ${err.message}`);
-      });
+function applyCapabilitiesSafe(app) {
+  try {
+    applyHostCapabilities(app.getHostCapabilities());
+  } catch (err) {
+    showError(`Failed to inspect host capabilities: ${err.message}`);
   }
 }
 

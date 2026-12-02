@@ -1,7 +1,0 @@
-{
-  "name": "speedgrapher-panel",
-  "version": "0.13.3",
-  "private": true,
-  "type": "module",
-  "description": "Side panel for the Speedgrapher UI extension."
-}

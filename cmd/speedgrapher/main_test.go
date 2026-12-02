@@ -383,7 +383,7 @@ func TestCMD02_RunMCPServer_CustomTransport(t *testing.T) {
 		toolNames[tool.Name] = true
 	}
 
-	expectedTools := []string{"fog", "slop", "seo", "vale"}
+	expectedTools := []string{"fog", "slop", "seo", "vale", "open_speedgrapher"}
 	for _, exp := range expectedTools {
 		if !toolNames[exp] {
 			t.Errorf("expected tool %q to be registered, found: %v", exp, toolNames)

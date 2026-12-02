@@ -16,6 +16,7 @@ version: 2
 
 before:
   hooks:
+    - make ui
     - go mod tidy
     - go generate ./...
 
@@ -49,7 +50,6 @@ archives:
       - .vale.ini
       - assets/*
       - rules/*
-      - sidecars/**/*
       - skills/**/*
       - styles/**/*
 

@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { callMcpTool } from './api.js';
 import { isSpanSliceValidForBlock } from './markdown.js';
-import { escapeAttr, escapeHtml, pathBasename, state } from './state.js';
+import { escapeAttr, escapeHtml, runtime, state } from './state.js';
 
 export const FRONTMATTER_STANDARD_KEYS = [
   'title',
@@ -35,21 +36,82 @@ export const FRONTMATTER_STANDARD_KEYS = [
 
 export const FRONTMATTER_TAG_KEYS = new Set(['tags', 'keywords', 'categories']);
 
+const TRANSPARENT_PIXEL =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
 // ---------------------------------------------------------------------------
 // 100% GFM Markdown Rendering (Images, Frontmatter, Alerts, Task Lists, Tables, Math)
 // ---------------------------------------------------------------------------
 
+export function isRemoteOrDataImageUrl(rawSrc) {
+  const src = String(rawSrc || '').trim();
+  return /^(https?:\/\/|data:image\/|blob:)/i.test(src);
+}
+
 export function resolveMarkdownImageUrl(rawSrc) {
   const src = String(rawSrc || '').trim();
   if (!src) return '';
-  if (/^(https?:\/\/|data:image\/|blob:)/i.test(src)) {
+  if (isRemoteOrDataImageUrl(src)) {
     return src;
   }
-  return `/api/image?path=${encodeURIComponent(src)}&doc=${encodeURIComponent(state.filePath || '')}&ws=${encodeURIComponent(state.workspacePath || '')}`;
+  const cacheKey = `${state.filePath || ''}::${src}`;
+  const cached = runtime.imageCache.get(cacheKey);
+  if (cached && cached.dataUrl) {
+    return cached.dataUrl;
+  }
+  return TRANSPARENT_PIXEL;
 }
 
-export const resolveDocumentAssetUrl = resolveMarkdownImageUrl;
-export const resolveLocalImageUrl = resolveMarkdownImageUrl;
+export async function hydrateDeferredImages(containerEl) {
+  if (!containerEl) return;
+  const imgs = Array.from(containerEl.querySelectorAll('img[data-pending-src]'));
+  for (const imgEl of imgs) {
+    const rawSrc = imgEl.getAttribute('data-pending-src') || '';
+    if (!rawSrc || isRemoteOrDataImageUrl(rawSrc)) continue;
+    const cacheKey = `${state.filePath || ''}::${rawSrc}`;
+    const cached = runtime.imageCache.get(cacheKey);
+    if (cached) {
+      if (cached.error) {
+        markImageError(imgEl);
+      } else if (cached.dataUrl) {
+        imgEl.src = cached.dataUrl;
+        imgEl.removeAttribute('data-pending-src');
+      }
+      continue;
+    }
+
+    try {
+      const res = await callMcpTool('app_read_image', {
+        path: rawSrc,
+        docPath: state.filePath || '',
+        workspaceDir: state.workspacePath || '',
+      });
+      if (!res?.dataUrl) {
+        throw new Error('Empty image payload');
+      }
+      runtime.imageCache.set(cacheKey, { dataUrl: res.dataUrl });
+      if (imgEl.isConnected) {
+        imgEl.src = res.dataUrl;
+        imgEl.removeAttribute('data-pending-src');
+      }
+    } catch {
+      runtime.imageCache.set(cacheKey, { error: true });
+      if (imgEl.isConnected) {
+        markImageError(imgEl);
+      }
+    }
+  }
+}
+
+function markImageError(imgEl) {
+  imgEl.classList.add('hidden');
+  imgEl.hidden = true;
+  const errSib = imgEl.parentElement?.querySelector('.md-image-error');
+  if (errSib) {
+    errSib.classList.remove('hidden');
+    errSib.hidden = false;
+  }
+}
 
 export function formatMathAscii(rawMath) {
   return String(rawMath || '')
@@ -136,7 +198,10 @@ export function renderInlineMarkdownTokens(segmentText, segmentAbsOffset = 0, wo
       const rawSrc = m[4] || '';
       const title = m[5] || '';
       const resolvedUrl = resolveMarkdownImageUrl(rawSrc);
-      out += `<span class="md-inline-image-wrap"><img class="md-inline-image" src="${escapeHtml(resolvedUrl)}" data-raw-src="${escapeHtml(rawSrc)}" alt="${escapeHtml(alt)}" title="${escapeHtml(title)}" loading="lazy" /><span class="md-image-error hidden" hidden>⚠ Image not found: <code>${escapeHtml(rawSrc)}</code></span></span>`;
+      const pendingAttr = !isRemoteOrDataImageUrl(rawSrc) && resolvedUrl === TRANSPARENT_PIXEL
+        ? ` data-pending-src="${escapeAttr(rawSrc)}"`
+        : '';
+      out += `<span class="md-inline-image-wrap"><img class="md-inline-image" src="${escapeHtml(resolvedUrl)}" data-raw-src="${escapeHtml(rawSrc)}"${pendingAttr} alt="${escapeHtml(alt)}" title="${escapeHtml(title)}" loading="lazy" /><span class="md-image-error hidden" hidden>⚠ Image not found: <code>${escapeHtml(rawSrc)}</code></span></span>`;
     } else if (m[6]) {
       const srcMatch = full.match(/\bsrc=["']([^"']+)["']/i);
       const altMatch = full.match(/\balt=["']([^"']*)["']/i);
@@ -145,7 +210,10 @@ export function renderInlineMarkdownTokens(segmentText, segmentAbsOffset = 0, wo
       const alt = altMatch ? altMatch[1] : '';
       const title = titleMatch ? titleMatch[1] : '';
       const resolvedUrl = resolveMarkdownImageUrl(rawSrc);
-      out += `<span class="md-inline-image-wrap"><img class="md-inline-image" src="${escapeHtml(resolvedUrl)}" data-raw-src="${escapeHtml(rawSrc)}" alt="${escapeHtml(alt)}" title="${escapeHtml(title)}" loading="lazy" /><span class="md-image-error hidden" hidden>⚠ Image not found: <code>${escapeHtml(rawSrc)}</code></span></span>`;
+      const pendingAttr = !isRemoteOrDataImageUrl(rawSrc) && resolvedUrl === TRANSPARENT_PIXEL
+        ? ` data-pending-src="${escapeAttr(rawSrc)}"`
+        : '';
+      out += `<span class="md-inline-image-wrap"><img class="md-inline-image" src="${escapeHtml(resolvedUrl)}" data-raw-src="${escapeHtml(rawSrc)}"${pendingAttr} alt="${escapeHtml(alt)}" title="${escapeHtml(title)}" loading="lazy" /><span class="md-image-error hidden" hidden>⚠ Image not found: <code>${escapeHtml(rawSrc)}</code></span></span>`;
     } else if (m[7]) {
       const label = m[8];
       const url = String(m[9] || '').trim();
@@ -164,25 +232,19 @@ export function renderInlineMarkdownTokens(segmentText, segmentAbsOffset = 0, wo
     } else if (m[13]) {
       out += renderLatexMathToHtml(m[14], false);
     } else if (m[15]) {
-      const inner = m[16];
-      out += `<strong><em>${renderInlineMarkdownTokens(inner, tokStart + 3, wordSpans)}</em></strong>`;
+      out += `<strong><em>${renderInlineMarkdownTokens(m[16], tokStart + 3, wordSpans)}</em></strong>`;
     } else if (m[17]) {
-      const inner = m[18];
-      out += `<strong>${renderInlineMarkdownTokens(inner, tokStart + 2, wordSpans)}</strong>`;
+      out += `<strong>${renderInlineMarkdownTokens(m[18], tokStart + 2, wordSpans)}</strong>`;
     } else if (m[19]) {
-      const inner = m[20];
-      out += `<strong>${renderInlineMarkdownTokens(inner, tokStart + 2, wordSpans)}</strong>`;
+      out += `<strong>${renderInlineMarkdownTokens(m[20], tokStart + 2, wordSpans)}</strong>`;
     } else if (m[21]) {
-      const inner = m[22];
-      out += `<em>${renderInlineMarkdownTokens(inner, tokStart + 1, wordSpans)}</em>`;
+      out += `<em>${renderInlineMarkdownTokens(m[22], tokStart + 1, wordSpans)}</em>`;
     } else if (m[23]) {
-      const inner = m[24];
-      out += `<em>${renderInlineMarkdownTokens(inner, tokStart + 1, wordSpans)}</em>`;
+      out += `<em>${renderInlineMarkdownTokens(m[24], tokStart + 1, wordSpans)}</em>`;
     } else if (m[25]) {
-      const inner = m[26];
-      out += `<del>${renderInlineMarkdownTokens(inner, tokStart + 2, wordSpans)}</del>`;
+      out += `<del>${renderInlineMarkdownTokens(m[26], tokStart + 2, wordSpans)}</del>`;
     } else if (m[27]) {
-      // Hide inline HTML comments (<!-- ... -->) in rendered view
+      // Hide inline HTML comments in rendered view
     } else {
       out += renderPlainWithWordSpans(full, tokStart, wordSpans);
     }
@@ -250,7 +312,6 @@ export function renderRichSliceWithSpans(sliceText, sliceBaseOffset = 0, activeS
   return out;
 }
 
-// Full YAML & TOML Frontmatter Parser (supports block scalars > / |, arrays, nested maps, and lists of objects)
 export function parseFrontmatterData(rawFrontmatter) {
   const lines = String(rawFrontmatter || '').replace(/\r\n/g, '\n').split('\n');
   if (lines.length < 2) return { format: 'yaml', data: {} };
@@ -292,7 +353,6 @@ export function parseFrontmatterData(rawFrontmatter) {
     const key = topMatch[1];
     const rest = topMatch[2].trim();
 
-    // Block scalar (> or |)
     if (/^[>|][-+]?$/.test(rest)) {
       const foldNewlines = rest.startsWith('>');
       const scalarLines = [];
@@ -307,7 +367,6 @@ export function parseFrontmatterData(rawFrontmatter) {
       continue;
     }
 
-    // Inline array [a, b, c]
     if (rest.startsWith('[') && rest.endsWith(']')) {
       data[key] = rest
         .slice(1, -1)
@@ -318,7 +377,6 @@ export function parseFrontmatterData(rawFrontmatter) {
       continue;
     }
 
-    // Multi-line list (including nested list of objects like `media:`) or nested map
     if (rest === '') {
       const listItems = [];
       const mapEntries = {};
@@ -375,7 +433,6 @@ export function parseFrontmatterData(rawFrontmatter) {
             mapEntries[subKey] = subVal;
           }
         } else {
-          // Wrapped continuation line inside a list item or nested map value
           const contText = trimmedSub.replace(/^["']|["']$/g, '');
           if (currentListObj !== null && lastSubKey) {
             currentListObj[lastSubKey] = currentListObj[lastSubKey]
@@ -393,12 +450,7 @@ export function parseFrontmatterData(rawFrontmatter) {
         i++;
       }
       if (listItems.length > 0) {
-        data[key] = listItems.map((item) => {
-          if (item && typeof item === 'object') {
-            return { ...item };
-          }
-          return String(item);
-        });
+        data[key] = listItems.map((item) => (item && typeof item === 'object' ? { ...item } : String(item)));
       } else if (Object.keys(mapEntries).length > 0) {
         data[key] = mapEntries;
       } else {
@@ -507,7 +559,6 @@ export function renderFrontmatterBlockCard(block) {
     `;
   }
 
-  // Hugo / Technical Article / Social Post Frontmatter Card
   const titleStr = String(data.title || '');
   const summaryStr = String(data.summary || '');
   const descStr = String(data.description || '');
@@ -721,12 +772,15 @@ export function renderBlockWithAmbientSpans(block) {
       title = titleM ? titleM[1] : '';
     }
     const resolvedUrl = resolveMarkdownImageUrl(rawSrc);
+    const pendingAttr = !isRemoteOrDataImageUrl(rawSrc) && resolvedUrl === TRANSPARENT_PIXEL
+      ? ` data-pending-src="${escapeAttr(rawSrc)}"`
+      : '';
     const altBadge = alt
       ? `<span>alt: ${escapeHtml(alt)}</span>`
       : `<span style="color: var(--col-warn);">⚠ Missing image alt text</span>`;
     return `
       <figure class="md-image-figure">
-        <img class="md-image" src="${escapeHtml(resolvedUrl)}" data-raw-src="${escapeHtml(rawSrc)}" alt="${escapeHtml(alt)}" title="${escapeHtml(title)}" loading="lazy" />
+        <img class="md-image" src="${escapeHtml(resolvedUrl)}" data-raw-src="${escapeHtml(rawSrc)}"${pendingAttr} alt="${escapeHtml(alt)}" title="${escapeHtml(title)}" loading="lazy" />
         <div class="md-image-error hidden" hidden>⚠ Image not found: <code>${escapeHtml(rawSrc)}</code></div>
         <figcaption class="md-image-caption">
           ${altBadge}
@@ -736,7 +790,6 @@ export function renderBlockWithAmbientSpans(block) {
     `;
   }
 
-  // In Reader Mode, zero diagnostic clutter; in Editor & Reviewer Modes, show active lens spans
   const showSpans = state.studioMode === 'editor' || state.studioMode === 'reviewer';
   const activeSpans = showSpans
     ? state.spans

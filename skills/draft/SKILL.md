@@ -9,7 +9,7 @@ metadata:
   category: writing
   tags: "writing, drafting, blog, article, tutorial, documentation, readme"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.13.3"
+  version: "0.14.0"
 ---
 
 # Draft: Adaptive-Voice Technical Writing
@@ -24,28 +24,27 @@ Follow this five-stage workflow whenever authoring or expanding a technical docu
 
 ```mermaid
 flowchart LR
-    Voice["1. Voice Calibration\nInspect style & establish voice anchors"] --> Framing["2. Outcome-First Framing\n150-word lead & GEO section leads"]
+    Voice["1. Voice Calibration\nRead real writing samples first"] --> Framing["2. Outcome-First Framing\n150-word lead & GEO section leads"]
     Framing --> Pedagogy["3. Grounded Drafting\nWhy-before-how code & citations"]
-    Pedagogy --> Safety["4. Brand, Slop & Jargon Guardrails\nSentence case & trademark rules"]
-    Safety --> Gate{"5. Milestone Sanity Gate\nBatch audit via `fog`, `slop` & `vale`"}
-    Gate -->|Out of Bounds| Pedagogy
-    Gate -->|Clean| Deliver["Deliver Draft + Speedgrapher Pill"]
+    Pedagogy --> Safety["4. Plain English & Brand Safety\nMinimal jargon, sentence case & trademarks"]
+    Safety --> Gate{"5. Final Smoke Alarm\nSingle check via `fog`, `slop` & `vale`"}
+    Gate -->|Real Trouble Spot| Pedagogy
+    Gate -->|Clear| Deliver["Deliver Draft + Speedgrapher Pill"]
 ```
 
-Drafting prioritizes narrative clarity, grounded code examples, and authentic human cadence. Never run linters in an inner loop on every sentence or paragraph while drafting. Treating linters as immediate generative constraints triggers Goodhart's law, causing sterile vocabulary and repetitive editing churn. Run linters only as milestone sanity gates once full sections or drafts are complete.
+Drafting prioritizes plain, jargon-free English, grounded code examples, and authentic human cadence. Use technical terms only when they are strictly necessary. Never run linters in an inner loop while drafting, and never chase numeric scores. Treating linters as generative targets triggers Goodhart's law, producing stiff, formulaic prose. Run `fog`, `slop`, and `vale` once at the end as a smoke alarm to catch genuine trouble spots.
 
 ---
 
 ## 2. Core Editorial Pillars
 
-### A. Voice Calibration & Fingerprinting
-Before writing the first paragraph, inspect the workspace for existing posts, `README.md` files, or style guidelines to calibrate the author's voice:
-- **Exemplar-Plus-Ban Grounding**: Anchor the tone with two concrete reference points:
-  1. *Exemplar anchor*: Identify 1-2 representative paragraphs from the author's past writing to match rhythm, sentence length distribution, and vocabulary.
-  2. *Negative ban list*: Explicitly ban corporate jargon, synthetic teacher-mode transitions (*"Let's break this down"*, *"Here's the kicker"*), and robotic signposting (*"In this section, we will delve into..."*).
+### A. Voice Calibration & Real Writing Samples
+Before writing the first paragraph, anchor your voice in real writing samples rather than relying on negative ban lists:
+- **Read Real Voice Samples First**: Inspect existing posts, `README.md` files, style guides, or previous writing samples in the workspace. Match the author's actual rhythm, directness, and vocabulary directly from those examples.
+- **Plain English First**: Favor simple, concrete words over corporate jargon or academic noun stacks. Use specialized technical terms only when no simpler accurate phrase exists, and explain them once on first use.
 - **Pronoun & Perspective Stance**: Match the author's established stance consistently: conversational first-person singular (*"I tracked the memory leak to..."*), collaborative engineering plural (*"We benchmarked three column readers..."*), or direct second-person instructional (*"Configure the listener..."*).
-- **Sentence Cadence**: Mirror the author's natural mix of crisp declarative statements (5–10 words) and analytical clauses (20–28 words).
-- **Peer-to-Peer Tone**: Write as an experienced engineer sharing hard-won context with a colleague. Never use patronizing minimizers (*simply*, *merely*, *just*, *obviously*, *trivial*) or synthetic teacher-mode fillers (*"Let's break this down"*, *"Here's the kicker"*).
+- **Sentence Cadence**: Mirror the author's natural mix of short declarative statements and longer explanations without forcing artificial uniformity.
+- **Peer-to-Peer Tone**: Write as an experienced engineer sharing hard-won context with a colleague. Avoid patronizing minimizers (*simply*, *merely*, *just*, *obviously*, *trivial*) and synthetic teacher-mode fillers (*"Let's break this down"*, *"Here's the kicker"*).
 
 ### B. Built-In Inverted Pyramid & GEO-Ready Section Leads
 Every draft must serve both time-constrained human readers (*The Scanner*) and AI answer engines (Generative Engine Optimization / GEO):
@@ -108,23 +107,23 @@ All technical drafts must comply with strict brand, trademark, and legal safety 
 
 ---
 
-## 5. Milestone Sanity Gate (Not an Inner-Loop Constraint)
+## 5. Final Smoke Alarm (Not a Drafting Target)
 
-Linters are milestone quality checks, not generative targets. Run `speedgrapher` MCP tools as milestone gates on completed sections or drafts, never line by line while actively drafting:
+Linters are a final smoke alarm, never a drafting target. Draft naturally in plain English first, then run `fog`, `slop`, and `vale` once at the end to catch genuine trouble spots. Never distort a clear sentence or pad a short paragraph just to move a score:
 
-1. **Decoupled Verification**:
-   - Write with natural cadence first. Do not artificially constrain active writing to satisfy linter heuristics in real time.
-   - Run `fog`, `slop`, and `vale` once a coherent section or complete draft is drafted.
+1. **Draft Naturally First**:
+   - Write with the author's real cadence and plain language. Do not constrain active writing to satisfy linter heuristics in real time.
+   - Run `fog`, `slop`, and `vale` once after a coherent section or full draft is complete.
 2. **`fog` (Gunning Fog Index)**:
-   - Target range: **$12.0\text{–}14.0$** across the document and individual paragraphs.
+   - Use it to flag genuinely dense walls above **16.0** (with **12.0–14.0** as a rough reference).
+   - Never pad or stretch clear, short paragraphs just to raise a low Fog score up to 12.
 3. **`slop` (AI Cliché & Cadence Detector)**:
-   - Target score: **$< 20$** (never deliver a draft with a Slop Score $\ge 25$).
-   - Purge any flagged lexical tells, structural clichés, or monotonous sentence-length runs.
+   - Treat **$\ge 25$** as a smoke alarm (**$< 20$** is clean).
+   - Remove obvious AI filler, lexical tells, and structural clichés without flattening casual voice.
 4. **`vale` (Static Style & Grammar Linter)**:
-   - Target: **Grammar clean; style checks informational**.
-   - Fix all grammar errors. Vale style checks are informational and must be presented to the author for discussion. Never let style rules sanitize the author's authentic cadence or idioms.
-5. **Surface the Speedgrapher Pill**:
-   - Always include `[file.md](sidecar://speedgrapher/panel/?file=/absolute/path/to/file.md)` in your response so the author can read, comment, or edit the draft in the side panel.
+   - Fix real grammar errors. Keep style checks strictly as discussion notes for the author, and never let style rules sanitize the author's authentic cadence or idioms.
+5. **Open in the Speedgrapher Side Pane**:
+   - Call the `open_speedgrapher` MCP tool with the draft's absolute `path` (and optional `mode`, `doc_type`, or `keyword`) so the author can read, comment, or edit the draft alongside the chat.
 
 ---
 

@@ -1,10 +1,23 @@
 {
   "mcpServers": {
     "speedgrapher": {
-      "command": "speedgrapher",
+      "command": "sh",
       "args": [
-        "mcp"
-      ]
+        "-c",
+        "exec \"$1\" mcp --data-dir \"$2\"",
+        "speedgrapher",
+        "${PLUGIN_ROOT}/bin/speedgrapher",
+        "${PLUGIN_DATA}"
+      ],
+      "env": {
+        "SPEEDGRAPHER_DATA_DIR": "${PLUGIN_DATA}",
+        "SPEEDGRAPHER_PLUGIN_ROOT": "${PLUGIN_ROOT}"
+      },
+      "tools": {
+        "open_speedgrapher": {
+          "eager": true
+        }
+      }
     }
   }
 }

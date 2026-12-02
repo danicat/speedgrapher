@@ -1,22 +1,16 @@
-/**
- * Copyright 2026 Google LLC
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
-
-// ---------------------------------------------------------------------------
-// Hover & Pinned Suggestion Popovers, SEO & GEO Popover, Settings & Header Telemetry
-// ---------------------------------------------------------------------------
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 
 import {
   state,
@@ -27,8 +21,9 @@ import {
   setSyncStatus,
   showError,
   clearError,
+  hasMessageCapability,
 } from './state.js';
-import { apiPost } from './api.js';
+import { callMcpTool } from './api.js';
 import {
   getTotalReviewComments,
   computeWordDiffHtml,
@@ -111,9 +106,7 @@ export function bindLensSpanHoverEvents() {
       scheduleHideLensPopover();
     });
     mark.addEventListener('click', (e) => {
-      if (state.studioMode === 'editor') {
-        return;
-      }
+      if (state.studioMode === 'editor') return;
       e.stopPropagation();
       const span = state.spans.find((s) => s.id === mark.dataset.spanId);
       if (!span) return;
@@ -477,12 +470,11 @@ export async function loadValeRulesAndVocab(scopeOverride = undefined) {
   renderValeRulesTab();
   renderVocabTab();
   try {
-    const res = await apiPost('/api/vale/rules', {
+    const res = await callMcpTool('app_vale_rules', {
       action: 'list',
       scope: targetScope,
       path: state.filePath || '',
-      workspacePath: state.workspacePath || '',
-      conversationId: window.sidecar?.conversationId || '',
+      workspaceDir: state.workspacePath || '',
     });
     updateValeStateFromResponse(res, targetScope);
     renderValeRulesTab();
@@ -503,21 +495,11 @@ function updateValeStateFromResponse(res, requestedScope = undefined) {
   state.valeRulesData.globalConfigPath = res.global_config_path || '';
   state.valeRulesData.localConfigPath = res.local_config_path || '';
   state.valeRulesData.hasLocalConfig = Boolean(res.has_local_config);
-  if (Array.isArray(res.rules)) {
-    state.valeRulesData.rules = res.rules;
-  }
-  if (Array.isArray(res.vocab_terms)) {
-    state.valeRulesData.vocabTerms = res.vocab_terms;
-  }
-  if (Array.isArray(res.global_vocab_terms)) {
-    state.valeRulesData.globalVocabTerms = res.global_vocab_terms;
-  }
-  if (Array.isArray(res.local_vocab_terms)) {
-    state.valeRulesData.localVocabTerms = res.local_vocab_terms;
-  }
-  if (Array.isArray(res.merged_vocab_terms)) {
-    state.valeRulesData.mergedVocabTerms = res.merged_vocab_terms;
-  }
+  if (Array.isArray(res.rules)) state.valeRulesData.rules = res.rules;
+  if (Array.isArray(res.vocab_terms)) state.valeRulesData.vocabTerms = res.vocab_terms;
+  if (Array.isArray(res.global_vocab_terms)) state.valeRulesData.globalVocabTerms = res.global_vocab_terms;
+  if (Array.isArray(res.local_vocab_terms)) state.valeRulesData.localVocabTerms = res.local_vocab_terms;
+  if (Array.isArray(res.merged_vocab_terms)) state.valeRulesData.mergedVocabTerms = res.merged_vocab_terms;
 }
 
 export async function setValeSettingsScope(scope) {
@@ -546,12 +528,11 @@ export async function setValeRuleEnabled(ruleId, enabled, scopeOverride = undefi
       updateHeaderTelemetry();
       renderCanvas();
     }
-    const res = await apiPost('/api/vale/rules', {
+    const res = await callMcpTool('app_vale_rules', {
       action: 'set_rule',
       scope: targetScope,
       path: state.filePath || '',
-      workspacePath: state.workspacePath || '',
-      conversationId: window.sidecar?.conversationId || '',
+      workspaceDir: state.workspacePath || '',
       rule_id: ruleId,
       enabled: Boolean(enabled),
     });
@@ -571,12 +552,11 @@ export async function resetValeRuleToGlobal(ruleId) {
   const currentScope = state.valeRulesData.scope === 'local' ? 'local' : 'global';
   try {
     clearError();
-    const res = await apiPost('/api/vale/rules', {
+    const res = await callMcpTool('app_vale_rules', {
       action: 'reset_rule',
       scope: 'local',
       path: state.filePath || '',
-      workspacePath: state.workspacePath || '',
-      conversationId: window.sidecar?.conversationId || '',
+      workspaceDir: state.workspacePath || '',
       rule_id: ruleId,
     });
     updateValeStateFromResponse(res, currentScope);
@@ -610,12 +590,11 @@ export async function addTermToValeVocab(term, scopeOverride = undefined) {
     updateHeaderTelemetry();
     renderCanvas();
 
-    const res = await apiPost('/api/vale/rules', {
+    const res = await callMcpTool('app_vale_rules', {
       action: 'add_vocab',
       scope: targetScope,
       path: state.filePath || '',
-      workspacePath: state.workspacePath || '',
-      conversationId: window.sidecar?.conversationId || '',
+      workspaceDir: state.workspacePath || '',
       term: clean,
       case_insensitive: true,
     });
@@ -632,17 +611,14 @@ export async function removeTermFromValeVocab(term, scopeOverride = undefined) {
   if (!clean) return;
   const uiScope = state.valeRulesData.scope === 'local' ? 'local' : 'global';
   const targetScope =
-    scopeOverride === 'global' || scopeOverride === 'local'
-      ? scopeOverride
-      : uiScope;
+    scopeOverride === 'global' || scopeOverride === 'local' ? scopeOverride : uiScope;
   try {
     clearError();
-    const res = await apiPost('/api/vale/rules', {
+    const res = await callMcpTool('app_vale_rules', {
       action: 'remove_vocab',
       scope: targetScope,
       path: state.filePath || '',
-      workspacePath: state.workspacePath || '',
-      conversationId: window.sidecar?.conversationId || '',
+      workspaceDir: state.workspacePath || '',
       term: clean,
     });
     updateValeStateFromResponse(res, uiScope);
@@ -794,18 +770,14 @@ export function renderVocabTab() {
 
   const items = [];
   if (activeScope === 'global') {
-    for (const t of globalTerms) {
-      items.push({ term: t, termScope: 'global' });
-    }
+    for (const t of globalTerms) items.push({ term: t, termScope: 'global' });
     for (const t of localTerms) {
       if (!globalTerms.some((g) => g.toLowerCase() === t.toLowerCase())) {
         items.push({ term: t, termScope: 'local' });
       }
     }
   } else {
-    for (const t of localTerms) {
-      items.push({ term: t, termScope: 'local' });
-    }
+    for (const t of localTerms) items.push({ term: t, termScope: 'local' });
     for (const t of globalTerms) {
       if (!localTerms.some((l) => l.toLowerCase() === t.toLowerCase())) {
         items.push({ term: t, termScope: 'global' });
@@ -841,10 +813,7 @@ export function updateHeaderTelemetry() {
     if (el) el.textContent = val !== null && val !== undefined ? String(val) : '—';
   };
 
-  const isHeatmapActive =
-    state.lenses && typeof state.lenses.heatmap === 'boolean'
-      ? state.lenses.heatmap
-      : Boolean(state.activeLenses?.has('heatmap'));
+  const isHeatmapActive = Boolean(state.activeLenses?.has('heatmap'));
 
   setVal('metric-slop', m.slop);
   setVal('metric-vale', m.vale);
@@ -854,9 +823,7 @@ export function updateHeaderTelemetry() {
 
   const elHeatmap = document.getElementById('lens-btn-heatmap');
   const elHeatmapIcon = document.getElementById('heatmap-toggle-icon');
-  if (elHeatmapIcon) {
-    elHeatmapIcon.textContent = isHeatmapActive ? '🔥' : '🧊';
-  }
+  if (elHeatmapIcon) elHeatmapIcon.textContent = isHeatmapActive ? '🔥' : '🧊';
   if (elHeatmap) {
     elHeatmap.classList.toggle('active', isHeatmapActive);
     elHeatmap.setAttribute('data-tooltip', 'Heatmap');
@@ -864,11 +831,6 @@ export function updateHeaderTelemetry() {
 
   const wordBadge = document.getElementById('word-count-badge');
   if (wordBadge) wordBadge.textContent = `${m.words || 0} words`;
-
-  const fileBadge = document.getElementById('active-file-badge');
-  if (fileBadge) {
-    fileBadge.textContent = state.filePath ? pathBasename(state.filePath) : 'Unsaved draft';
-  }
 
   updateFilePickerLabel();
 
@@ -878,18 +840,14 @@ export function updateHeaderTelemetry() {
   const revLabel = document.getElementById('review-count-label');
   const flash = state.reviewDispatchConfirmation;
   if (!isReaderMode && flash && flash.count > 0) {
-    if (revLabel) {
-      revLabel.textContent = `${flash.count}…`;
-    }
+    if (revLabel) revLabel.textContent = `${flash.count}…`;
     if (revBtn) {
       revBtn.disabled = true;
       revBtn.classList.add('is-dispatched');
     }
     setHidden('btn-send-review-agent', false);
   } else {
-    if (revLabel) {
-      revLabel.textContent = `${totalReviews}`;
-    }
+    if (revLabel) revLabel.textContent = `${totalReviews}`;
     if (revBtn) {
       revBtn.disabled = totalReviews === 0;
       revBtn.classList.remove('is-dispatched');
@@ -897,27 +855,24 @@ export function updateHeaderTelemetry() {
     setHidden('btn-send-review-agent', isReaderMode || totalReviews === 0);
   }
 
+  const canMessage = hasMessageCapability();
   const chatRevBtn = document.getElementById('btn-send-review-chat');
   const chatRevLabel = document.getElementById('review-chat-count-label');
   const chatFlash = state.reviewChatDispatchConfirmation;
-  if (!isReaderMode && chatFlash && chatFlash.count > 0) {
-    if (chatRevLabel) {
-      chatRevLabel.textContent = `✓ ${chatFlash.count}`;
-    }
+  if (canMessage && !isReaderMode && chatFlash && chatFlash.count > 0) {
+    if (chatRevLabel) chatRevLabel.textContent = `✓ ${chatFlash.count}`;
     if (chatRevBtn) {
       chatRevBtn.disabled = true;
       chatRevBtn.classList.add('is-dispatched');
     }
     setHidden('btn-send-review-chat', false);
   } else {
-    if (chatRevLabel) {
-      chatRevLabel.textContent = `${totalReviews}`;
-    }
+    if (chatRevLabel) chatRevLabel.textContent = `${totalReviews}`;
     if (chatRevBtn) {
       chatRevBtn.disabled = totalReviews === 0;
       chatRevBtn.classList.remove('is-dispatched');
     }
-    setHidden('btn-send-review-chat', isReaderMode || totalReviews === 0);
+    setHidden('btn-send-review-chat', !canMessage || isReaderMode || totalReviews === 0);
   }
 
   document.querySelectorAll('.lens-chip').forEach((btn) => {
@@ -927,11 +882,7 @@ export function updateHeaderTelemetry() {
     } else if (lens === 'heatmap') {
       btn.classList.toggle('active', isHeatmapActive);
     } else {
-      const isLensActive =
-        state.lenses && typeof state.lenses[lens] === 'boolean'
-          ? state.lenses[lens]
-          : Boolean(state.activeLenses?.has(lens));
-      btn.classList.toggle('active', isLensActive);
+      btn.classList.toggle('active', Boolean(state.activeLenses?.has(lens)));
     }
   });
 
@@ -962,9 +913,7 @@ export function toggleSeoPopover() {
   state.seoPopoverOpen = next;
   setHidden('panel-seo', !next);
   document.getElementById('btn-seo-geo')?.classList.toggle('active', next);
-  if (next) {
-    renderSeoAndGeoPopover();
-  }
+  if (next) renderSeoAndGeoPopover();
 }
 
 export function toggleSettingsPopover(forceOpen = undefined, initialTab = undefined) {
@@ -1020,9 +969,7 @@ export function renderSettingsPopover() {
   }
 
   const maskEl = document.getElementById('settings-apikey-mask');
-  if (maskEl) {
-    maskEl.textContent = s.hasApiKey ? `Saved (${s.apiKeyMask})` : '';
-  }
+  if (maskEl) maskEl.textContent = s.hasApiKey ? `Saved (${s.apiKeyMask})` : '';
 
   const keyInput = document.getElementById('settings-apikey-input');
   if (keyInput) {
@@ -1034,7 +981,7 @@ export function renderSettingsPopover() {
 
   const modelInput = document.getElementById('settings-model-input');
   if (modelInput && document.activeElement !== modelInput) {
-    modelInput.value = s.model || 'gemini-3.8-flash';
+    modelInput.value = s.model || 'gemini-4-hydrogen';
   }
 
   const activeThinking = (s.thinkingLevel || 'LOW').toUpperCase();
@@ -1045,14 +992,15 @@ export function renderSettingsPopover() {
 
 export async function loadStudioAiSettings() {
   try {
-    const res = await apiPost('/api/settings/get', {});
-    state.aiSettings = {
-      ...state.aiSettings,
-      ...res,
-    };
+    const res = await callMcpTool('app_get_state', {});
+    if (res?.aiSettings) {
+      state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
+    }
     renderSettingsPopover();
+    return res;
   } catch (err) {
     showError(`Failed to load AI settings: ${err.message}`);
+    return null;
   }
 }
 
@@ -1060,14 +1008,15 @@ export async function saveStudioAiSettings(clearApiKey = false) {
   const authMode = state.aiSettings.authMode === 'apikey' ? 'apikey' : 'vertex';
   const project = (document.getElementById('settings-project-input')?.value || '').trim();
   const location = (document.getElementById('settings-location-input')?.value || '').trim() || 'global';
-  const model = (document.getElementById('settings-model-input')?.value || '').trim() || 'gemini-3.8-flash';
+  const model = (document.getElementById('settings-model-input')?.value || '').trim() || 'gemini-4-hydrogen';
   const thinkingLevel = (state.aiSettings.thinkingLevel || 'LOW').toUpperCase();
   const apiKeyInput = document.getElementById('settings-apikey-input');
   const apiKey = (apiKeyInput?.value || '').trim();
 
   try {
     clearError();
-    const res = await apiPost('/api/settings', {
+    const res = await callMcpTool('app_save_settings', {
+      saveAi: true,
       authMode,
       project,
       location,
@@ -1077,14 +1026,13 @@ export async function saveStudioAiSettings(clearApiKey = false) {
       clearApiKey,
     });
     if (apiKeyInput) apiKeyInput.value = '';
-    state.aiSettings = {
-      ...state.aiSettings,
-      ...res,
-    };
+    if (res?.aiSettings) {
+      state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
+    }
     renderSettingsPopover();
-    setSyncStatus('synced', res.configured ? 'Settings Saved' : 'Settings Updated');
+    setSyncStatus('synced', state.aiSettings.configured ? 'Settings Saved' : 'Settings Updated');
 
-    if (!clearApiKey && res.configured) {
+    if (!clearApiKey && state.aiSettings.configured) {
       closeAllPopovers();
       if (state.pendingTournamentBlockId) {
         const pendingId = state.pendingTournamentBlockId;

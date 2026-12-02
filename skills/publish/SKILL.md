@@ -9,7 +9,7 @@ metadata:
   category: writing
   tags: "review, publish, seo, geo, metadata, localization, blog"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.13.3"
+  version: "0.14.0"
 ---
 
 # Publish: Editorial Review, Inline Annotations & SEO/GEO Release Gate
@@ -31,25 +31,23 @@ flowchart TD
     Resolve --> StageA
     Annotate --> StageB
     StageA --> StageB["Stage B: Second-Plane `seo` Gate\nRun `seo` (`page` or `doc`), GEO & Localization"]
-    StageB --> Output["Deliver Scorecard, Indexed Fixes\n& Release Checklist + Speedgrapher Pill"]
+    StageB --> Output["Deliver Scorecard, Indexed Fixes\n& Release Checklist + Side Pane"]
 ```
 
-Whenever you review or prepare a `.md` file for release, always surface the side-panel pill at the top of your response:
-
-> Open [file.md](sidecar://speedgrapher/panel/?file=/absolute/path/to/file.md) to inspect live diagnostics, inline comments, and SEO telemetry in the side pane.
+Whenever you review or prepare a `.md` file for release, call `open_speedgrapher` with its absolute `path` (and `mode: "reviewer"` when inline comments are active) so the author can inspect live diagnostics, inline comments, and SEO telemetry in the side pane.
 
 ---
 
 ## 2. Stage A: Prose Quality Gate & Inline Review Comments (All Markdown Files)
 
-### A. Quantitative MCP Prose Diagnostics
-Run `fog`, `slop`, and `vale` on the target `.md` file using its absolute `path`:
+### A. Final Smoke-Alarm Prose Diagnostics
+Run `fog`, `slop`, and `vale` once on the target `.md` file using its absolute `path`. Use them strictly as a smoke alarm to catch dense walls, obvious AI filler, and real grammar bugs. Never distort a clear sentence or pad a short paragraph just to move a score:
 
-| MCP Tool | Scope & Granularity | Target Threshold | Action When Out of Bounds |
+| MCP Tool | Scope & Granularity | Smoke-Alarm Threshold | Action When Flagged |
 | :--- | :--- | :--- | :--- |
-| **`fog`** | Document-wide & per-paragraph Gunning Fog Index (`paragraphs[]`). | **12.0 – 14.0** | Check readability balance when paragraph density falls outside the 12.0–14.0 target range. |
-| **`slop`** | Document-wide & per-paragraph 4-Dimension AI Slop Score (`0–100`). | **$< 20$** (Clean)<br>**$\ge 25$** (Warning) | Flag lexical tells (*delve*, *tapestry*, *leverage*, *utilize*, *robust*, *quietly*), negative parallelism (*"It's not X, it's Y"*), and uniform-cadence paragraphs. |
-| **`vale`** | Static style & grammar linter (`Google`, `proselint`, `write-good`). | **Grammar clean; style informational** | Vale grammar checks must always be fixed. Vale style checks are informational and presented to the user for discussion. Style rules must never override authentic author voice. |
+| **`fog`** | Document-wide & per-paragraph Gunning Fog Index (`paragraphs[]`). | **Alarm `> 16.0`**<br>(Rough ref: `12.0–14.0`) | Simplify genuinely dense walls above 16 by cutting unnecessary jargon and splitting tangled sentences. Never pad short, clear paragraphs just to raise a low Fog score. |
+| **`slop`** | Document-wide & per-paragraph 4-Dimension AI Slop Score (`0–100`). | **$< 20$** (Clean)<br>**$\ge 25$** (Smoke Alarm) | Flag obvious AI filler, lexical tells (*delve*, *tapestry*, *leverage*, *utilize*, *robust*, *quietly*), and negative parallelism (*"It's not X, it's Y"*) without flattening casual voice. |
+| **`vale`** | Static style & grammar linter (`Google`, `proselint`, `write-good`). | **Grammar clean; style discussion-only** | Fix real grammar errors. Keep style checks strictly as discussion notes and never let style rules override authentic author voice. |
 
 ### B. Qualitative Editorial Audit Criteria
 Inspect the manuscript line by line against six qualitative standards:
@@ -67,7 +65,7 @@ Speedgrapher uses HTML comments placed immediately below a paragraph as a zero-l
 
 1. **Resolving Human Comments (`Human -> Agent`)**:
    - When the file contains `<!-- review: ... -->` or `<!-- review(...): ... -->` comments added by the author, locate every comment block.
-   - Edit the preceding paragraph (or add the requested code/table) to fulfill the author's note while keeping `fog` ($12\text{–}14$) and `slop` ($< 20$) in bounds.
+   - Edit the preceding paragraph (or add the requested code/table) to fulfill the author's note in plain English without introducing dense walls (`fog > 16`) or AI filler (`slop >= 25`).
    - **Delete each resolved `<!-- review: ... -->` or `<!-- review(...): ... -->` comment** from the file once addressed.
 2. **Injecting Agent Annotations (`Agent -> Human`)**:
    - When the user asks you to *annotate the file in place* or *leave inline review comments* (instead of rewriting the prose directly), insert concise `<!-- review: [Dimension] Concrete recommendation -->` comments directly beneath the affected paragraphs:
@@ -83,15 +81,15 @@ Structure every editorial review using this exact template so the author can eva
 ```markdown
 ## Editorial Review: `<filename.md>`
 
-Open [file.md](sidecar://speedgrapher/panel/?file=/absolute/path/to/file.md)
+File: `[<filename.md>](file:///absolute/path/to/file.md)`
 
 ### 1. Editorial Review Scorecard
 
-| Dimension | Score / Status | Target | Assessment |
+| Dimension | Score / Status | Smoke Alarm / Target | Assessment |
 | :--- | :--- | :--- | :--- |
-| **Readability (`fog`)** | `<score>` (`<N>` hotspot paragraphs) | `12.0 – 14.0` | `[Pass / Needs Simplification / Check Depth]` |
-| **AI Slop (`slop`)** | `<score>/100` | `< 20` (Warn `>= 25`) | `[Pass / Minor Tells / High Slop Warning]` |
-| **Static Analysis (`vale`)** | `<E> errors, <W> warnings` | Grammar clean; style informational | `[Grammar errors resolved; style warnings summarized for discussion]` |
+| **Readability (`fog`)** | `<score>` (`<N>` walls `> 16`) | `<= 16` (rough ref `12–14`) | `[Clear / Dense Walls to Unpack]` |
+| **AI Slop (`slop`)** | `<score>/100` | `< 20` clean (Alarm `>= 25`) | `[Clear / Minor Tells / AI Filler Alarm]` |
+| **Static Analysis (`vale`)** | `<E> errors, <W> warnings` | Grammar clean; style discussion-only | `[Grammar errors resolved; style notes listed for discussion]` |
 | **Technical SEO (`seo`)** | `<score>/100` (`<N>/7` checks) | `>= 85` (`7/7` passed) | `[Summary of metadata, heading, alt-text, and link checks]` |
 | **Narrative & Jargon Hygiene** | `[Strong / Needs Tightening]` | Inverted pyramid & plain English | `[1-sentence assessment of 150-word lead, jargon, and citations]` |
 
@@ -174,7 +172,7 @@ When translating an article or documentation file into target languages (such as
 ## 5. Final Release Checklist Deliverable
 
 As the single authoritative release gate, `publish` verifies that all diagnostic telemetry passes before publication. When wrapping up a pre-publication audit, provide a ready-to-execute **Release Plan**:
-- **Authoritative Gate Summary**: Pass/fail scorecard for `fog` ($12\text{–}14$), `slop` ($< 20$), `vale` (grammar clean; style checks discussed), and `seo` ($\ge 85$, `7/7` checks passed).
+- **Authoritative Gate Summary**: Smoke-alarm scorecard for `fog` (no dense walls `> 16`; `12–14` rough ref), `slop` (`< 20` clean; alarm `>= 25`), `vale` (grammar clean; style checks discussed), and `seo` ($\ge 85$, `7/7` checks passed).
 - **Validated Frontmatter Block**: Ready-to-paste YAML/TOML frontmatter containing `title`, `summary`, `description`, and `canonical`.
 - **Target File Path**: Recommended path following the repository's convention (for example, `content/posts/<slug>/index.md` or `index.<lang>.md`).
 - **Proposed Git Commit Message**: A conventional commit message (for example, `docs(blog): publish zero-allocation json parsing post`) for the author to run manually.

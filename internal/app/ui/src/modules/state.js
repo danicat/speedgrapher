@@ -16,17 +16,28 @@ export const MAX_HISTORY_ENTRIES = 100;
 
 export const state = {
   workspacePath: '',
-  sessionDir: '',
+  homeDir: '',
+  recentFiles: [],
   files: [],
   filePath: '',
   mtimeMs: 0,
+  fileSize: 0,
+  lastDiskContent: '',
   docType: 'auto',
   keyword: '',
+
+  // Host capabilities from @modelcontextprotocol/ext-apps
+  hostCapabilities: {
+    serverTools: true,
+    message: false,
+    updateModelContext: false,
+    openLinks: false,
+  },
 
   // 4-Mode Studio Architecture: 'reader' | 'editor' | 'reviewer' | 'raw'
   studioMode: 'reader',
 
-  // Active lenses in Editor/Reviewer Mode ('heatmap' active by default alongside 'slop' and 'vale')
+  // Active lenses in Editor/Reviewer Mode
   activeLenses: new Set(['heatmap', 'slop', 'vale']),
 
   seoPopoverOpen: false,
@@ -41,7 +52,7 @@ export const state = {
     authMode: 'vertex',
     project: '',
     location: 'global',
-    model: 'gemini-3.8-flash',
+    model: 'gemini-4-hydrogen',
     thinkingLevel: 'LOW',
     hasApiKey: false,
     apiKeyMask: '',
@@ -50,9 +61,8 @@ export const state = {
   },
   pendingTournamentBlockId: null,
 
-  // Vale rules & accept.txt vocabulary state
   valeRulesData: {
-    scope: 'global', // 'global' | 'local'
+    scope: 'global',
     configPath: '',
     globalConfigPath: '',
     localConfigPath: '',
@@ -68,9 +78,10 @@ export const state = {
 
   blocks: [],
   activeBlockId: null,
+  activeBlockOriginalRaw: null,
   highlightedBlockId: null,
+  draggedBlockId: null,
 
-  // Inline paragraph review commenting state (<!-- review: ... -->)
   activeCommentBlockId: null,
   editingCommentId: null,
   pendingCommentQuote: '',
@@ -90,7 +101,6 @@ export const state = {
   cmdReviewId: null,
   cmdSelectedText: '',
 
-  // Document link drill-down Back / Forward navigation stacks
   docNavBackStack: [],
   docNavForwardStack: [],
 };
@@ -101,9 +111,9 @@ export const fileBrowserState = {
   parentDir: '',
   homeDir: '',
   workspaceDir: '',
-  sessionDir: '',
   directories: [],
   files: [],
+  recentFiles: [],
   filterText: '',
   selectedIndex: 0,
   creatingNewFile: false,
@@ -112,10 +122,11 @@ export const fileBrowserState = {
 };
 
 export const runtime = {
-  undoStack: [], // [{ markdown, activeBlockId, caretOffset, label }]
+  undoStack: [],
   redoStack: [],
   typingHistoryTimer: null,
   syncDebounceTimer: null,
+  prefsDebounceTimer: null,
   pollIntervalId: null,
   isPollingDisk: false,
   popoverHideTimer: null,
@@ -123,8 +134,13 @@ export const runtime = {
   reviewChatDispatchConfirmTimer: null,
   isSyncing: false,
   pendingSyncRequest: null,
-  draggedBlockId: null,
+  reconcileBlockSeq: 0,
+  imageCache: new Map(),
 };
+
+export function hasMessageCapability() {
+  return Boolean(state.hostCapabilities?.message);
+}
 
 export function setHidden(elOrId, hidden) {
   const el = typeof elOrId === 'string' ? document.getElementById(elOrId) : elOrId;
@@ -184,8 +200,12 @@ export function parseColorLuminance(cssColor) {
 }
 
 export function detectIdeThemeMode() {
-  const inlineBg = document.documentElement.style.getPropertyValue('--background').trim();
-  const computedBg = getComputedStyle(document.documentElement).getPropertyValue('--background').trim();
+  const docTheme = document.documentElement.getAttribute('data-theme');
+  if (docTheme === 'dark' || docTheme === 'light') {
+    return docTheme;
+  }
+  const inlineBg = document.documentElement.style.getPropertyValue('--color-background-primary').trim();
+  const computedBg = getComputedStyle(document.documentElement).getPropertyValue('--color-background-primary').trim();
   const lum = parseColorLuminance(inlineBg || computedBg);
   if (lum !== null) {
     return lum > 0.55 ? 'light' : 'dark';
@@ -197,6 +217,7 @@ export function applyThemeMode(mode) {
   const next = mode === 'dark' ? 'dark' : 'light';
   state.themeMode = next;
   document.documentElement.setAttribute('data-theme', next);
+  document.documentElement.style.colorScheme = next;
   setHidden('theme-icon-sun', next !== 'light');
   setHidden('theme-icon-moon', next !== 'dark');
   const btn = document.getElementById('btn-theme-toggle');

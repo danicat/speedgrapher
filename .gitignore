@@ -2,8 +2,10 @@ bin/
 /speedgrapher
 dist/
 coverage.out
+node_modules/
 .gemini/tmp/
 .gemini/settings.json
 .gemini/memory.json
 .antigravitycli/
 .godoctor/
+.cm_project

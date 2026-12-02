@@ -1,13 +1,10 @@
 # `Speedgrapher` agent rules
 
-`Speedgrapher` pairs an Antigravity side-panel editor with a [Model Context Protocol](https://modelcontextprotocol.io) server and five writing skills. You use it to brainstorm articles, draft clear technical prose, cut corporate jargon and synthetic phrasing, lint grammar, and audit search engine metadata.
+`Speedgrapher` pairs a side-pane Markdown editor with a [Model Context Protocol](https://modelcontextprotocol.io) server and four writing skills. You use it to brainstorm articles, draft clear technical prose, cut corporate jargon and synthetic phrasing, lint grammar, and audit search engine metadata.
 
-## Side-panel workspace and modes
+## Side-pane workspace and modes
 
-Whenever a user creates, edits, or reviews a `*.md` file, surface a pill in chat to open `Speedgrapher` in the auxiliary pane while keeping standard `[filename.md](file:///...)` links for the default Markdown viewer:
-
-- Use `[file.md](sidecar://speedgrapher/panel/?file=/absolute/path/to/file.md)` to open a specific file (using the file's basename as the link text).
-- Use `[Speedgrapher](sidecar://speedgrapher/panel/)` when no specific file sits in scope.
+Whenever a user creates, edits, or reviews a `*.md` file, call the `open_speedgrapher` MCP tool with the file's absolute `path` (and optional `mode`, `doc_type`, or `keyword`) so `Speedgrapher` opens that document directly in the Antigravity Side Pane. Keep standard `[filename.md](file:///...)` links when referencing files in chat. Call `open_speedgrapher` with empty `{}` when no specific file sits in scope.
 
 You can switch between four workspace modes in the side panel:
 
@@ -26,7 +23,7 @@ Our collector buffers spans in memory before flushing them to storage.
 <!-- review(id="c1", quote="buffers spans", ts="2026-10-16T00:00:00Z"): Clarify the ring buffer size limit. -->
 ```
 
-In-panel AI actions (`Send Comments`, `✨ Rewrite with AI`, `3-Angle Variant Tournament`, and `Fix SEO`) run through Speedgrapher's built-in Gemini or Vertex AI client (set in `⚙️` Settings to fast models like `gemini-3.8-flash`). They return proposals in memory and stage `✓ Accept Change` and `✕ Reject` diff cards without writing to disk until the user clicks `✓ Accept Change`.
+In-panel AI actions (`Send Comments`, `✨ Rewrite with AI`, `3-Angle Variant Tournament`, and `Fix SEO`) run through Speedgrapher's built-in Gemini or Vertex AI client (set in `⚙️` Settings to fast models like `gemini-4-hydrogen`). They return proposals in memory and stage `✓ Accept Change` and `✕ Reject` diff cards without writing to disk until the user clicks `✓ Accept Change`.
 
 The user clicks `💬 Send to Main Chat` when they want the main chat session to read the text or run chat workflows. When your user asks you in chat to resolve review comments in a file, find every `<!-- review: ... -->` and `<!-- review(...): ... -->` block, rewrite the preceding paragraph to answer the note, and delete the tag. When your user asks you to mark up a file in place instead of rewriting it right away, insert concise `<!-- review: [Dimension] Suggestion... -->` tags below the paragraphs that need work.
 
@@ -49,20 +46,21 @@ Across **all writing stages** (ideating, drafting, readability copyediting, or p
 
 The `speedgrapher` server provides four tools. Always pass absolute file paths in the `path` field when you audit workspace files.
 
-The `fog` tool computes file and per-paragraph Gunning Fog readability scores from sentence length and words with three or more syllables. Aim for a score between **12 and 14** (neither oversimplified below 10 nor overly dense above 16).
+The goal is clear, jargon-free plain English that uses technical terms only when necessary. Draft naturally first from real writing samples, then run `fog`, `slop`, and `vale` once at the end as a final smoke alarm, never as a drafting target. Never distort a clear sentence or pad a short paragraph just to move a score.
 
-The `slop` tool scores text from 0 to 100 across four dimensions: structural clichés, lexical tells, filler words, and sentence rhythm variance. Keep scores **under 20**, and never over 25. Passive voice is not slop; keep natural passive phrasing when the actor is obvious or secondary instead of forcing awkward active rewrites.
+The `fog` tool computes file and per-paragraph Gunning Fog readability scores from sentence length and words with three or more syllables. Use it to catch genuinely dense walls above **16** (with **12 to 14** as a rough reference). Never pad or stretch clear, short paragraphs just to push a low Fog score up to 12.
 
-The `vale` tool runs static style and grammar checks with the `Google`, `proselint`, and `write-good` rule sets through [Vale](https://vale.sh). Vale grammar checks must always be fixed, but style checks are informational and should be presented to the user for discussion.
+The `slop` tool scores text from 0 to 100 across four dimensions: structural clichés, lexical tells, filler words, and sentence rhythm variance. Treat **25 or higher** as a smoke alarm (**under 20** is clean) to catch obvious AI filler without flattening casual voice. Passive voice is not slop; keep natural passive phrasing when the actor is obvious or secondary instead of forcing awkward active rewrites.
+
+The `vale` tool runs static style and grammar checks with the `Google`, `proselint`, and `write-good` rule sets through [Vale](https://vale.sh). Fix real grammar errors; treat style checks strictly as discussion notes and never let them strip the author's voice.
 
 The `seo` tool audits titles, meta tags (`summary` versus `description`), heading order, image `alt` text, links, and word count. Pass `path`, `html`, or `url` along with `doc_type` (`page` or `doc`) and a target `keyword`. When you audit a Hugo site with `hugo` installed, the tool builds draft posts before checking the output HTML.
 
 ## Writing skills
 
-Activate the matching skill whenever your user's task fits one of these five stages:
+Activate the matching skill whenever your user's task fits one of these four stages, and call `open_speedgrapher` whenever displaying or editing the Markdown file in the side pane is helpful:
 
-1. Use `speedgrapher` to surface the `[Speedgrapher](sidecar://speedgrapher/panel/)` pill and open the side-panel Markdown editor.
-2. Use `ideate` to interview engineers one question at a time (`Open -> Focused -> Closed`) and outline blog posts, `README.md` files, or `SKILL.md` files with the inverted pyramid.
-3. Use `draft` to write technical articles and docs that match the author's voice with a 150-word outcome lead, *why-before-how* code examples, and sentence-case headings.
-4. Use `readability` to replace status-signaling corporate jargon and undefined acronyms with plain English using the [Harvard Business Review jargon framework](https://hbr.org/2021/03/do-you-have-a-jargon-problem), purge AI tropes (`deslopify`), and fix paragraph `fog` and `vale` trouble spots.
-5. Use `publish` to run `fog`, `slop`, `vale`, and `seo`, resolve or inject inline `<!-- review: ... -->` notes, build a line-indexed scorecard, and check front matter metadata and translations before release.
+1. Use `ideate` to interview engineers one question at a time (`Open -> Focused -> Closed`) and outline blog posts, `README.md` files, or `SKILL.md` files with the inverted pyramid.
+2. Use `draft` to write technical articles and docs that match the author's voice with a 150-word outcome lead, *why-before-how* code examples, and sentence-case headings.
+3. Use `readability` to replace status-signaling corporate jargon and undefined acronyms with plain English using the [Harvard Business Review jargon framework](https://hbr.org/2021/03/do-you-have-a-jargon-problem), purge AI tropes (`deslopify`), and fix paragraph `fog` and `vale` trouble spots.
+4. Use `publish` to run `fog`, `slop`, `vale`, and `seo`, resolve or inject inline `<!-- review: ... -->` notes, build a line-indexed scorecard, and check front matter metadata and translations before release.

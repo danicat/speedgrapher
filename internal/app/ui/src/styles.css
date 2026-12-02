@@ -15,17 +15,17 @@
  */
 
 :root {
-  --bg: var(--background, #f8fafc);
-  --surface: var(--content, #ffffff);
-  --card-bg: var(--card, #f1f5f9);
-  --fg: var(--foreground, #0f172a);
-  --text-secondary: var(--secondary-foreground, #334155);
-  --text-muted: var(--muted-foreground, #475569);
-  --accent: var(--primary, #2563eb);
-  --accent-fg: var(--primary-foreground, #ffffff);
-  --border-col: var(--border, #cbd5e1);
-  --card-border-col: var(--card-border, #cbd5e1);
-  --secondary-bg: var(--secondary, rgba(15, 23, 42, 0.07));
+  --bg: var(--color-background-secondary, var(--background, #f8fafc));
+  --surface: var(--color-background-primary, var(--content, #ffffff));
+  --card-bg: var(--color-background-tertiary, var(--card, #f1f5f9));
+  --fg: var(--color-text-primary, var(--foreground, #0f172a));
+  --text-secondary: var(--color-text-secondary, var(--secondary-foreground, #334155));
+  --text-muted: var(--color-text-tertiary, var(--muted-foreground, #475569));
+  --accent: var(--color-ring-primary, var(--primary, #2563eb));
+  --accent-fg: var(--color-text-inverse, var(--primary-foreground, #ffffff));
+  --border-col: var(--color-border-primary, var(--border, #cbd5e1));
+  --card-border-col: var(--color-border-secondary, var(--card-border, #cbd5e1));
+  --secondary-bg: var(--color-background-tertiary, var(--secondary, rgba(15, 23, 42, 0.07)));
 
   --col-slop: #dc2626;
   --col-vale: #b45309;
@@ -45,23 +45,23 @@
   --col-heat-high: #ea580c;
   --col-heat-bad: #dc2626;
 
-  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
+  --font-sans: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif);
   --font-prose: 'Charter', 'Iowan Old Style', 'Georgia', serif;
-  --font-mono: 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+  --font-mono: var(--font-mono, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace);
 }
 
 html[data-theme="light"] {
-  --bg: #f1f5f9;
-  --surface: #ffffff;
-  --card-bg: #f8fafc;
-  --fg: #0f172a;
-  --text-secondary: #1e293b;
-  --text-muted: #475569;
-  --accent: #2563eb;
-  --accent-fg: #ffffff;
-  --border-col: #cbd5e1;
-  --card-border-col: #94a3b8;
-  --secondary-bg: rgba(15, 23, 42, 0.08);
+  --bg: var(--color-background-secondary, #f1f5f9);
+  --surface: var(--color-background-primary, #ffffff);
+  --card-bg: var(--color-background-tertiary, #f8fafc);
+  --fg: var(--color-text-primary, #0f172a);
+  --text-secondary: var(--color-text-secondary, #1e293b);
+  --text-muted: var(--color-text-tertiary, #475569);
+  --accent: var(--color-ring-primary, #2563eb);
+  --accent-fg: var(--color-text-inverse, #ffffff);
+  --border-col: var(--color-border-primary, #cbd5e1);
+  --card-border-col: var(--color-border-secondary, #94a3b8);
+  --secondary-bg: var(--color-background-tertiary, rgba(15, 23, 42, 0.08));
 
   --col-slop: #dc2626;
   --col-vale: #b45309;
@@ -83,17 +83,17 @@ html[data-theme="light"] {
 }
 
 html[data-theme="dark"] {
-  --bg: #0d1117;
-  --surface: #161b22;
-  --card-bg: #21262d;
-  --fg: #f0f6fc;
-  --text-secondary: #e6edf3;
-  --text-muted: #9ca3af;
-  --accent: #58a6ff;
-  --accent-fg: #ffffff;
-  --border-col: #30363d;
-  --card-border-col: #484f58;
-  --secondary-bg: rgba(240, 246, 252, 0.1);
+  --bg: var(--color-background-secondary, #0d1117);
+  --surface: var(--color-background-primary, #161b22);
+  --card-bg: var(--color-background-tertiary, #21262d);
+  --fg: var(--color-text-primary, #f0f6fc);
+  --text-secondary: var(--color-text-secondary, #e6edf3);
+  --text-muted: var(--color-text-tertiary, #9ca3af);
+  --accent: var(--color-ring-primary, #58a6ff);
+  --accent-fg: var(--color-text-inverse, #ffffff);
+  --border-col: var(--color-border-primary, #30363d);
+  --card-border-col: var(--color-border-secondary, #484f58);
+  --secondary-bg: var(--color-background-tertiary, rgba(240, 246, 252, 0.1));
 
   --col-slop: #ff7b72;
   --col-vale: #e3b341;
@@ -2928,6 +2928,100 @@ mark.flagged-context-mark[data-pillar="fog"] {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+/* ---------------------------------------------------------------------------
+ * Lean Antigravity Side Pane Responsive Adjustments (400px - 600px)
+ * --------------------------------------------------------------------------- */
+
+.empty-recent-heading {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin: 4px 0 6px;
+}
+
+.empty-file-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-col);
+  background: var(--card-bg);
+  color: var(--fg);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.empty-file-item:hover {
+  border-color: var(--accent);
+}
+
+.empty-file-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.empty-file-dir {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 45%;
+}
+
+@media (max-width: 600px) {
+  .studio-toolbar {
+    padding: 4px 8px;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .mode-seg-btn span {
+    display: none;
+  }
+
+  .mode-seg-btn {
+    padding: 4px 7px;
+  }
+
+  .active-file-pill {
+    max-width: 135px;
+  }
+
+  .canvas-viewport {
+    padding: 10px 10px 36px;
+  }
+
+  .document-sheet {
+    padding: 16px 14px;
+    border-radius: 8px;
+  }
+
+  .floating-popover {
+    width: calc(100vw - 16px) !important;
+    max-width: calc(100vw - 16px) !important;
+    left: 8px !important;
+    right: 8px !important;
+  }
+
+  .file-browser-popover {
+    width: min(360px, calc(100vw - 16px));
+  }
+
+  .tourney-angles-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 

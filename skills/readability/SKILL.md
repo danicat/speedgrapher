@@ -9,7 +9,7 @@ metadata:
   category: writing
   tags: "readability, copyediting, editing, jargon, style, grammar, prose"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.13.3"
+  version: "0.14.0"
 ---
 
 # Readability: jargon mitigation, deslopification & copyediting
@@ -66,54 +66,57 @@ Passive voice is not an AI slop signal. Keep natural passive constructions when 
 
 ---
 
-## 3. Deterministic 4-Step Readability & Copyediting Workflow
+## 3. 4-Step Readability & Copyediting Workflow
 
-Execute this four-step loop whenever improving a file's readability or deslopifying a draft:
+Execute this four-step workflow whenever improving a file's readability or deslopifying a draft. The goal is plain, jargon-free English that preserves the author's voice, not chasing numeric linter scores:
 
 ```mermaid
 flowchart LR
-    Step1["1. Baseline Telemetry\nRun `fog`, `slop` & `vale`\n+ load `tropes-and-jargon.md`"] --> Step2["2. HBR Jargon & Slop Purge\nCut status jargon, tropes &\nunexpanded acronyms"]
-    Step2 --> Step3["3. Paragraph Hotspot Surgery\nAddress paragraphs outside 12–14\nand resolve grammar spans"]
-    Step3 --> Step4{"4. Verification Gate\n`slop` < 20, `fog` 12–14,\ngrammar fixed?"}
-    Step4 -->|No| Step2
-    Step4 -->|Yes| Done["Deliver Clean Text +\nSpeedgrapher Pill"]
+    Step1["1. Voice & Smoke Alarm\nRead author samples +\nrun `fog`, `slop` & `vale`"] --> Step2["2. Plain English & Slop Purge\nCut status jargon, tropes &\nunexpanded acronyms"]
+    Step2 --> Step3["3. Trouble-Spot Surgery\nUnpack dense walls (`fog > 16`)\nand fix grammar errors"]
+    Step3 --> Step4{"4. Final Smoke Alarm\nNo walls > 16, `slop` < 20,\ngrammar fixed, voice intact?"}
+    Step4 -->|Real Issue| Step2
+    Step4 -->|Clear| Done["Deliver Clean Text +\nSpeedgrapher Pill"]
 ```
 
-### Step 1: Baseline Telemetry (`fog`, `slop`, `vale`)
+### Step 1: Voice Anchoring & Baseline Smoke Alarm (`fog`, `slop`, `vale`)
 
-Run `fog`, `slop`, and `vale` on the target `.md` file and load [`references/tropes-and-jargon.md`](references/tropes-and-jargon.md):
+Before editing any prose, read real writing samples from the author (existing posts, `README.md` files, or other documents in the workspace) so you preserve their natural cadence instead of editing toward a generic linter voice.
+
+Then run `fog`, `slop`, and `vale` once on the target `.md` file and load [`references/tropes-and-jargon.md`](references/tropes-and-jargon.md):
 
 - Inspect both the document-wide scores and the **per-paragraph `paragraphs[]` breakdown** (`start_line`, `end_line`, `fog`, `slop`, `classification`) returned by `fog` and `slop`.
-- Identify specific paragraph hotspots (paragraphs where `fog > 16.0` or `slop >= 25`) and exact `vale` line/column alerts so you only rewrite paragraphs that need work rather than churning clean sections.
+- Use the numbers strictly as a smoke alarm to locate real trouble spots (dense walls where `fog > 16.0`, AI filler where `slop >= 25`, and real `vale` grammar errors) so you leave clear, natural paragraphs untouched.
 
 ### Step 2: HBR Jargon & AI Trope Purge
 
 Apply the **4-Step HBR Jargon Mitigation Framework** and the diagnostic tables in [`references/tropes-and-jargon.md`](references/tropes-and-jargon.md):
 
-- Replace status-signaling buzzwords and bureaucratic noun stacks with plain verbs and exact system actors.
+- Replace status-signaling buzzwords and bureaucratic noun stacks with plain verbs and exact system actors. Keep technical jargon only when it is strictly necessary.
 - Expand unfamiliar domain acronyms on first mention.
 - Strip lexical tells (*delve*, *tapestry*, *landscape*, *leverage*, *utilize*, *robust*, *seamless*), magic adverbs (*quietly*, *deeply*, *merely*, *simply*), negative parallelisms (*"It's not X, it's Y"*), and em dashes (`—` or `--`).
 
-### Step 3: Per-Paragraph `fog` & `vale` Hotspot Surgery
+### Step 3: Trouble-Spot Surgery (`fog` & `vale`)
 
-For every paragraph flagged in `paragraphs[]` or by `vale`:
+For genuine trouble spots flagged in `paragraphs[]` or by `vale`:
 
-- **When Paragraph `fog` is Outside Target Range (12.0–14.0)**:
-  - Check readability balance to keep paragraph density aligned with the 12.0–14.0 target range.
+- **When a Paragraph is a Dense Wall (`fog > 16.0`)**:
+  - Break long, tangled sentences into shorter plain-English statements and replace unnecessary multi-syllable jargon. Treat `12.0–14.0` only as a rough reference.
+  - **Never pad or stretch clear, short paragraphs just to raise a low Fog score up to 12.** A short, punchy paragraph with a low Fog number is a strength, not a defect.
 - **When `vale` Reports Alerts**:
-  - Vale grammar checks must always be fixed.
-  - Vale style checks are purely informational and must be presented to the user for discussion.
+  - Fix real grammar errors.
+  - Vale style checks are strictly discussion notes and must be presented to the user for discussion.
   - Static style rules (such as Google developer documentation style) are intended for formal reference manuals, not personal engineering essays or developer social posts. Never let style rules strip author voice, contractions (*it's*, *we've*), conversational idioms, or first-person storytelling.
   - If a `vale` rule produces a genuine false positive on a domain term across the project, note that the author can mute the rule or add the term to the custom vocabulary via the `Mute Rule` / `+ Add to Vocab` buttons in the alert popover, or the `⚙️` Settings modal in Speedgrapher.
 
-### Step 4: Verification Gate
+### Step 4: Final Smoke-Alarm Check
 
-Re-run `fog`, `slop`, and `vale` on the edited file to verify measurable improvement:
+Re-run `fog`, `slop`, and `vale` once on the edited file to confirm no trouble spots remain. Never distort a clear sentence just to nudge a score:
 
-- **Target `slop` Score**: **$< 20$** (never finish with a Slop Score $\ge 25$).
-- **Target `fog` Index**: **$12.0\text{–}14.0$** overall.
-- **Target `vale` Status**: All grammar checks fixed; style checks presented to user for discussion.
-- Report a concise **Before $\rightarrow$ After Telemetry Table** (`fog`, `slop`, and `vale` counts) and surface `[file.md](sidecar://speedgrapher/panel/?file=/absolute/path/to/file.md)`.
+- **`fog` Smoke Alarm**: No genuinely dense walls (`> 16.0`); `12.0–14.0` is a rough reference only (short, clear paragraphs below 12 are fine).
+- **`slop` Smoke Alarm**: Clean (`< 20`), and no paragraphs tripping the `>= 25` AI-filler alarm.
+- **`vale` Status**: Real grammar errors fixed; style checks listed as discussion notes only.
+- Report a concise **Before $\rightarrow$ After Telemetry Table** (`fog`, `slop`, and `vale` counts) and call `open_speedgrapher` with the file's absolute `path` to open it in the side pane.
 
 ---
 

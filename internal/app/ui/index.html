@@ -16,29 +16,14 @@
 -->
 <html lang="en">
 <head>
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self';" />
-  <link rel="stylesheet" href="/styles.css">
-  <script src="/preload.js"></script>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Speedgrapher</title>
-  <link rel="icon" type="image/svg+xml" href="/assets/logo.svg" />
-  <style>
-    /* Critical inline guard so preload.js never overrides hidden states or button chrome */
-    [hidden], .hidden { display: none !important; }
-    .studio-shell button {
-      background: transparent;
-      color: var(--fg, var(--foreground, #1e293b));
-      border: 1px solid transparent;
-      padding: 0;
-    }
-  </style>
 </head>
 <body>
   <div class="studio-shell" data-studio-mode="reader">
-    <!-- Top Toolbar: File Selector + Mode Toggle + Editor Lenses + Second-Plane Actions -->
+    <!-- Top Toolbar: File Selector + Mode Toggle + Editor Lenses + Actions -->
     <header class="studio-toolbar">
-      <!-- Left: Document Back/Forward Trail, File Selector, Sync Status Dot & Mode Switch -->
       <div class="toolbar-group">
         <div id="doc-nav-cluster" class="doc-nav-cluster hidden" hidden role="group" aria-label="Document Navigation History">
           <button id="btn-nav-back" class="icon-btn" type="button" disabled data-tooltip="Back" data-tooltip-pos="right">
@@ -92,7 +77,6 @@
             <div class="fb-header-row">
               <div class="fb-roots-bar" role="group" aria-label="Quick Locations">
                 <button id="fb-root-workspace" class="fb-root-pill" type="button" title="Jump to Workspace root">Workspace</button>
-                <button id="fb-root-session" class="fb-root-pill hidden" type="button" hidden title="Jump to Active Session Artifacts">Session</button>
                 <button id="fb-root-home" class="fb-root-pill" type="button" title="Jump to Home directory">Home</button>
               </div>
             </div>
@@ -138,7 +122,7 @@
         </div>
       </div>
 
-      <!-- Center: Ambient Editorial Lenses (Editor & Reviewer Modes) -->
+      <!-- Center: Editorial Lenses (Editor & Reviewer Modes) -->
       <div id="editor-lens-cluster" class="lens-cluster editor-only hidden" hidden role="group" aria-label="Editorial Lenses">
         <button id="lens-btn-heatmap" class="lens-chip active" type="button" data-lens="heatmap" data-tooltip="Heatmap" data-tooltip-pos="right" aria-label="Toggle Paragraph Heatmap">
           <span id="heatmap-toggle-icon" class="lens-emoji-icon" aria-hidden="true">🔥</span>
@@ -158,9 +142,8 @@
         </button>
       </div>
 
-      <!-- Right: Send Review Comments, Second-Plane SEO & GEO, Undo/Redo, Ask Agent, Settings & Theme -->
+      <!-- Right: Review Dispatch, SEO & GEO, Undo/Redo, Send to Chat, Settings & Theme -->
       <div class="toolbar-group toolbar-right">
-        <!-- Visible in any mode whenever totalReviews > 0 -->
         <button id="btn-send-review-chat" class="btn-review-dispatch btn-review-chat hidden" type="button" hidden data-tooltip="Send to chat" data-tooltip-pos="left">
           <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
           <span id="review-chat-count-label">0</span>
@@ -172,7 +155,6 @@
         </button>
 
         <div class="toolbar-actions-cluster" role="group" aria-label="Document &amp; Studio Actions">
-          <!-- Second-Plane SEO & GEO Readiness Audit -->
           <button id="btn-seo-geo" class="lens-chip seo-geo-chip editor-only hidden" hidden type="button" data-lens="seo" data-tooltip="SEO &amp; GEO" data-tooltip-pos="left">
             <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             <span>SEO</span>
@@ -194,7 +176,7 @@
           </button>
 
           <button id="btn-settings" class="tool-icon-btn" type="button" data-tooltip="Settings" data-tooltip-pos="left" aria-label="Settings">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </button>
 
           <button id="btn-theme-toggle" class="tool-icon-btn" type="button" data-tooltip="Theme" data-tooltip-pos="left" aria-label="Toggle Light or Dark Theme">
@@ -205,7 +187,7 @@
       </div>
     </header>
 
-    <!-- Diagnostic Error Toast (Hidden unless an error occurs) -->
+    <!-- Diagnostic Error Toast -->
     <div id="error-banner" class="error-toast hidden" role="alert" hidden>
       <div>
         <strong style="color: var(--col-bad);">Diagnostic Error</strong>
@@ -219,7 +201,7 @@
     <!-- Main Workspace: Full-Width Document Sheet -->
     <div class="studio-workspace">
       <main id="canvas-scroll" class="canvas-viewport">
-        <!-- Empty State Card (Default when opened without ?file=<path>) -->
+        <!-- Empty State Card / Clean File Picker -->
         <div id="canvas-empty" class="empty-state-card">
           <div class="empty-state-icon">
             <svg viewBox="0 0 24 24"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
@@ -230,9 +212,10 @@
             <button id="btn-empty-new-file" class="btn-primary" type="button">New File</button>
             <button id="btn-empty-open-file" class="btn-secondary" type="button">Open File…</button>
           </div>
+          <div id="empty-recent-files" class="empty-files-list hidden" hidden></div>
         </div>
 
-        <!-- Seamless Block-Direct Document Sheet (Reader, Editor, Reviewer Modes) -->
+        <!-- Block-Direct Document Sheet (Reader, Editor, Reviewer Modes) -->
         <div id="block-canvas" class="document-sheet hidden" hidden aria-label="Markdown Document Canvas"></div>
 
         <!-- Full-Document Raw Markdown Editor Sheet (Raw Mode) -->
@@ -245,11 +228,12 @@
 
         <div id="sheet-footer" class="sheet-meta-footer hidden" hidden>
           <span id="word-count-badge">0 words</span>
+          <span id="footer-mode-badge">Reader Mode</span>
         </div>
       </main>
     </div>
 
-    <!-- Floating Popover 1: Second-Plane SEO & GEO Readiness Audit (#panel-seo) -->
+    <!-- Floating Popover 1: SEO & GEO Readiness Audit (#panel-seo) -->
     <section id="panel-seo" class="floating-popover hidden" hidden aria-label="SEO and GEO Readiness Audit">
       <div class="panel-head">
         <div class="panel-head-title">
@@ -261,7 +245,6 @@
         </button>
       </div>
 
-      <!-- Dual Score Strip: SEO Score + GEO Score -->
       <div class="seo-geo-score-row">
         <div class="seo-geo-score-card">
           <span class="seo-geo-score-label">SEO</span>
@@ -287,26 +270,23 @@
         <button id="btn-seo-agent-fix" class="btn-primary" type="button" style="white-space: nowrap;" data-tooltip="Fix SEO" data-tooltip-pos="left">✨ Fix</button>
       </div>
 
-      <!-- Dual-Purpose Metadata Split (summary 80-180 chars vs description 120-160 chars) -->
       <div class="seo-section-block">
         <div class="seo-section-head">Metadata</div>
         <div id="seo-metadata-split" class="seo-metadata-split"></div>
       </div>
 
-      <!-- GEO Readiness Checks -->
       <div class="seo-section-block">
         <div class="seo-section-head">GEO Checks</div>
         <div id="geo-checks-strip" class="seo-checks-grid"></div>
       </div>
 
-      <!-- Technical SEO Checks -->
       <div class="seo-section-block">
         <div class="seo-section-head">SEO Checks</div>
         <div id="seo-checks-strip" class="seo-checks-grid"></div>
       </div>
     </section>
 
-    <!-- Floating Popover 2: Compact AI Rewrite & Send to Chat (#cmd-palette) -->
+    <!-- Floating Popover 2: AI Rewrite & Send to Chat (#cmd-palette) -->
     <section id="cmd-palette" class="floating-popover hidden" hidden aria-label="AI Rewrite or Send to Chat">
       <div class="panel-head">
         <div class="panel-head-title">
@@ -322,13 +302,11 @@
         </div>
       </div>
 
-      <!-- Free-Style Instruction / Comment Input -->
       <div class="cmd-input-box">
         <input id="cmd-input" type="text" placeholder="Describe how to rewrite this passage…" autocomplete="off" />
         <button id="btn-cmd-submit" class="btn-primary" type="button" style="white-space: nowrap;" data-tooltip="Rewrite with AI" data-tooltip-pos="left">✨ Rewrite</button>
       </div>
 
-      <!-- Attached Paragraph / Selection / Document Preview -->
       <div id="cmd-context-preview" class="cmd-context-preview"></div>
     </section>
 
@@ -347,7 +325,6 @@
         </div>
       </div>
 
-      <!-- 3-Tab Navigation Bar -->
       <div class="settings-tabs" role="tablist" aria-label="Settings Sections">
         <button id="tab-btn-general" class="settings-tab-btn active" type="button" role="tab" data-settings-tab="general">AI &amp; General</button>
         <button id="tab-btn-vale" class="settings-tab-btn" type="button" role="tab" data-settings-tab="vale">Vale Rules</button>
@@ -364,7 +341,6 @@
           </div>
         </div>
 
-        <!-- Vertex AI Project + Region Section -->
         <div id="settings-vertex-section" style="display: flex; flex-direction: column; gap: 8px;">
           <div style="display: flex; flex-direction: column; gap: 4px;">
             <label for="settings-project-input" style="font-size: 11px; color: var(--text-muted); font-weight: 600;">GCP Project ID</label>
@@ -381,7 +357,6 @@
           </div>
         </div>
 
-        <!-- Gemini API Key Section -->
         <div id="settings-apikey-section" class="hidden" hidden style="display: flex; flex-direction: column; gap: 8px;">
           <div style="display: flex; flex-direction: column; gap: 4px;">
             <div style="display: flex; align-items: center; justify-content: space-between;">
@@ -395,10 +370,9 @@
           </div>
         </div>
 
-        <!-- Model ID & Thinking Level Selection -->
         <div style="display: flex; flex-direction: column; gap: 4px;">
           <label for="settings-model-input" style="font-size: 11px; color: var(--text-muted); font-weight: 600;">Model ID</label>
-          <input id="settings-model-input" class="text-input" type="text" value="gemini-3.8-flash" placeholder="gemini-3.8-flash" spellcheck="false" autocomplete="off" />
+          <input id="settings-model-input" class="text-input" type="text" value="gemini-4-hydrogen" placeholder="gemini-4-hydrogen" spellcheck="false" autocomplete="off" />
         </div>
 
         <div class="segmented-row">
@@ -482,13 +456,8 @@
         </button>
       </div>
 
-      <!-- Contextual Rule Explanation (Why this rule triggered & editorial guidance) -->
       <div id="popover-explanation" class="popover-explanation hidden" hidden></div>
-
-      <!-- Mandatory Before -> After Context Diff Preview -->
       <div id="popover-diff-preview" class="popover-diff-box hidden" hidden></div>
-
-      <!-- Paragraph Diagnostic Breakdown (shown when clicking a block's heatmap pill) -->
       <div id="popover-block-diag" class="popover-diag-box hidden" hidden></div>
 
       <div id="popover-action-bar" class="lens-popover-bar">
@@ -500,6 +469,6 @@
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script type="module" src="/src/main.js"></script>
 </body>
 </html>

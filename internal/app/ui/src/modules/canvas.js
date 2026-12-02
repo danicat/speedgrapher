@@ -24,9 +24,11 @@ import {
   setHidden,
   escapeHtml,
   pathBasename,
+  pathDirname,
   countWordsInText,
   setSyncStatus,
   showError,
+  hasMessageCapability,
 } from './state.js';
 import { cancelBlockAiRequest } from './api.js';
 import {
@@ -49,6 +51,7 @@ import {
 import {
   renderBlockWithAmbientSpans,
   autoResizeBlockTextarea,
+  hydrateDeferredImages,
 } from './renderer.js';
 import {
   bindLensSpanHoverEvents,
@@ -72,9 +75,11 @@ import {
   scheduleDebouncedSync,
   syncDocumentToDisk,
   openSaveDraftPrompt,
+  openDocument,
+  scheduleSaveUiPreferences,
 } from './sync.js';
 
-export function setStudioMode(mode) {
+export function setStudioMode(mode, options = {}) {
   const validModes = ['reader', 'editor', 'reviewer', 'raw'];
   const next = validModes.includes(mode) ? mode : 'reader';
   const prev = state.studioMode;
@@ -115,7 +120,7 @@ export function setStudioMode(mode) {
   setHidden('btn-seo-geo', !showLenses);
   setHidden('btn-undo', !showUndoRedo);
   setHidden('btn-redo', !showUndoRedo);
-  setHidden('btn-send-chat-top', !hasDoc);
+  setHidden('btn-send-chat-top', !hasDoc || !hasMessageCapability());
 
   const modeLabels = {
     reader: 'Reader Mode',
@@ -140,6 +145,10 @@ export function setStudioMode(mode) {
 
   updateHeaderTelemetry();
   renderCanvas();
+
+  if (!options.skipPersist) {
+    scheduleSaveUiPreferences();
+  }
 }
 
 function restoreHistorySnapshot(snap, actionLabel) {
@@ -198,6 +207,39 @@ export function renderEmptyState() {
       ? `Workspace: <code>${escapeHtml(pathBasename(state.workspacePath) || state.workspacePath)}</code> · Create a new file or open an existing Markdown file.`
       : 'Create a new file or open an existing Markdown file.';
   }
+
+  const recentEl = document.getElementById('empty-recent-files');
+  if (!recentEl) return;
+
+  const recent = Array.isArray(state.recentFiles) ? state.recentFiles.filter(Boolean).slice(0, 6) : [];
+  if (recent.length === 0) {
+    recentEl.innerHTML = '';
+    setHidden(recentEl, true);
+    return;
+  }
+
+  recentEl.innerHTML = '';
+  const heading = document.createElement('div');
+  heading.className = 'empty-recent-heading';
+  heading.textContent = 'Recent files';
+  recentEl.appendChild(heading);
+
+  for (const fp of recent) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'empty-file-item';
+    btn.title = fp;
+    const parentName = pathBasename(pathDirname(fp));
+    btn.innerHTML = `
+      <span class="empty-file-name">${escapeHtml(pathBasename(fp))}</span>
+      <span class="empty-file-dir">${escapeHtml(parentName || pathDirname(fp))}</span>
+    `;
+    btn.addEventListener('click', () => {
+      openDocument(fp);
+    });
+    recentEl.appendChild(btn);
+  }
+  setHidden(recentEl, false);
 }
 
 export function setHighlightedBlock(blockId) {
@@ -257,6 +299,7 @@ export function renderCanvas() {
   const isEditor = state.studioMode === 'editor';
   const isReviewer = state.studioMode === 'reviewer';
   const showDiagnostics = isEditor || isReviewer;
+  const canMessage = hasMessageCapability();
 
   const heatmapOn = showDiagnostics && state.activeLenses.has('heatmap');
   canvasEl.classList.toggle('heatmap-active', heatmapOn);
@@ -306,144 +349,146 @@ export function renderCanvas() {
     if (!isReader) {
       const hoverPill = document.createElement('div');
       hoverPill.className = 'block-hover-pill';
-    const revCount = Array.isArray(block.reviews) ? block.reviews.length : 0;
+      const revCount = Array.isArray(block.reviews) ? block.reviews.length : 0;
 
-    const chatDispatchIconSvg = `<svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>`;
-    const commentIconSvg = `<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
-    const dragGripIconSvg = `<svg viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg>`;
-    const aiSparkleIconSvg = `<svg viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>`;
-    const tourneyIconSvg = `<svg viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`;
+      const chatDispatchIconSvg = `<svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>`;
+      const commentIconSvg = `<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
+      const dragGripIconSvg = `<svg viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg>`;
+      const aiSparkleIconSvg = `<svg viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>`;
+      const tourneyIconSvg = `<svg viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`;
 
-    const formatDiagPillLabel = (d) => {
-      const parts = [`Fog ${d.fog}`];
-      if (d.slopCount > 0) parts.push(`${d.slopCount} Slop`);
-      if (d.valeCount > 0) parts.push(`${d.valeCount} Vale`);
-      return parts.join(' · ');
-    };
+      const formatDiagPillLabel = (d) => {
+        const parts = [`Fog ${d.fog}`];
+        if (d.slopCount > 0) parts.push(`${d.slopCount} Slop`);
+        if (d.valeCount > 0) parts.push(`${d.valeCount} Vale`);
+        return parts.join(' · ');
+      };
 
-    const commentTriggerHtml =
-      revCount > 0
-        ? `<button class="block-comment-trigger" type="button" data-action="comment" data-tooltip="Comments" data-tooltip-pos="top">${commentIconSvg}<span>${revCount}</span></button>`
-        : `<button class="block-mini-icon" type="button" data-action="comment" data-tooltip="Comment" data-tooltip-pos="top">${commentIconSvg}</button>`;
+      const commentTriggerHtml =
+        revCount > 0
+          ? `<button class="block-comment-trigger" type="button" data-action="comment" data-tooltip="Comments" data-tooltip-pos="top">${commentIconSvg}<span>${revCount}</span></button>`
+          : `<button class="block-mini-icon" type="button" data-action="comment" data-tooltip="Comment" data-tooltip-pos="top">${commentIconSvg}</button>`;
 
-    const diagPillHtml = diag
-      ? `<button class="block-heatmap-pill" type="button" data-action="block-diag" data-health="${diag.health}" data-tooltip="Diagnostics" data-tooltip-pos="top">${formatDiagPillLabel(diag)}</button>`
-      : '';
-
-    if (isReviewer) {
-      hoverPill.innerHTML = `
-        <div class="block-header-left">
-          <span class="block-tag-label">L${block.startLine}</span>
-          ${diagPillHtml}
-        </div>
-        <div class="block-header-right">
-          ${commentTriggerHtml}
-          <button class="block-mini-icon" type="button" data-action="send-chat" data-tooltip="Send to chat" data-tooltip-pos="top">
-            ${chatDispatchIconSvg}
-          </button>
-          <button class="block-mini-icon" type="button" data-action="cmd" data-tooltip="AI rewrite" data-tooltip-pos="top">
-            ${aiSparkleIconSvg}
-          </button>
-        </div>
-      `;
-    } else {
-      const doneBtnHtml = isEditing
-        ? `<button class="block-done-btn" type="button" data-action="done-edit" data-tooltip="Done (Esc)" data-tooltip-pos="top">Done</button>`
+      const diagPillHtml = diag
+        ? `<button class="block-heatmap-pill" type="button" data-action="block-diag" data-health="${diag.health}" data-tooltip="Diagnostics" data-tooltip-pos="top">${formatDiagPillLabel(diag)}</button>`
         : '';
-      hoverPill.innerHTML = `
-        <div class="block-header-left">
-          <button class="block-mini-icon block-drag-handle" type="button" draggable="${isEditing ? 'false' : 'true'}" data-action="drag-handle" aria-label="Reorder" data-tooltip="Reorder" data-tooltip-pos="top">
-            ${dragGripIconSvg}
-          </button>
-          <span class="block-tag-label">L${block.startLine}</span>
-          ${diagPillHtml}
-        </div>
-        <div class="block-header-right">
-          ${doneBtnHtml}
-          ${commentTriggerHtml}
-          <button class="block-mini-icon" type="button" data-action="send-chat" data-tooltip="Send to chat" data-tooltip-pos="top">
+
+      const sendChatBtnHtml = canMessage
+        ? `<button class="block-mini-icon" type="button" data-action="send-chat" data-tooltip="Send to chat" data-tooltip-pos="top">
             ${chatDispatchIconSvg}
-          </button>
-          <button class="block-mini-icon" type="button" data-action="cmd" data-tooltip="AI rewrite" data-tooltip-pos="top">
-            ${aiSparkleIconSvg}
-          </button>
-          <button class="block-mini-icon" type="button" data-action="tourney" data-tooltip="3 Angles" data-tooltip-pos="left">
-            ${tourneyIconSvg}
-          </button>
-        </div>
-      `;
-    }
+          </button>`
+        : '';
 
-    hoverPill.addEventListener('mousedown', (e) => {
-      if (e.target.closest('[data-action="drag-handle"]')) return;
-      e.stopPropagation();
-    });
-
-    hoverPill.querySelector('[data-action="comment"]')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const selText = window.getSelection()?.toString().trim() || '';
-      openCommentPopoverForBlock(block.id, e.currentTarget, selText);
-    });
-    hoverPill.querySelector('[data-action="send-chat"]')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const selText = window.getSelection()?.toString().trim() || '';
-      openSendToChatPopover(block.id, selText);
-    });
-    hoverPill.querySelector('[data-action="block-diag"]')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (diag) {
-        showBlockDiagnosticPopover(e.currentTarget, block, diag);
+      if (isReviewer) {
+        hoverPill.innerHTML = `
+          <div class="block-header-left">
+            <span class="block-tag-label">L${block.startLine}</span>
+            ${diagPillHtml}
+          </div>
+          <div class="block-header-right">
+            ${commentTriggerHtml}
+            ${sendChatBtnHtml}
+            <button class="block-mini-icon" type="button" data-action="cmd" data-tooltip="AI rewrite" data-tooltip-pos="top">
+              ${aiSparkleIconSvg}
+            </button>
+          </div>
+        `;
+      } else {
+        const doneBtnHtml = isEditing
+          ? `<button class="block-done-btn" type="button" data-action="done-edit" data-tooltip="Done (Esc)" data-tooltip-pos="top">Done</button>`
+          : '';
+        hoverPill.innerHTML = `
+          <div class="block-header-left">
+            <button class="block-mini-icon block-drag-handle" type="button" draggable="${isEditing ? 'false' : 'true'}" data-action="drag-handle" aria-label="Reorder" data-tooltip="Reorder" data-tooltip-pos="top">
+              ${dragGripIconSvg}
+            </button>
+            <span class="block-tag-label">L${block.startLine}</span>
+            ${diagPillHtml}
+          </div>
+          <div class="block-header-right">
+            ${doneBtnHtml}
+            ${commentTriggerHtml}
+            ${sendChatBtnHtml}
+            <button class="block-mini-icon" type="button" data-action="cmd" data-tooltip="AI rewrite" data-tooltip-pos="top">
+              ${aiSparkleIconSvg}
+            </button>
+            <button class="block-mini-icon" type="button" data-action="tourney" data-tooltip="3 Angles" data-tooltip-pos="left">
+              ${tourneyIconSvg}
+            </button>
+          </div>
+        `;
       }
-    });
-    hoverPill.querySelector('[data-action="done-edit"]')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      exitBlockEditMode(block.id);
-    });
-    hoverPill.querySelector('[data-action="cmd"]')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openCommandPaletteForBlock(block.id);
-    });
-    hoverPill.querySelector('[data-action="tourney"]')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      launchVariantTournamentForBlock(block.id);
-    });
 
-    if (isEditor && !isEditing) {
-      const dragHandle = hoverPill.querySelector('[data-action="drag-handle"]');
-      if (dragHandle) {
-        dragHandle.addEventListener('dragstart', (e) => {
-          state.draggedBlockId = block.id;
-          if (e.dataTransfer) {
-            e.dataTransfer.effectAllowed = 'move';
-            e.dataTransfer.setData('text/plain', block.id);
-          }
-          requestAnimationFrame(() => article.classList.add('is-dragging'));
-        });
-        dragHandle.addEventListener('dragend', () => {
-          state.draggedBlockId = null;
-          document.querySelectorAll('.doc-block.is-dragging, .doc-block.drop-target-above, .doc-block.drop-target-below').forEach((el) => {
-            el.classList.remove('is-dragging', 'drop-target-above', 'drop-target-below');
+      hoverPill.addEventListener('mousedown', (e) => {
+        if (e.target.closest('[data-action="drag-handle"]')) return;
+        e.stopPropagation();
+      });
+
+      hoverPill.querySelector('[data-action="comment"]')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const selText = window.getSelection()?.toString().trim() || '';
+        openCommentPopoverForBlock(block.id, e.currentTarget, selText);
+      });
+      hoverPill.querySelector('[data-action="send-chat"]')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const selText = window.getSelection()?.toString().trim() || '';
+        openSendToChatPopover(block.id, selText);
+      });
+      hoverPill.querySelector('[data-action="block-diag"]')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (diag) {
+          showBlockDiagnosticPopover(e.currentTarget, block, diag);
+        }
+      });
+      hoverPill.querySelector('[data-action="done-edit"]')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        exitBlockEditMode(block.id);
+      });
+      hoverPill.querySelector('[data-action="cmd"]')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openCommandPaletteForBlock(block.id);
+      });
+      hoverPill.querySelector('[data-action="tourney"]')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        launchVariantTournamentForBlock(block.id);
+      });
+
+      if (isEditor && !isEditing) {
+        const dragHandle = hoverPill.querySelector('[data-action="drag-handle"]');
+        if (dragHandle) {
+          dragHandle.addEventListener('dragstart', (e) => {
+            state.draggedBlockId = block.id;
+            if (e.dataTransfer) {
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('text/plain', block.id);
+            }
+            requestAnimationFrame(() => article.classList.add('is-dragging'));
           });
+          dragHandle.addEventListener('dragend', () => {
+            state.draggedBlockId = null;
+            document.querySelectorAll('.doc-block.is-dragging, .doc-block.drop-target-above, .doc-block.drop-target-below').forEach((el) => {
+              el.classList.remove('is-dragging', 'drop-target-above', 'drop-target-below');
+            });
+          });
+        }
+
+        article.addEventListener('dragover', (e) => {
+          if (!state.draggedBlockId || state.draggedBlockId === block.id) return;
+          e.preventDefault();
+          if (e.dataTransfer) {
+            e.dataTransfer.dropEffect = 'move';
+          }
+          const rect = article.getBoundingClientRect();
+          const isAbove = e.clientY < rect.top + rect.height / 2;
+          article.classList.toggle('drop-target-above', isAbove);
+          article.classList.toggle('drop-target-below', !isAbove);
         });
-      }
 
-      article.addEventListener('dragover', (e) => {
-        if (!state.draggedBlockId || state.draggedBlockId === block.id) return;
-        e.preventDefault();
-        if (e.dataTransfer) {
-          e.dataTransfer.dropEffect = 'move';
-        }
-        const rect = article.getBoundingClientRect();
-        const isAbove = e.clientY < rect.top + rect.height / 2;
-        article.classList.toggle('drop-target-above', isAbove);
-        article.classList.toggle('drop-target-below', !isAbove);
-      });
-
-      article.addEventListener('dragleave', (e) => {
-        if (!article.contains(e.relatedTarget)) {
-          article.classList.remove('drop-target-above', 'drop-target-below');
-        }
-      });
+        article.addEventListener('dragleave', (e) => {
+          if (!article.contains(e.relatedTarget)) {
+            article.classList.remove('drop-target-above', 'drop-target-below');
+          }
+        });
 
         article.addEventListener('drop', (e) => {
           if (!state.draggedBlockId || state.draggedBlockId === block.id) return;
@@ -642,6 +687,8 @@ export function renderCanvas() {
   if (showDiagnostics) {
     bindLensSpanHoverEvents();
   }
+
+  hydrateDeferredImages(canvasEl);
 }
 
 export function reorderBlockByDrag(fromBlockId, toBlockId, placeBefore) {

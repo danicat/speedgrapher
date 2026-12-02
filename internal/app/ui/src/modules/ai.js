@@ -1,22 +1,16 @@
-/**
- * Copyright 2026 Google LLC
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
-
-// ---------------------------------------------------------------------------
-// In-Panel AI Rewrites, 3-Angle Variant Tournament, Chat Dispatch & Block Alignment
-// ---------------------------------------------------------------------------
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 
 import {
   state,
@@ -28,12 +22,15 @@ import {
   setSyncStatus,
   showError,
   clearError,
+  hasMessageCapability,
 } from './state.js';
 import {
-  apiPost,
+  callMcpTool,
+  sendMessageToChat,
   registerBlockAbortController,
   linkBlockAbortController,
   clearBlockAbortController,
+  AI_API_TIMEOUT_MS,
 } from './api.js';
 import {
   parseDocumentIntoBlocks,
@@ -55,8 +52,6 @@ import {
 import { closeCommentPopover } from './comments.js';
 import { renderCanvas, exitBlockEditMode } from './canvas.js';
 import { syncDocumentToDisk } from './sync.js';
-
-const AI_REQUEST_TIMEOUT_MS = 30_000;
 
 export function openReviewResolutionPrompt(blockId = null, reviewId = null) {
   const input = document.getElementById('cmd-input');
@@ -194,7 +189,7 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
   recordHistorySnapshot('Before resolving review comments with AI');
 
   const fullDocumentWithComments = serializeBlocksToMarkdown(state.blocks);
-  const modelLabel = state.aiSettings?.model || 'gemini-3.8-flash';
+  const modelLabel = state.aiSettings?.model || 'gemini-4-hydrogen';
 
   for (const info of targetBlocksInfo) {
     const liveBlock = state.blocks.find((b) => b.id === info.id);
@@ -206,9 +201,7 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
   if (runtime.reviewDispatchConfirmTimer) {
     clearTimeout(runtime.reviewDispatchConfirmTimer);
   }
-  state.reviewDispatchConfirmation = {
-    count: totalTargetReviews,
-  };
+  state.reviewDispatchConfirmation = { count: totalTargetReviews };
   runtime.reviewDispatchConfirmTimer = setTimeout(() => {
     runtime.reviewDispatchConfirmTimer = null;
     state.reviewDispatchConfirmation = null;
@@ -230,8 +223,8 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
     `Address and resolve all ${totalTargetReviews} reviewer comment(s) on the target paragraph(s) while preserving surrounding context, technical accuracy, and the author's voice.`;
 
   try {
-    const res = await apiPost(
-      '/api/ai/rewrite',
+    const res = await callMcpTool(
+      'app_ai_rewrite',
       {
         fullDocument: fullDocumentWithComments,
         skill: 'readability',
@@ -246,7 +239,7 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
           reviews: t.reviews,
         })),
       },
-      { timeoutMs: AI_REQUEST_TIMEOUT_MS, signal: controller.signal }
+      { timeoutMs: AI_API_TIMEOUT_MS, signal: controller.signal }
     );
 
     const proposals = Array.isArray(res.proposals) ? res.proposals : [];
@@ -296,7 +289,9 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
     setSyncStatus('idle', 'AI Rewrite Error');
     updateHeaderTelemetry();
     renderCanvas();
-    showError(`AI review comment resolution failed:\n${err.message}`);
+    if (!err?.isCanceled) {
+      showError(`AI review comment resolution failed:\n${err.message}`);
+    }
   } finally {
     for (const info of targetBlocksInfo) {
       clearBlockAbortController(info.id);
@@ -314,16 +309,16 @@ export async function sendAnnotatedReviewFileToChat() {
   const total = getTotalReviewComments();
   if (total === 0) return;
 
-  if (!window.sidecar?.conversationId || !window.sidecar?.agent?.sendMessage) {
+  if (!hasMessageCapability()) {
     showError(
-      'No active Antigravity conversation is connected to this panel. Open Speedgrapher from an active chat session to send the annotated file to chat.'
+      'Chat dispatch is unavailable on this surface. Open Speedgrapher in a conversation Side Pane to send annotated review comments to chat.'
     );
     return;
   }
 
   if (!state.filePath) {
     showError(
-      'Cannot send an unsaved draft to chat. Please open a Markdown file on disk before sending annotated review comments to the chat session.'
+      'Cannot send an unsaved draft to chat. Please save or open a Markdown file on disk before sending annotated review comments to the chat session.'
     );
     return;
   }
@@ -359,14 +354,12 @@ export async function sendAnnotatedReviewFileToChat() {
       `3. Delete the resolved \`<!-- review... -->\` HTML comment tags from \`${state.filePath}\` on disk.`,
     ].join('\n\n');
 
-    await window.sidecar.agent.sendMessage(prompt);
+    await sendMessageToChat(prompt);
 
     if (runtime.reviewChatDispatchConfirmTimer) {
       clearTimeout(runtime.reviewChatDispatchConfirmTimer);
     }
-    state.reviewChatDispatchConfirmation = {
-      count: total,
-    };
+    state.reviewChatDispatchConfirmation = { count: total };
     runtime.reviewChatDispatchConfirmTimer = setTimeout(() => {
       runtime.reviewChatDispatchConfirmTimer = null;
       state.reviewChatDispatchConfirmation = null;
@@ -409,7 +402,7 @@ export async function launchVariantTournamentForBlock(blockId) {
   closeAllPopovers();
   clearError();
 
-  const modelLabel = state.aiSettings?.model || 'gemini-3.8-flash';
+  const modelLabel = state.aiSettings?.model || 'gemini-4-hydrogen';
   const thinkingLabel = (state.aiSettings?.thinkingLevel || 'LOW').toUpperCase();
   initialBlock.tournament = null;
   initialBlock.busy = true;
@@ -428,15 +421,15 @@ export async function launchVariantTournamentForBlock(blockId) {
   const controller = registerBlockAbortController(initialBlock.id);
 
   try {
-    const res = await apiPost(
-      '/api/tournament',
+    const res = await callMcpTool(
+      'app_tournament',
       {
         passage: initialBlock.raw,
         blockType: initialBlock.type,
         keyword: state.keyword || '',
         surroundingContext,
       },
-      { timeoutMs: AI_REQUEST_TIMEOUT_MS, signal: controller.signal }
+      { timeoutMs: AI_API_TIMEOUT_MS, signal: controller.signal }
     );
 
     const liveBlock = getLiveBlock();
@@ -466,7 +459,9 @@ export async function launchVariantTournamentForBlock(blockId) {
       state.pendingTournamentBlockId = resolvedId;
       toggleSettingsPopover(true, 'general');
     }
-    showError(`Variant Tournament failed:\n${err.message}`);
+    if (!err?.isCanceled) {
+      showError(`Variant Tournament failed:\n${err.message}`);
+    }
   } finally {
     clearBlockAbortController(resolvedId);
     const liveBlock = getLiveBlock();
@@ -646,9 +641,7 @@ export function openCommandPaletteForBlock(blockId = null, selectedText = '', in
   setHidden(iconAi, false);
   setHidden(iconChat, true);
 
-  if (titleLabel) {
-    titleLabel.textContent = 'AI Rewrite';
-  }
+  if (titleLabel) titleLabel.textContent = 'AI Rewrite';
   if (submitBtn) {
     submitBtn.textContent = '✨ Rewrite';
     submitBtn.setAttribute('data-tooltip', 'Rewrite with AI');
@@ -670,13 +663,15 @@ export function openCommandPaletteForBlock(blockId = null, selectedText = '', in
   input.value = initialPrompt || '';
   setTimeout(() => {
     input.focus();
-    if (initialPrompt) {
-      input.select();
-    }
+    if (initialPrompt) input.select();
   }, 10);
 }
 
 export function openSendToChatPopover(blockId = null, selectedText = '') {
+  if (!hasMessageCapability()) {
+    showError('Chat dispatch is unavailable on this surface.');
+    return;
+  }
   const input = document.getElementById('cmd-input');
   const scopeBadge = document.getElementById('cmd-scope-badge');
   const titleLabel = document.getElementById('cmd-title-label');
@@ -704,9 +699,7 @@ export function openSendToChatPopover(blockId = null, selectedText = '') {
   setHidden(iconAi, true);
   setHidden(iconChat, false);
 
-  if (titleLabel) {
-    titleLabel.textContent = 'Send to Chat';
-  }
+  if (titleLabel) titleLabel.textContent = 'Send to Chat';
   if (submitBtn) {
     submitBtn.textContent = 'Send to Chat';
     submitBtn.setAttribute('data-tooltip', 'Send to main chat');
@@ -752,9 +745,7 @@ export function openSendToChatPopover(blockId = null, selectedText = '') {
   setHidden('cmd-palette', false);
   input.placeholder = 'Add an optional comment or instruction (or press Enter to send as-is)…';
   input.value = '';
-  setTimeout(() => {
-    input.focus();
-  }, 10);
+  setTimeout(() => input.focus(), 10);
 }
 
 export function dispatchContextualSpanFixToAgent(span) {
@@ -788,7 +779,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
   }
 
   clearError();
-  const modelLabel = state.aiSettings?.model || 'gemini-3.8-flash';
+  const modelLabel = state.aiSettings?.model || 'gemini-4-hydrogen';
   const selectedFocus = state.cmdSelectedText
     ? `\n\nFocused selection inside paragraph:\n"${state.cmdSelectedText}"`
     : '';
@@ -814,8 +805,8 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
     try {
       const telemetryContext = buildParagraphContextTelemetryMarkdown(initialBlock);
       const fullDocument = serializeBlocksToMarkdown(state.blocks);
-      const res = await apiPost(
-        '/api/ai/rewrite',
+      const res = await callMcpTool(
+        'app_ai_rewrite',
         {
           fullDocument,
           skill: skillName || 'draft',
@@ -832,7 +823,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
             },
           ],
         },
-        { timeoutMs: AI_REQUEST_TIMEOUT_MS, signal: controller.signal }
+        { timeoutMs: AI_API_TIMEOUT_MS, signal: controller.signal }
       );
 
       const liveBlock = getLiveBlock();
@@ -872,7 +863,9 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
       }
       setSyncStatus('idle', 'AI Rewrite Error');
       renderCanvas();
-      showError(`AI rewrite failed:\n${err.message}`);
+      if (!err?.isCanceled) {
+        showError(`AI rewrite failed:\n${err.message}`);
+      }
     } finally {
       clearBlockAbortController(targetBlockId);
       const liveBlock = getLiveBlock();
@@ -884,7 +877,6 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
     return;
   }
 
-  // Full-document AI rewrite
   setSyncStatus('agent', `${modelLabel} rewriting document…`);
   for (const b of state.blocks) {
     b.busy = true;
@@ -902,8 +894,8 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
   try {
     const telemetryContext = buildParagraphContextTelemetryMarkdown(null);
     const fullDocument = serializeBlocksToMarkdown(state.blocks);
-    const res = await apiPost(
-      '/api/ai/rewrite',
+    const res = await callMcpTool(
+      'app_ai_rewrite',
       {
         fullDocument,
         skill: skillName || 'publish',
@@ -911,7 +903,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
         telemetryContext,
         targetBlocks: [],
       },
-      { timeoutMs: AI_REQUEST_TIMEOUT_MS, signal: docController.signal }
+      { timeoutMs: AI_API_TIMEOUT_MS, signal: docController.signal }
     );
 
     for (const b of state.blocks) {
@@ -934,7 +926,9 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
     }
     setSyncStatus('idle', 'AI Rewrite Error');
     renderCanvas();
-    showError(`AI document rewrite failed:\n${err.message}`);
+    if (!err?.isCanceled) {
+      showError(`AI document rewrite failed:\n${err.message}`);
+    }
   } finally {
     clearBlockAbortController('__doc__');
     for (const b of state.blocks) {
@@ -946,9 +940,9 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
 }
 
 export async function sendContextToMainChat(block, instruction = '', quote = '') {
-  if (!window.sidecar?.conversationId || !window.sidecar?.agent?.sendMessage) {
+  if (!hasMessageCapability()) {
     showError(
-      'No active Antigravity conversation is connected to this panel. Open Speedgrapher from an active chat session to send to the main chat.'
+      'Chat dispatch is unavailable on this surface. Open Speedgrapher in a conversation Side Pane to send passages to chat.'
     );
     return;
   }
@@ -978,16 +972,11 @@ export async function sendContextToMainChat(block, instruction = '', quote = '')
     contentSection = `### Document (${fileLabel}):\n\`\`\`markdown\n${fullDocMd}\n\`\`\``;
   }
 
-  const prompt = [
-    cleanInstruction ? cleanInstruction : '',
-    contentSection,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  const prompt = [cleanInstruction || '', contentSection].filter(Boolean).join('\n\n');
 
   try {
     setSyncStatus('agent', 'Sent to chat');
-    await window.sidecar.agent.sendMessage(prompt);
+    await sendMessageToChat(prompt);
   } catch (err) {
     showError(`Failed to send to main chat: ${err.message}`);
   }
@@ -1003,17 +992,11 @@ function extractBlockWordTokens(raw) {
 
 function computeBlockPairSimilarity(oldB, newB, isSingleBlockGap = false) {
   if (!oldB || !newB) return -1;
-  if (oldB.type !== newB.type) {
-    return -1;
-  }
-  if (oldB.type === 'hr') {
-    return 1;
-  }
+  if (oldB.type !== newB.type) return -1;
+  if (oldB.type === 'hr') return 1;
   const tokensA = extractBlockWordTokens(oldB.raw);
   const tokensB = extractBlockWordTokens(newB.raw);
-  if (tokensA.length === 0 && tokensB.length === 0) {
-    return 1;
-  }
+  if (tokensA.length === 0 && tokensB.length === 0) return 1;
   if (tokensA.length === 0 || tokensB.length === 0) {
     return isSingleBlockGap ? 0.25 : -1;
   }
@@ -1051,9 +1034,7 @@ function alignGapBlocksDP(oldSlice, newSlice, fromDisk, sourceLabel) {
   const n = newSlice.length;
   const result = [];
 
-  if (m === 0 && n === 0) {
-    return result;
-  }
+  if (m === 0 && n === 0) return result;
   if (m === 0) {
     for (const inc of newSlice) {
       result.push({
@@ -1230,9 +1211,7 @@ export function reconcileExternalDiskUpdate(newDiskMarkdown, proposedAudit, prop
       b.busy = false;
       b.busyLabel = '';
       if (b.diff && b.diff.fromDisk !== false) {
-        if (b.diff.isInsertion) {
-          continue;
-        }
+        if (b.diff.isInsertion) continue;
         b.raw = b.diff.oldRaw;
         if (Array.isArray(b.diff.oldReviews)) {
           b.reviews = b.diff.oldReviews;

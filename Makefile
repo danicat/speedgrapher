@@ -24,7 +24,15 @@ BINARY_NAME = speedgrapher
 BINARY = $(BINARY_DIR)/$(BINARY_NAME)
 PLUGIN_DIR ?= $(HOME)/.gemini/config/plugins/speedgrapher
 
-build:
+UI_DIR = internal/app/ui
+
+ui:
+	@if [ ! -d "$(UI_DIR)/node_modules" ]; then \
+		cd $(UI_DIR) && npm ci; \
+	fi
+	cd $(UI_DIR) && npm run build
+
+build: ui
 	@mkdir -p $(BINARY_DIR)
 	go build $(LDFLAGS) -o $(BINARY) ./cmd/speedgrapher
 	go install $(LDFLAGS) ./cmd/speedgrapher
@@ -44,6 +52,8 @@ install-plugin: build
 	rsync -a --delete \
 		--exclude='.git/' \
 		--exclude='dist/' \
+		--exclude='*/node_modules/' \
+		--exclude='node_modules/' \
 		--exclude='.gemini/' \
 		--exclude='.godoctor/' \
 		--exclude='coverage.out' \
@@ -57,21 +67,12 @@ install-plugin: build
 		cp "$$TMP_VALE" "$(PLUGIN_DIR)/.vale.ini"; \
 		rm -f "$$TMP_VALE"; \
 	fi
-	@SIDECAR_PID=$$(lsof -a -d cwd -c "Antigravity" 2>/dev/null | grep "speedgrapher/sidecars/panel" | awk '{print $$2}'); \
-	if [ -n "$$SIDECAR_PID" ]; then \
-		kill $$SIDECAR_PID 2>/dev/null && echo "Restarted Speedgrapher sidecar process (PID $$SIDECAR_PID)."; \
-	fi
-	@if [ -n "$$ANTIGRAVITY_LS_ADDRESS" ] && [ -n "$$ANTIGRAVITY_CSRF_TOKEN" ]; then \
-		curl -sS -X POST "http://$$ANTIGRAVITY_LS_ADDRESS/exa.language_server_pb.LanguageServerService/JetboxWriteState" \
-			-H "Content-Type: application/json" \
+	@if [ -n "$$ANTIGRAVITY_CSRF_TOKEN" ]; then \
+		curl -sf -H "Content-Type: application/json" \
 			-H "x-codeium-csrf-token: $$ANTIGRAVITY_CSRF_TOKEN" \
-			-d '{"userConfig":{"plugins":{"speedgrapher":{"enabled":false}}}}' >/dev/null && \
-		sleep 0.5 && \
-		curl -sS -X POST "http://$$ANTIGRAVITY_LS_ADDRESS/exa.language_server_pb.LanguageServerService/JetboxWriteState" \
-			-H "Content-Type: application/json" \
-			-H "x-codeium-csrf-token: $$ANTIGRAVITY_CSRF_TOKEN" \
-			-d '{"userConfig":{"plugins":{"speedgrapher":{"enabled":true}}}}' >/dev/null && \
-		echo "Restarted Speedgrapher sidecar via Antigravity Language Server."; \
+			-d '{"serverName": "speedgrapher_speedgrapher"}' \
+			"http://$${ANTIGRAVITY_LS_ADDRESS:-localhost:5387}/exa.language_server_pb.LanguageServerService/RefreshMcpServers" >/dev/null && \
+		echo "Refreshed speedgrapher_speedgrapher MCP server."; \
 	fi
 	@echo "Installed speedgrapher binary and synced plugin to $(PLUGIN_DIR)"
 
@@ -103,6 +104,6 @@ bump-version:
 	@echo "Created git tag v$(VERSION). Push with: git push origin v$(VERSION)"
 
 license-check:
-	addlicense -check -ignore 'styles/**' .
+	addlicense -check -ignore 'styles/**' -ignore '**/node_modules/**' -ignore '**/dist/**' -ignore 'dist/**' .
 
-.PHONY: build install-plugin install clean test test-cov bump-version snapshot release license-check
+.PHONY: ui build install-plugin install clean test test-cov bump-version snapshot release license-check

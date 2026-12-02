@@ -2,13 +2,13 @@
 
 ![Speedgrapher logo: technical writing assistant and MCP server for Antigravity](assets/logo.svg)
 
-`Speedgrapher` is an open source technical writing assistant for Antigravity. It pairs a side-panel Markdown editor with a [Model Context Protocol](https://modelcontextprotocol.io) server and five writing skills. You can read, edit, and review Markdown drafts in the side panel while your agent checks prose clarity, cuts corporate buzzwords and AI clichés, and audits search tags.
+`Speedgrapher` is an open source technical writing assistant for Antigravity. It pairs a native side-pane Markdown editor (MCP App) with a [Model Context Protocol](https://modelcontextprotocol.io) server and four writing skills. You can read, edit, and review Markdown drafts in the side pane while your agent checks prose clarity, cuts corporate buzzwords and AI clichés, and audits search tags.
 
-You get three pieces in one Go and Node.js package:
+You get three pieces in one Go binary (with an embedded single-file UI):
 
-- **Four-mode side panel**: Switch between **Reader**, **Editor**, **Reviewer**, and **Raw** modes. You can read clean previews, edit blocks in place, resolve inline notes, or edit raw Markdown source.
-- **Four MCP checks**: Run `fog`, `slop`, `vale`, and `seo` from your agent or shell. These tools score Gunning Fog grade level, AI slop tropes, [Vale](https://vale.sh) style rules, and search tags.
-- **Five writing skills**: Guide your agent from early notes to final release with `speedgrapher`, `ideate`, `draft`, `readability`, and `publish`, backed by workspace rules in [`rules/AGENTS.md`](rules/AGENTS.md).
+- **Four-mode side pane**: Switch between **Reader**, **Editor**, **Reviewer**, and **Raw** modes. You can read clean previews, edit blocks in place, resolve inline notes, or edit raw Markdown source.
+- **Five MCP tools**: Launch the editor UI via `open_speedgrapher`, and run `fog`, `slop`, `vale`, and `seo` from your agent or shell to score Gunning Fog grade level, AI slop tropes, [Vale](https://vale.sh) style rules, and search tags.
+- **Four writing skills**: Guide your agent from early notes to final release with `ideate`, `draft`, `readability`, and `publish`, backed by workspace rules in [`rules/AGENTS.md`](rules/AGENTS.md).
 
 ---
 
@@ -16,11 +16,12 @@ You get three pieces in one Go and Node.js package:
 
 ### 1. Prerequisites
 
-Install three tools on your machine before you build the plugin:
+Install two tools on your machine to build and run the plugin:
 
 - **Go 1.26 or newer** to compile the `speedgrapher` binary.
-- **Node.js 20 or newer** to run the sidecar panel.
 - **[Vale](https://vale.sh) v3** on your `$PATH` so the `vale` tool can lint your prose. Install it with `brew install vale` or `go install github.com/errata-ai/vale/v3/cmd/vale@latest`.
+
+Building the embedded UI from source also requires **Node.js 20 or newer**.
 
 ### 2. Build and install the plugin
 
@@ -32,15 +33,15 @@ cd speedgrapher
 make install-plugin
 ```
 
-This step builds `bin/speedgrapher`, installs `speedgrapher` to `$GOPATH/bin`, and copies the plugin files into `~/.gemini/config/plugins/speedgrapher`.
+This step bundles the single-file UI, compiles `bin/speedgrapher`, installs `speedgrapher` to `$GOPATH/bin`, and copies the plugin files into `~/.gemini/config/plugins/speedgrapher`.
 
 ### 3. Turn it on in Antigravity
 
-Open **Customizations** in the left sidebar and click the **Installed** tab. Find `Speedgrapher` and switch it **On**. That single toggle starts the MCP server, loads the five writing skills, and registers the side panel for your workspace.
+Open **Customizations** in the left sidebar and click the **Installed** tab. Find `Speedgrapher` and switch it **On**. That single toggle starts the MCP server, loads the four writing skills, and registers Speedgrapher in the Side Pane.
 
 ### 4. Open a Markdown file
 
-Click the `[Speedgrapher](sidecar://speedgrapher/panel/)` pill in chat, or type `/speedgrapher` at any time. When a pill links to a path with `?file=/absolute/path/to/file.md`, the side panel loads that file from disk right away.
+Click `+` in the Antigravity Side Pane and choose **Speedgrapher** to restore your previous draft or browse Markdown files. You can also ask your agent in chat to open any file with the `open_speedgrapher` tool, which loads that path right away.
 
 ---
 
@@ -88,6 +89,7 @@ speedgrapher version
 
 | MCP tool | Target score | What the tool checks |
 | :--- | :--- | :--- |
+| **`open_speedgrapher`** | **Side Pane UI** | Launches the native Speedgrapher MCP App side pane on a specific Markdown file or restores the previous workspace draft. |
 | **`fog`** | **11 to 15** | Computes file and per-paragraph Gunning Fog scores, complex word spans, undefined acronyms, and corporate jargon counts. |
 | **`slop`** | **Under 20** | Scores canned phrases, AI buzzwords, filler words, and sentence rhythm on a 0 to 100 scale, tuned on pre-2021 human prose. |
 | **`vale`** | **0 warnings** | Lints grammar and style with [Vale](https://vale.sh) using the bundled `Google`, `proselint`, and `write-good` rule sets. |
@@ -112,11 +114,10 @@ speedgrapher call seo '{"path": "/absolute/path/to/article.md", "doc_type": "pag
 
 ## Writing skills
 
-`Speedgrapher` ships with five skills in [`skills/`](skills/) that support you through every writing stage:
+`Speedgrapher` ships with four skills in [`skills/`](skills/) that support you through every writing stage:
 
 | Skill | How it helps you | Skill file |
 | :--- | :--- | :--- |
-| **`speedgrapher`** | Opens the side panel in Reader, Editor, Reviewer, or Raw mode, handles inline review notes, and routes tasks across the writing skills. | [`skills/speedgrapher/SKILL.md`](skills/speedgrapher/SKILL.md) |
 | **`ideate`** | Interviews you one question at a time to gather real logs and trade-offs. Then it outlines blog posts, `README.md` files, and `SKILL.md` files with the inverted pyramid. | [`skills/ideate/SKILL.md`](skills/ideate/SKILL.md) |
 | **`draft`** | Turns outlines and notes into clear prose that matches your voice, opens with a 150-word outcome lead, and explains *why* before *how* around code blocks. | [`skills/draft/SKILL.md`](skills/draft/SKILL.md) |
 | **`readability`** | Cuts corporate jargon and undefined acronyms using the [Harvard Business Review jargon study](https://hbr.org/2021/03/do-you-have-a-jargon-problem). It also strips AI tropes and fixes paragraph `fog` and `vale` trouble spots. | [`skills/readability/SKILL.md`](skills/readability/SKILL.md) |

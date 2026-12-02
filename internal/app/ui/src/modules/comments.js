@@ -1,24 +1,18 @@
-/**
- * Copyright 2026 Google LLC
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 
-// ---------------------------------------------------------------------------
-// Comment Popup Window (#comment-popover) & Reviewer Inline Threads (<!-- review: ... -->)
-// ---------------------------------------------------------------------------
-
-import { state, setHidden, escapeHtml } from './state.js';
+import { state, setHidden, escapeHtml, hasMessageCapability } from './state.js';
 import {
   recomputeBlockLineNumbers,
   getTotalReviewComments,
@@ -77,6 +71,7 @@ export function renderCommentPopover(block, anchorEl = null) {
 
   if (!Array.isArray(block.reviews)) block.reviews = [];
   const reviews = block.reviews;
+  const canChat = hasMessageCapability();
 
   titleEl.textContent =
     reviews.length > 0
@@ -88,13 +83,16 @@ export function renderCommentPopover(block, anchorEl = null) {
   for (const rev of reviews) {
     const item = document.createElement('div');
     item.className = 'comment-popover-item';
+    const chatBtnHtml = canChat
+      ? `<button class="btn-secondary btn-chat-icon" type="button" data-action="send-existing-chat" title="Discuss passage & note in chat" style="padding:2px 6px;font-size:10px;">
+            <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          </button>`
+      : '';
     item.innerHTML = `
       <div class="comment-popover-item-head">
         <span>💬 Comment${rev.ts ? ` · ${escapeHtml(rev.ts)}` : ''}</span>
         <div style="display:flex;gap:4px;">
-          <button class="btn-secondary btn-chat-icon" type="button" data-action="send-existing-chat" title="Discuss passage & note in chat" style="padding:2px 6px;font-size:10px;">
-            <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-          </button>
+          ${chatBtnHtml}
           <button class="btn-secondary" type="button" data-action="resolve-ai-single" title="Resolve this comment with AI (prompt + diff)" style="padding:2px 6px;font-size:10px;">✨ AI</button>
           <button class="btn-primary" type="button" data-action="save-existing" style="padding:2px 7px;font-size:10px;">Save</button>
           <button class="btn-success" type="button" data-action="resolve-existing" style="padding:2px 7px;font-size:10px;">Resolve</button>
@@ -188,6 +186,12 @@ export function renderCommentPopover(block, anchorEl = null) {
 
   const composer = document.createElement('div');
   composer.className = 'comment-popover-composer';
+  const composerChatBtn = canChat
+    ? `<button class="btn-secondary btn-chat-icon" type="button" data-action="send-comment-chat" title="Send passage & note to chat (⇧⌘Enter)">
+          <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          <span>Chat</span>
+        </button>`
+    : '';
   composer.innerHTML = `
     ${
       reviews.length > 0
@@ -202,14 +206,11 @@ export function renderCommentPopover(block, anchorEl = null) {
           </div>`
         : ''
     }
-    <textarea id="comment-popover-new-input" class="review-comment-input" rows="2" placeholder="Add a note (saved on disk, or send to chat)…"></textarea>
+    <textarea id="comment-popover-new-input" class="review-comment-input" rows="2" placeholder="Add a note (saved on disk${canChat ? ', or send to chat' : ''})…"></textarea>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
       <button class="btn-secondary" type="button" data-action="close-pop">Close</button>
       <div style="display:flex;align-items:center;gap:6px;">
-        <button class="btn-secondary btn-chat-icon" type="button" data-action="send-comment-chat" title="Send passage & note to chat (⇧⌘Enter)">
-          <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-          <span>Chat</span>
-        </button>
+        ${composerChatBtn}
         <button class="btn-primary" type="button" data-action="add-new-comment" title="Save comment to Markdown file (⌘Enter)">Add Comment</button>
       </div>
     </div>
@@ -252,7 +253,7 @@ export function renderCommentPopover(block, anchorEl = null) {
   };
 
   newTa.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === 'Enter') {
+    if (canChat && (e.metaKey || e.ctrlKey) && e.shiftKey && e.key === 'Enter') {
       e.preventDefault();
       sendTypedCommentToChat();
     } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -284,17 +285,20 @@ export function renderCommentPopover(block, anchorEl = null) {
     const batchBar = document.createElement('div');
     batchBar.style.cssText =
       'display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:8px;margin-top:6px;border-top:1px solid var(--border-col);';
+    const batchChatBtn = canChat
+      ? `<button class="btn-secondary btn-chat-icon" type="button" data-action="pop-send-chat" title="Send all file comments to main chat" style="padding:3px 8px;font-size:10.5px;">
+          <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          <span>${totalDocReviews}</span>
+        </button>`
+      : '';
     batchBar.innerHTML = `
       <span style="font-size:10.5px;color:var(--text-muted);">${totalDocReviews} comment${totalDocReviews === 1 ? '' : 's'} in file</span>
       <div style="display:flex;align-items:center;gap:6px;">
-        <button class="btn-secondary btn-chat-icon" type="button" data-action="pop-send-chat" title="Send all file comments to main chat" style="padding:3px 8px;font-size:10.5px;">
-          <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-          <span>${totalDocReviews}</span>
-        </button>
+        ${batchChatBtn}
         <button class="btn-primary" type="button" data-action="pop-resolve-ai" title="Resolve comments with AI (prompt + individual diffs)" style="padding:3px 8px;font-size:10.5px;">✨ Resolve (${totalDocReviews})</button>
       </div>
     `;
-    batchBar.querySelector('[data-action="pop-send-chat"]').addEventListener('click', (e) => {
+    batchBar.querySelector('[data-action="pop-send-chat"]')?.addEventListener('click', (e) => {
       e.stopPropagation();
       sendAnnotatedReviewFileToChat();
     });
@@ -336,18 +340,22 @@ export function renderCommentPopover(block, anchorEl = null) {
 export function createReviewThreadCard(block) {
   const wrap = document.createElement('div');
   wrap.className = 'block-review-thread';
+  const canChat = hasMessageCapability();
 
   const reviews = Array.isArray(block.reviews) ? block.reviews : [];
   for (const rev of reviews) {
     const item = document.createElement('div');
     item.className = 'review-comment-card';
+    const chatBtnHtml = canChat
+      ? `<button class="btn-secondary btn-chat-icon" type="button" data-action="chat-rev" title="Discuss passage & note in chat" style="padding: 2px 6px; font-size: 10px;">
+            <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          </button>`
+      : '';
     item.innerHTML = `
       <div class="review-comment-head">
         <span>💬 L${block.startLine}${rev.ts ? ` · ${escapeHtml(rev.ts)}` : ''}</span>
         <div style="display: flex; gap: 4px;">
-          <button class="btn-secondary btn-chat-icon" type="button" data-action="chat-rev" title="Discuss passage & note in chat" style="padding: 2px 6px; font-size: 10px;">
-            <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-          </button>
+          ${chatBtnHtml}
           <button class="btn-secondary" type="button" data-action="ai-rev" title="Resolve this comment with AI (prompt + diff)" style="padding: 2px 6px; font-size: 10px;">✨ AI</button>
           <button class="btn-secondary" type="button" data-action="edit-rev" style="padding: 2px 6px; font-size: 10px;">Edit</button>
           <button class="btn-success" type="button" data-action="resolve-rev" style="padding: 2px 6px; font-size: 10px;">Resolve</button>
