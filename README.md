@@ -109,3 +109,13 @@ See [`llms.txt`](llms.txt) for a compact project index aimed at coding agents an
 Released under the Apache License, Version 2.0. See [LICENSE](LICENSE).
 
 This is not an officially supported Google product.
+
+---
+
+<p align="center">
+  <a href="https://github.com/danicat/agy-game-studio">← Game Studio</a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://danicat.dev">=^.^= Cat-Verse Plugins</a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://github.com/danicat/agy-paint-studio">Paint Studio →</a>
+</p>
