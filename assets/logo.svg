@@ -16,7 +16,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
   <defs>
     <filter id="sg-sticker-halo" x="-15%" y="-15%" width="130%" height="130%">
-      <feMorphology in="SourceAlpha" operator="dilate" radius="4.2" result="expanded"/>
+      <feMorphology in="SourceAlpha" operator="dilate" radius="4" result="expanded"/>
       <feFlood flood-color="#FFFBF5" result="haloColor"/>
       <feComposite in="haloColor" in2="expanded" operator="in" result="whiteRim"/>
       <feMerge>
@@ -26,28 +26,38 @@
     </filter>
   </defs>
   <g filter="url(#sg-sticker-halo)">
-    <!-- Top bookmark tabs -->
-    <rect x="44" y="13" width="15" height="12" rx="4" fill="#FDA4AF" stroke="#4A355E" stroke-width="4.2"/>
-    <rect x="63" y="13" width="15" height="12" rx="4" fill="#FEF08A" stroke="#4A355E" stroke-width="4.2"/>
-    <!-- Cream notebook fill -->
-    <rect x="18" y="22" width="70" height="86" rx="14" fill="#FFFBF5"/>
-    <!-- Pistachio spine cleanly inset inside notebook -->
-    <path d="M33 22 H32 C24.3 22 18 28.3 18 36 V94 C18 101.7 24.3 108 32 108 H33 V22 Z" fill="#86EFAC"/>
-    <!-- Unbroken outer plum border drawn on top of fills -->
-    <rect x="18" y="22" width="70" height="86" rx="14" fill="none" stroke="#4A355E" stroke-width="5.2" stroke-linejoin="round"/>
-    <line x1="34" y1="24" x2="34" y2="106" stroke="#4A355E" stroke-width="4.2"/>
-    <!-- Editorial text bars -->
-    <rect x="43" y="38" width="34" height="7" rx="3.5" fill="#C7D2FE"/>
-    <rect x="43" y="52" width="26" height="7" rx="3.5" fill="#FDA4AF"/>
-    <rect x="43" y="66" width="30" height="7" rx="3.5" fill="#86EFAC"/>
-    <rect x="43" y="80" width="19" height="7" rx="3.5" fill="#FDBA74"/>
-    <!-- Writing fountain pen touching end of apricot line -->
-    <g transform="translate(84, 63) rotate(42)">
-      <rect x="-8.5" y="-34" width="17" height="36" rx="8" fill="#C7D2FE" stroke="#4A355E" stroke-width="4.8" stroke-linejoin="round"/>
-      <rect x="-8.5" y="-6" width="17" height="10" rx="2" fill="#FEF08A" stroke="#4A355E" stroke-width="4.2"/>
-      <path d="M-7.5 4 L0 26 L7.5 4 Z" fill="#FFFBF5" stroke="#4A355E" stroke-width="4.8" stroke-linejoin="round"/>
-      <line x1="0" y1="14" x2="0" y2="25" stroke="#4A355E" stroke-width="2.6" stroke-linecap="round"/>
-      <circle cx="0" cy="12.5" r="2.5" fill="#4A355E"/>
+    <!-- Speedgrapher notebook & writing pen tuned for TL Cat-Verse stamp -->
+    <g transform="translate(6, 6) scale(0.94)">
+      <rect x="52" y="13" width="14" height="12" rx="4" fill="#FDA4AF" stroke="#4A355E" stroke-width="4.2"/>
+      <rect x="70" y="13" width="14" height="12" rx="4" fill="#FEF08A" stroke="#4A355E" stroke-width="4.2"/>
+      <rect x="20" y="22" width="70" height="86" rx="14" fill="#FFFBF5"/>
+      <path d="M35 22 H34 C26.3 22 20 28.3 20 36 V94 C20 101.7 26.3 108 34 108 H35 V22 Z" fill="#86EFAC"/>
+      <rect x="20" y="22" width="70" height="86" rx="14" fill="none" stroke="#4A355E" stroke-width="5.2" stroke-linejoin="round"/>
+      <line x1="36" y1="24" x2="36" y2="106" stroke="#4A355E" stroke-width="4.2"/>
+      <rect x="45" y="42" width="34" height="7" rx="3.5" fill="#C7D2FE"/>
+      <rect x="45" y="56" width="26" height="7" rx="3.5" fill="#FDA4AF"/>
+      <rect x="45" y="70" width="30" height="7" rx="3.5" fill="#86EFAC"/>
+      <rect x="45" y="84" width="19" height="7" rx="3.5" fill="#FDBA74"/>
+      <g transform="translate(86, 67) rotate(42)">
+        <rect x="-8.5" y="-34" width="17" height="36" rx="8" fill="#C7D2FE" stroke="#4A355E" stroke-width="4.8" stroke-linejoin="round"/>
+        <rect x="-8.5" y="-6" width="17" height="10" rx="2" fill="#FEF08A" stroke="#4A355E" stroke-width="4.2"/>
+        <path d="M-7.5 4 L0 26 L7.5 4 Z" fill="#FFFBF5" stroke="#4A355E" stroke-width="4.8" stroke-linejoin="round"/>
+        <line x1="0" y1="14" x2="0" y2="25" stroke="#4A355E" stroke-width="2.6" stroke-linecap="round"/>
+        <circle cx="0" cy="12.5" r="2.5" fill="#4A355E"/>
+      </g>
+    </g>
+    <!-- Cat-Verse =^.^= Cream Top-Left Family Stamp -->
+    <g transform="translate(9, 7) scale(0.9)">
+      <path d="M6 19 L3 3 L17 11 C21 10 27 10 31 11 L45 3 L42 19 C45 22 46 26 46 30 C46 39 37 45 24 45 C11 45 2 39 2 30 C2 26 3 22 6 19 Z" fill="#FFFBF5" stroke="#4A355E" stroke-width="4.4" stroke-linejoin="round"/>
+      <path d="M9 16 L8 9 L15 13 Z" fill="#FDA4AF"/>
+      <path d="M39 16 L40 9 L33 13 Z" fill="#FDA4AF"/>
+      <path d="M12.5 29 L16.5 24 L20.5 29" stroke="#4A355E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M27.5 29 L31.5 24 L35.5 29" stroke="#4A355E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="24" cy="32.5" r="2.3" fill="#FDA4AF"/>
+      <line x1="-2" y1="27" x2="6" y2="28" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+      <line x1="-2" y1="33" x2="6" y2="33" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+      <line x1="42" y1="28" x2="50" y2="27" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+      <line x1="42" y1="33" x2="50" y2="33" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
     </g>
   </g>
 </svg>
