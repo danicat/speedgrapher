@@ -293,6 +293,11 @@ func Register(server *mcp.Server, cfg ...Config) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "vale",
 		Description: "Executes Vale static analysis for style and grammar. Prioritizes project-specific .vale.ini if present in the workspace.",
+		Meta: mcp.Meta{
+			"ui": map[string]any{
+				"visibility": []string{"model"},
+			},
+		},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, input ValeParams) (*mcp.CallToolResult, *ValeResult, error) {
 		return Handler(ctx, req, input, c)
 	})

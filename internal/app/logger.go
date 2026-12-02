@@ -18,11 +18,31 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"time"
 )
 
 const maxLogBytes = 1024 * 1024 // 1 MiB cap on persisted log file
+
+var secretRedactionPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`AIza[0-9A-Za-z\-_]{20,}`),
+	regexp.MustCompile(`ya29\.[0-9A-Za-z\-_]+`),
+	regexp.MustCompile(`(?i)(Bearer\s+)[0-9A-Za-z\-._~+/]+=*`),
+	regexp.MustCompile(`(?i)([?&](?:key|api_key|token|access_token)=)[^&\s"']+`),
+}
+
+func redactSecrets(msg string) string {
+	out := msg
+	for i, re := range secretRedactionPatterns {
+		if i >= 2 {
+			out = re.ReplaceAllString(out, "${1}[REDACTED]")
+		} else {
+			out = re.ReplaceAllString(out, "[REDACTED]")
+		}
+	}
+	return out
+}
 
 // Logger writes diagnostic messages to stderr and a capped log file in DataDir.
 // Callers must never pass API keys, OAuth tokens, or secrets into Logger methods.
@@ -53,7 +73,8 @@ func (l *Logger) Warnf(format string, args ...any) {
 }
 
 func (l *Logger) write(level, msg string) {
-	line := fmt.Sprintf("%s [%s] [speedgrapher] %s\n", time.Now().UTC().Format(time.RFC3339), level, msg)
+	safeMsg := redactSecrets(msg)
+	line := fmt.Sprintf("%s [%s] [speedgrapher] %s\n", time.Now().UTC().Format(time.RFC3339), level, safeMsg)
 	_, _ = fmt.Fprint(os.Stderr, line)
 
 	if l == nil || l.logPath == "" {

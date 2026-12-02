@@ -18,12 +18,13 @@ import './styles.css';
 import {
   App,
   applyDocumentTheme,
+  applyHostFonts,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import {
   state,
   fileBrowserState,
-  runtime,
+  setHidden,
   countWordsInText,
   detectIdeThemeMode,
   applyThemeMode,
@@ -31,7 +32,11 @@ import {
   showError,
   clearError,
 } from './modules/state.js';
-import { setMcpAppInstance, callMcpTool } from './modules/api.js';
+import {
+  setMcpAppInstance,
+  callMcpTool,
+  requestHostDisplayMode,
+} from './modules/api.js';
 import {
   parseDocumentIntoBlocks,
   recomputeBlockLineNumbers,
@@ -46,24 +51,24 @@ import {
   toggleSeoPopover,
   toggleSettingsPopover,
   renderSeoAndGeoPopover,
-  switchSettingsTab,
   setValeSettingsScope,
   renderValeRulesTab,
   addTermToValeVocab,
   renderSettingsPopover,
-  saveStudioAiSettings,
+  saveWorkspaceSettingsPatch,
+  saveUiSettingsPatch,
+  showLensPopover,
+  showBlockDiagnosticPopover,
   scheduleHideLensPopover,
   hideLensPopover,
 } from './modules/popovers.js';
-import { closeCommentPopover } from './modules/comments.js';
+import { openCommentPopoverForBlock, closeCommentPopover } from './modules/comments.js';
 import {
   dispatchReviewCommentsToAgent,
   openReviewResolutionPrompt,
-  sendAnnotatedReviewFileToChat,
   openCommandPaletteForBlock,
-  openSendToChatPopover,
   dispatchScopedAgentSkill,
-  sendContextToMainChat,
+  launchVariantTournamentForBlock,
 } from './modules/ai.js';
 import {
   setStudioMode,
@@ -71,7 +76,16 @@ import {
   performRedo,
   renderCanvas,
   exitBlockEditMode,
+  createBusyBannerElement,
+  createInlineDiffCard,
+  createTournamentCard,
 } from './modules/canvas.js';
+import {
+  configureWysiwygCallbacks,
+  closeEditorPopovers,
+  getActiveEditorBlockId,
+  getActiveEditorSelectionText,
+} from './modules/editor.js';
 import {
   updateFilePickerLabel,
   startNewFile,
@@ -86,6 +100,7 @@ import {
   renderFileBrowserPopover,
   activateFileBrowserEntry,
   closeCurrentDocument,
+  handleMarkdownLinkClick,
   navigateToLinkedDocument,
   navigateBackDocument,
   navigateForwardDocument,
@@ -94,27 +109,54 @@ import {
   syncDocumentToDisk,
   pollDiskNow,
   scheduleSaveUiPreferences,
+  flushPendingSyncAndStopPolling,
 } from './modules/sync.js';
+import {
+  bindAgentDockEvents,
+  configureAgentDockCallbacks,
+  renderAgentDock,
+  setDockSelection,
+  stagePassageToAgentDock,
+} from './modules/agent-dock.js';
+import { initStudioTooltips, setElementTooltip } from './modules/tooltips.js';
 
 window.addEventListener('error', (e) => {
   showError(`Runtime error: ${e.message || e.error || 'Unknown error'}`);
 });
 
 window.addEventListener('unhandledrejection', (e) => {
+  if (e.reason?.isCanceled || e.reason?.name === 'AbortError') {
+    e.preventDefault();
+    return;
+  }
   showError(`Unhandled promise rejection: ${e.reason?.message || e.reason || 'Unknown error'}`);
 });
 
 let openSequence = 0;
 
+function syncDisplayModeButton() {
+  const btn = document.getElementById('btn-display-mode');
+  if (!btn) return;
+  const canFullscreen = Array.isArray(state.availableDisplayModes) && state.availableDisplayModes.includes('fullscreen');
+  setHidden(btn, !canFullscreen);
+  if (!canFullscreen) return;
+  const isFullscreen = state.displayMode === 'fullscreen';
+  setHidden('display-mode-expand-icon', isFullscreen);
+  setHidden('display-mode-collapse-icon', !isFullscreen);
+  setElementTooltip(btn, isFullscreen ? 'Exit Fullscreen' : 'Fullscreen', '', 'bottom');
+}
+
 function applyHostCapabilities(caps) {
   state.hostCapabilities = {
     serverTools: caps?.serverTools !== false,
+    serverResources: Boolean(caps?.serverResources),
     message: Boolean(caps?.message),
     updateModelContext: Boolean(caps?.updateModelContext),
     openLinks: Boolean(caps?.openLinks),
   };
   updateFilePickerLabel();
   updateHeaderTelemetry();
+  renderAgentDock();
   renderCanvas();
 }
 
@@ -123,13 +165,42 @@ function applyHostContext(ctx) {
   if (ctx.styles?.variables) {
     applyHostStyleVariables(ctx.styles.variables);
   }
+  if (ctx.styles?.css?.fonts) {
+    applyHostFonts(ctx.styles.css.fonts);
+  }
+  if (typeof ctx.locale === 'string' && ctx.locale) {
+    state.hostLocale = ctx.locale;
+  }
+  if (typeof ctx.timeZone === 'string' && ctx.timeZone) {
+    state.hostTimeZone = ctx.timeZone;
+  }
+  if (typeof ctx.displayMode === 'string' && ctx.displayMode) {
+    state.displayMode = ctx.displayMode;
+  }
+  if (Array.isArray(ctx.availableDisplayModes)) {
+    state.availableDisplayModes = ctx.availableDisplayModes;
+  }
+  syncDisplayModeButton();
+
+  const detectedHostTheme =
+    ctx.theme === 'dark' || ctx.theme === 'light'
+      ? ctx.theme
+      : detectIdeThemeMode();
+  state.hostTheme = detectedHostTheme;
   if (!state.userToggledTheme) {
-    const nextTheme =
-      ctx.theme === 'dark' || ctx.theme === 'light'
-        ? ctx.theme
-        : detectIdeThemeMode();
-    applyDocumentTheme(nextTheme);
-    applyThemeMode(nextTheme);
+    applyDocumentTheme(detectedHostTheme);
+    applyThemeMode(detectedHostTheme, 'host');
+  }
+}
+
+function renderToolInputLoading(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const targetPath = String(payload.path || payload.file || '').trim();
+  const baseName = targetPath ? targetPath.split(/[\\/]/).pop() : '';
+  setSyncStatus('syncing', baseName ? `Opening ${baseName}…` : 'Opening…');
+  if (baseName) {
+    const labelEl = document.getElementById('active-file-label');
+    if (labelEl) labelEl.textContent = baseName;
   }
 }
 
@@ -188,6 +259,20 @@ async function loadInitialAppState() {
     if (res.aiSettings) {
       state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
     }
+    if (res.workspaceConfig) {
+      state.workspaceConfig = { ...state.workspaceConfig, ...res.workspaceConfig };
+      if (res.workspaceConfig.valeScope === 'local' || res.workspaceConfig.valeScope === 'global') {
+        state.valeRulesData.scope = res.workspaceConfig.valeScope;
+      }
+      if (res.workspaceConfig.docType && state.docType === 'auto') {
+        state.docType = res.workspaceConfig.docType;
+      }
+      if (res.workspaceConfig.keyword && !state.keyword) {
+        state.keyword = res.workspaceConfig.keyword;
+        const kwInput = document.getElementById('keyword-input');
+        if (kwInput) kwInput.value = state.keyword;
+      }
+    }
     if (res.workspaceDir && !state.workspacePath) {
       state.workspacePath = res.workspaceDir;
     }
@@ -196,6 +281,9 @@ async function loadInitialAppState() {
     }
 
     const ui = res.uiState || {};
+    if (typeof ui.includeLineRanges === 'boolean') {
+      state.includeLineRanges = ui.includeLineRanges;
+    }
     if (Array.isArray(ui.recentFiles) && state.recentFiles.length === 0) {
       state.recentFiles = ui.recentFiles;
     }
@@ -211,9 +299,15 @@ async function loadInitialAppState() {
       if (kwInput) kwInput.value = state.keyword;
     }
     if ((ui.themeMode === 'dark' || ui.themeMode === 'light') && !state.userToggledTheme) {
-      state.userToggledTheme = true;
-      applyDocumentTheme(ui.themeMode);
-      applyThemeMode(ui.themeMode);
+      if (ui.themeMode !== state.hostTheme) {
+        state.userToggledTheme = true;
+        applyDocumentTheme(ui.themeMode);
+        applyThemeMode(ui.themeMode, 'user');
+      } else {
+        state.userToggledTheme = false;
+        applyDocumentTheme(state.hostTheme);
+        applyThemeMode(state.hostTheme, 'host');
+      }
     }
     if (ui.studioMode && openSequence === 0) {
       setStudioMode(ui.studioMode, { skipPersist: true });
@@ -222,16 +316,59 @@ async function loadInitialAppState() {
     renderSettingsPopover();
     updateFilePickerLabel();
     updateHeaderTelemetry();
+    renderAgentDock();
     renderCanvas();
   } catch (err) {
     showError(`Failed to load Speedgrapher state: ${err.message}`);
   }
 }
 
+function captureBlockCanvasSelection() {
+  const canvas = document.getElementById('block-canvas');
+  if (!canvas || canvas.hidden) return;
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed) return;
+  const text = sel.toString().trim();
+  if (!text) return;
+  const anchorNode = sel.anchorNode;
+  const anchorEl = anchorNode?.nodeType === Node.ELEMENT_NODE ? anchorNode : anchorNode?.parentElement;
+  if (!anchorEl || !canvas.contains(anchorEl)) return;
+  const blockEl = anchorEl.closest('.doc-block');
+  const blockId = blockEl?.dataset?.blockId || null;
+  const block = blockId ? state.blocks.find((b) => b.id === blockId) : null;
+  setDockSelection({
+    blockId: block?.id || null,
+    startLine: block?.startLine || 1,
+    endLine: block?.endLine || block?.startLine || 1,
+    quote: text,
+    excerpt: block?.raw || text,
+  });
+}
+
+function installDialogClosedByFallback(dialog) {
+  if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
+  dialog.addEventListener('click', (event) => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    const inside =
+      rect.top <= event.clientY &&
+      event.clientY <= rect.top + rect.height &&
+      rect.left <= event.clientX &&
+      event.clientX <= rect.left + rect.width;
+    if (!inside) {
+      dialog.close();
+    }
+  });
+}
+
 function initStudioEvents() {
+  initStudioTooltips();
+  bindAgentDockEvents();
+
   const initialTheme = detectIdeThemeMode();
+  state.hostTheme = initialTheme;
   applyDocumentTheme(initialTheme);
-  applyThemeMode(initialTheme);
+  applyThemeMode(initialTheme, 'host');
 
   window.addEventListener('focus', () => {
     pollDiskNow();
@@ -243,27 +380,36 @@ function initStudioEvents() {
     }
   });
 
-  document.getElementById('btn-theme-toggle')?.addEventListener('click', () => {
-    state.userToggledTheme = true;
-    const nextTheme = state.themeMode === 'dark' ? 'light' : 'dark';
-    applyDocumentTheme(nextTheme);
-    applyThemeMode(nextTheme);
-    scheduleSaveUiPreferences();
+  // Track text selection inside Reader & Reviewer modes for Zone 4 Context Tray
+  const blockCanvas = document.getElementById('block-canvas');
+  blockCanvas?.addEventListener('mouseup', () => captureBlockCanvasSelection());
+  blockCanvas?.addEventListener('keyup', () => captureBlockCanvasSelection());
+
+  document.getElementById('btn-display-mode')?.addEventListener('click', async () => {
+    const nextMode = state.displayMode === 'fullscreen' ? 'inline' : 'fullscreen';
+    try {
+      const res = await requestHostDisplayMode(nextMode);
+      state.displayMode = res?.mode || nextMode;
+      syncDisplayModeButton();
+    } catch {
+      // Host declined display mode transition.
+    }
   });
 
-  // 4-Mode Segmented Control (Reader | Editor | Reviewer | Raw)
-  document.getElementById('mode-btn-reader')?.addEventListener('click', () => {
-    setStudioMode('reader');
+  // Zone 1: Bare Filename Pill toggles inline File Switcher drawer
+  document.getElementById('active-file-pill')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleFileBrowserPopover();
   });
-  document.getElementById('mode-btn-editor')?.addEventListener('click', () => {
-    setStudioMode('editor');
+  document.getElementById('btn-close-file-drawer')?.addEventListener('click', () => {
+    closeFileBrowserPopover();
   });
-  document.getElementById('mode-btn-reviewer')?.addEventListener('click', () => {
-    setStudioMode('reviewer');
-  });
-  document.getElementById('mode-btn-raw')?.addEventListener('click', () => {
-    setStudioMode('raw');
-  });
+
+  // Zone 1: 4-Mode Custom-SVG Icon Palette (Reader | Editor | Reviewer | Raw)
+  document.getElementById('mode-btn-reader')?.addEventListener('click', () => setStudioMode('reader'));
+  document.getElementById('mode-btn-editor')?.addEventListener('click', () => setStudioMode('editor'));
+  document.getElementById('mode-btn-reviewer')?.addEventListener('click', () => setStudioMode('reviewer'));
+  document.getElementById('mode-btn-raw')?.addEventListener('click', () => setStudioMode('raw'));
 
   // Raw Markdown Editor (#raw-markdown-editor) Two-Way Live Sync
   const rawEditor = document.getElementById('raw-markdown-editor');
@@ -282,6 +428,18 @@ function initStudioEvents() {
       updateHeaderTelemetry();
       scheduleTypingHistorySnapshot('Edited Raw Markdown');
       scheduleDebouncedSync('user', 'Edited Raw Markdown');
+    });
+
+    rawEditor.addEventListener('mouseup', () => {
+      if (rawEditor.selectionEnd > rawEditor.selectionStart) {
+        const selText = rawEditor.value.slice(rawEditor.selectionStart, rawEditor.selectionEnd).trim();
+        if (selText) {
+          const before = rawEditor.value.slice(0, rawEditor.selectionStart);
+          const startLine = before.split('\n').length;
+          const endLine = startLine + selText.split('\n').length - 1;
+          setDockSelection({ blockId: null, startLine, endLine, quote: selText, excerpt: selText });
+        }
+      }
     });
 
     rawEditor.addEventListener('keydown', (e) => {
@@ -309,22 +467,12 @@ function initStudioEvents() {
     });
   }
 
-  document.getElementById('btn-nav-back')?.addEventListener('click', () => {
-    navigateBackDocument();
-  });
-
-  document.getElementById('btn-nav-forward')?.addEventListener('click', () => {
-    navigateForwardDocument();
-  });
+  document.getElementById('btn-nav-back')?.addEventListener('click', () => navigateBackDocument());
+  document.getElementById('btn-nav-forward')?.addEventListener('click', () => navigateForwardDocument());
 
   document.getElementById('btn-new-file')?.addEventListener('click', (e) => {
     e.stopPropagation();
     startNewFile();
-  });
-
-  document.getElementById('btn-open-file')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    toggleFileBrowserPopover();
   });
 
   document.getElementById('btn-save-file')?.addEventListener('click', (e) => {
@@ -345,6 +493,7 @@ function initStudioEvents() {
 
   document.getElementById('btn-close-file')?.addEventListener('click', (e) => {
     e.stopPropagation();
+    closeFileBrowserPopover();
     closeCurrentDocument();
   });
 
@@ -371,6 +520,7 @@ function initStudioEvents() {
 
   const fbNewInput = document.getElementById('fb-new-file-input');
   fbNewInput?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();
@@ -408,6 +558,7 @@ function initStudioEvents() {
   });
 
   fbInput?.addEventListener('keydown', async (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     const entries = getFilteredFileBrowserEntries();
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -449,13 +600,7 @@ function initStudioEvents() {
     }
   });
 
-  document.addEventListener('mousedown', (e) => {
-    if (fileBrowserState.open && !e.target.closest('.file-selector-wrap')) {
-      closeFileBrowserPopover();
-    }
-  });
-
-  // Center Editorial Lens Chips (Heatmap, Slop, Vale, Fog) + Second-Plane SEO & GEO
+  // Zone 2: Editorial Lenses & SEO Drawer Toggle
   document.querySelectorAll('.lens-chip').forEach((btn) => {
     btn.addEventListener('click', () => {
       const lens = btn.dataset.lens;
@@ -474,69 +619,90 @@ function initStudioEvents() {
     });
   });
 
+  document.getElementById('btn-local-ai-rewrite')?.addEventListener('click', () => {
+    if (state.cmdOpen && state.cmdMode === 'default') {
+      closeAllPopovers();
+      return;
+    }
+    const blockId = getActiveEditorBlockId() || state.activeBlockId;
+    const selText = getActiveEditorSelectionText() || window.getSelection()?.toString().trim() || '';
+    openCommandPaletteForBlock(blockId, selText);
+  });
+
   document.getElementById('btn-send-review-agent')?.addEventListener('click', () => {
     if (state.cmdOpen && state.cmdMode === 'reviews') closeAllPopovers();
     else openReviewResolutionPrompt();
   });
 
-  document.getElementById('btn-send-review-chat')?.addEventListener('click', () => {
-    sendAnnotatedReviewFileToChat();
+  document.getElementById('btn-undo')?.addEventListener('click', () => performUndo());
+  document.getElementById('btn-redo')?.addEventListener('click', () => performRedo());
+
+  // Sole Sanctioned Popup: Native <dialog closedby="any"> Settings
+  const settingsDialog = document.getElementById('settings-dialog');
+  installDialogClosedByFallback(settingsDialog);
+  settingsDialog?.addEventListener('close', () => {
+    state.settingsPopoverOpen = false;
   });
 
-  document.getElementById('btn-undo')?.addEventListener('click', () => {
-    performUndo();
-  });
-
-  document.getElementById('btn-redo')?.addEventListener('click', () => {
-    performRedo();
-  });
-
-  document.getElementById('btn-send-chat-top')?.addEventListener('click', () => {
-    if (state.cmdOpen && state.cmdMode === 'chat') {
-      closeAllPopovers();
-      return;
-    }
-    let selText = '';
-    if (state.studioMode === 'raw') {
-      const rawTa = document.getElementById('raw-markdown-editor');
-      if (rawTa && typeof rawTa.selectionStart === 'number' && rawTa.selectionEnd > rawTa.selectionStart) {
-        selText = rawTa.value.slice(rawTa.selectionStart, rawTa.selectionEnd).trim();
-      }
-    } else if (state.activeBlockId) {
-      const activeTa = document.querySelector(`.block-editor-textarea[data-block-id="${state.activeBlockId}"]`);
-      if (activeTa && typeof activeTa.selectionStart === 'number' && activeTa.selectionEnd > activeTa.selectionStart) {
-        selText = activeTa.value.slice(activeTa.selectionStart, activeTa.selectionEnd).trim();
-      }
-    }
-    if (!selText) {
-      selText = window.getSelection()?.toString().trim() || '';
-    }
-    openSendToChatPopover(null, selText);
-  });
-
-  document.getElementById('btn-settings')?.addEventListener('click', () => {
-    toggleSettingsPopover();
-  });
+  document.getElementById('btn-settings')?.addEventListener('click', () => toggleSettingsPopover());
+  document.getElementById('btn-close-settings')?.addEventListener('click', () => toggleSettingsPopover(false));
+  document.getElementById('btn-done-settings')?.addEventListener('click', () => toggleSettingsPopover(false));
 
   document.getElementById('btn-close-seo')?.addEventListener('click', () => closeAllPopovers());
   document.getElementById('btn-close-cmd')?.addEventListener('click', () => closeAllPopovers());
-  document.getElementById('btn-close-settings')?.addEventListener('click', () => closeAllPopovers());
   document.getElementById('btn-popover-close')?.addEventListener('click', () => hideLensPopover());
   document.getElementById('btn-close-comment-popover')?.addEventListener('click', () => closeCommentPopover());
 
-  document.querySelectorAll('.settings-tab-btn').forEach((btn) => {
+  // Settings Dialog: Layer 2 Workspace Overrides (Eager Atomic Auto-Save)
+  const settingsModelInput = document.getElementById('settings-model-input');
+  settingsModelInput?.addEventListener('change', () => {
+    saveWorkspaceSettingsPatch({ modelOverride: settingsModelInput.value.trim() });
+  });
+  settingsModelInput?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      saveWorkspaceSettingsPatch({ modelOverride: settingsModelInput.value.trim() });
+    }
+  });
+
+  document.getElementById('btn-reset-model-override')?.addEventListener('click', () => {
+    if (settingsModelInput) settingsModelInput.value = '';
+    saveWorkspaceSettingsPatch({ modelOverride: '' });
+  });
+
+  document.querySelectorAll('.settings-thinking-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      switchSettingsTab(btn.dataset.settingsTab);
+      const level = (btn.dataset.thinkingLevel || 'LOW').toUpperCase();
+      saveWorkspaceSettingsPatch({ thinkingLevel: level });
     });
+  });
+
+  document.querySelectorAll('.settings-seo-profile-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const dt = btn.dataset.wsDocType || 'auto';
+      state.docType = dt;
+      renderSeoAndGeoPopover();
+      saveWorkspaceSettingsPatch({ docType: dt });
+      syncDocumentToDisk('user', `Set SEO profile to ${dt}`);
+    });
+  });
+
+  const settingsKwInput = document.getElementById('settings-keyword-input');
+  settingsKwInput?.addEventListener('change', () => {
+    const kw = settingsKwInput.value.trim();
+    state.keyword = kw;
+    const drawerKw = document.getElementById('keyword-input');
+    if (drawerKw) drawerKw.value = kw;
+    saveWorkspaceSettingsPatch({ keyword: kw });
+    syncDocumentToDisk('user', `Updated keyword "${kw}"`);
   });
 
   document.querySelectorAll('.vale-scope-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      setValeSettingsScope(btn.dataset.valeScope);
-    });
+    btn.addEventListener('click', () => setValeSettingsScope(btn.dataset.valeScope));
   });
 
-  document.getElementById('vale-rules-search')?.addEventListener('input', (e) => {
+  document.getElementById('vale-filter-input')?.addEventListener('input', (e) => {
     state.valeRulesData.filterQuery = e.target.value;
     renderValeRulesTab();
   });
@@ -546,7 +712,7 @@ function initStudioEvents() {
     renderValeRulesTab();
   });
 
-  document.getElementById('btn-vocab-add')?.addEventListener('click', () => {
+  document.getElementById('btn-add-vocab-term')?.addEventListener('click', () => {
     const input = document.getElementById('vocab-new-term-input');
     const term = input?.value.trim() || '';
     if (term) {
@@ -556,6 +722,7 @@ function initStudioEvents() {
   });
 
   document.getElementById('vocab-new-term-input')?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       const term = e.target.value.trim();
@@ -566,102 +733,73 @@ function initStudioEvents() {
     }
   });
 
-  document.querySelectorAll('.settings-auth-btn').forEach((btn) => {
+  // Settings Dialog: Layer 3 Appearance & Handoff (Eager Atomic Auto-Save)
+  document.querySelectorAll('.settings-theme-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.aiSettings.authMode = btn.dataset.authMode === 'apikey' ? 'apikey' : 'vertex';
-      renderSettingsPopover();
+      const pref = btn.dataset.themePref || 'host';
+      if (pref === 'host') {
+        state.userToggledTheme = false;
+        applyDocumentTheme(state.hostTheme);
+        applyThemeMode(state.hostTheme, 'host');
+        saveUiSettingsPatch({ themeMode: '' });
+      } else {
+        const nextTheme = pref === 'dark' ? 'dark' : 'light';
+        state.userToggledTheme = true;
+        applyDocumentTheme(nextTheme);
+        applyThemeMode(nextTheme, 'user');
+        saveUiSettingsPatch({ themeMode: nextTheme });
+      }
     });
   });
 
-  document.querySelectorAll('.settings-thinking-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.aiSettings.thinkingLevel = (btn.dataset.thinkingLevel || 'LOW').toUpperCase();
-      renderSettingsPopover();
-    });
+  document.getElementById('settings-include-lines-check')?.addEventListener('change', (e) => {
+    state.includeLineRanges = Boolean(e.target.checked);
+    saveUiSettingsPatch({ includeLineRanges: state.includeLineRanges });
   });
-
-  document.getElementById('btn-save-settings')?.addEventListener('click', () => {
-    saveStudioAiSettings(false);
-  });
-
-  document.getElementById('btn-clear-apikey')?.addEventListener('click', () => {
-    saveStudioAiSettings(true);
-  });
-
-  ['settings-project-input', 'settings-location-input', 'settings-apikey-input', 'settings-model-input'].forEach(
-    (id) => {
-      document.getElementById(id)?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          saveStudioAiSettings(false);
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          closeAllPopovers();
-        }
-      });
-    }
-  );
 
   document.getElementById('btn-dismiss-error')?.addEventListener('click', () => clearError());
 
+  // Inline SEO Drawer controls
   document.querySelectorAll('.seg-btn[data-doc-type]').forEach((chip) => {
     chip.addEventListener('click', () => {
       state.docType = chip.dataset.docType || 'auto';
       renderSeoAndGeoPopover();
-      scheduleSaveUiPreferences();
+      saveWorkspaceSettingsPatch({ docType: state.docType });
       syncDocumentToDisk('user', `Set profile to ${state.docType}`);
     });
   });
 
   const kwInput = document.getElementById('keyword-input');
-  kwInput?.addEventListener('change', (e) => {
-    state.keyword = e.target.value.trim();
-    scheduleSaveUiPreferences();
+  const commitDrawerKeyword = () => {
+    state.keyword = kwInput?.value.trim() || '';
+    saveWorkspaceSettingsPatch({ keyword: state.keyword });
     syncDocumentToDisk('user', `Updated keyword "${state.keyword}"`);
-  });
+  };
+  kwInput?.addEventListener('change', commitDrawerKeyword);
   kwInput?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
       e.preventDefault();
-      state.keyword = e.target.value.trim();
-      scheduleSaveUiPreferences();
-      syncDocumentToDisk('user', `Updated keyword "${state.keyword}"`);
+      commitDrawerKeyword();
     }
   });
 
   document.getElementById('btn-seo-agent-fix')?.addEventListener('click', () => {
     const seoPrompt = `Optimize this document for SEO and GEO with doc_type="${state.docType}" and target keyword="${
       state.keyword || 'technical topic'
-    }". Improve heading hierarchy, link hygiene, image alt-text, self-contained section leads, and dual-purpose frontmatter metadata (summary 80–180 chars vs description 120–160 chars).`;
+    }". Improve heading hierarchy, link hygiene, image alt-text, self-contained section leads, and dual-purpose frontmatter metadata (summary 80-180 chars vs description 120-160 chars).`;
     openCommandPaletteForBlock(null, '', seoPrompt, 'publish');
   });
 
-  const pop = document.getElementById('lens-popover');
-  if (pop) {
-    pop.addEventListener('mouseenter', () => {
-      if (runtime.popoverHideTimer) {
-        clearTimeout(runtime.popoverHideTimer);
-        runtime.popoverHideTimer = null;
-      }
-    });
-    pop.addEventListener('mouseleave', () => scheduleHideLensPopover());
-  }
-
+  // Inline Local Gemini AI Bar (#local-ai-bar)
   const cmdInput = document.getElementById('cmd-input');
   const submitCmdPalette = () => {
     const mode = state.cmdMode;
     const skill = state.cmdSkill || 'draft';
     const blockId = state.cmdBlockId;
     const reviewId = state.cmdReviewId;
-    const selectedText = state.cmdSelectedText || '';
     const block = state.blocks.find((b) => b.id === blockId) || null;
     const rawText = cmdInput?.value.trim() || '';
-
-    if (mode === 'chat') {
-      closeAllPopovers();
-      sendContextToMainChat(block, rawText, selectedText);
-      return;
-    }
-
     const customText = rawText || 'Review and improve this passage.';
     closeAllPopovers();
     if (mode === 'reviews') {
@@ -678,69 +816,88 @@ function initStudioEvents() {
       return;
     }
     if (e.key === 'Enter') {
+      if (e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
-      if (state.cmdMode !== 'chat' && !cmdInput.value.trim()) return;
+      if (!cmdInput.value.trim()) return;
       submitCmdPalette();
     }
   });
 
-  document.getElementById('btn-cmd-submit')?.addEventListener('click', () => {
-    submitCmdPalette();
-  });
+  document.getElementById('btn-cmd-submit')?.addEventListener('click', () => submitCmdPalette());
 
   document.getElementById('canvas-scroll')?.addEventListener('mousedown', (e) => {
-    if (
-      !e.target.closest('.lens-popover') &&
-      !e.target.closest('mark.lens-span') &&
-      !e.target.closest('.block-heatmap-pill')
-    ) {
-      hideLensPopover();
-    }
-    if (!e.target.closest('.comment-popover') && !e.target.closest('[data-action="comment"]')) {
-      closeCommentPopover();
-    }
     if (!state.activeBlockId) return;
     if (e.target.closest('.doc-block.is-editing')) return;
-    if (
-      e.target.closest('.floating-popover') ||
-      e.target.closest('.lens-popover') ||
-      e.target.closest('.comment-popover')
-    )
-      return;
+    if (e.target.closest('.inline-drawer')) return;
     exitBlockEditMode(state.activeBlockId);
   });
 
   window.addEventListener('keydown', (e) => {
     const activeTag = document.activeElement?.tagName?.toLowerCase();
     const isInputFocused = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
+    const isEditableFocused = Boolean(document.activeElement?.isContentEditable);
+    const isTyping = isInputFocused || isEditableFocused;
 
-    if (!isInputFocused && isUndoShortcut(e)) {
+    if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+      e.preventDefault();
+      toggleSettingsPopover();
+      return;
+    }
+
+    if (!isTyping && !e.defaultPrevented && isUndoShortcut(e)) {
       e.preventDefault();
       performUndo();
       return;
     }
-    if (!isInputFocused && isRedoShortcut(e)) {
+    if (!isTyping && !e.defaultPrevented && isRedoShortcut(e)) {
       e.preventDefault();
       performRedo();
       return;
     }
-    if (!isInputFocused && (((e.metaKey || e.ctrlKey) && e.key === '[') || (e.altKey && e.key === 'ArrowLeft'))) {
+    if (!isTyping && (((e.metaKey || e.ctrlKey) && e.key === '[') || (e.altKey && e.key === 'ArrowLeft'))) {
       e.preventDefault();
       navigateBackDocument();
       return;
     }
-    if (!isInputFocused && (((e.metaKey || e.ctrlKey) && e.key === ']') || (e.altKey && e.key === 'ArrowRight'))) {
+    if (!isTyping && (((e.metaKey || e.ctrlKey) && e.key === ']') || (e.altKey && e.key === 'ArrowRight'))) {
       e.preventDefault();
       navigateForwardDocument();
       return;
     }
-    if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'i')) {
+
+    // Single-key mode & lens shortcuts when not typing in an editor or input
+    if (!isTyping && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === '1') { setStudioMode('reader'); return; }
+      if (k === '2') { setStudioMode('editor'); return; }
+      if (k === '3') { setStudioMode('reviewer'); return; }
+      if (k === '4') { setStudioMode('raw'); return; }
+      if (state.studioMode === 'editor' || state.studioMode === 'reviewer') {
+        if (k === 'h' || k === 's' || k === 'v' || k === 'f') {
+          const map = { h: 'heatmap', s: 'slop', v: 'vale', f: 'fog' };
+          const lens = map[k];
+          if (state.activeLenses.has(lens)) state.activeLenses.delete(lens);
+          else state.activeLenses.add(lens);
+          updateHeaderTelemetry();
+          renderCanvas();
+          scheduleSaveUiPreferences();
+          return;
+        }
+        if (k === 'g') {
+          toggleSeoPopover();
+          return;
+        }
+      }
+    }
+
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       if (state.studioMode === 'reader') {
         setStudioMode('editor');
       }
-      const selText = window.getSelection()?.toString().trim() || '';
-      openCommandPaletteForBlock(state.activeBlockId, selText);
+      const bid = getActiveEditorBlockId() || state.activeBlockId;
+      const selText = getActiveEditorSelectionText() || window.getSelection()?.toString().trim() || '';
+      openCommandPaletteForBlock(bid, selText);
     } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') {
       e.preventDefault();
       startNewFile();
@@ -764,6 +921,7 @@ function initStudioEvents() {
         exitBlockEditMode(state.activeBlockId);
       }
       closeAllPopovers();
+      closeEditorPopovers();
       hideLensPopover();
       closeCommentPopover();
     }
@@ -771,43 +929,92 @@ function initStudioEvents() {
 }
 
 async function bootstrap() {
+  configureAgentDockCallbacks({
+    onFlushDisk: async (reason) => {
+      if (state.filePath) {
+        await syncDocumentToDisk('user', reason, { immediate: true });
+      }
+    },
+  });
+
+  configureWysiwygCallbacks({
+    onDocumentEdited: () => {
+      updateHeaderTelemetry();
+      scheduleDebouncedSync('user', 'Edited document');
+    },
+    onScheduleSync: (src, label) => scheduleDebouncedSync(src, label),
+    onShowLensPopover: (anchor, span, pinned) => showLensPopover(anchor, span, pinned),
+    onScheduleHideLensPopover: () => scheduleHideLensPopover(),
+    onShowBlockDiag: (anchor, block, diag) => showBlockDiagnosticPopover(anchor, block, diag),
+    onOpenComment: (blockId, anchor, selText) => openCommentPopoverForBlock(blockId, anchor, selText),
+    onOpenAiRewrite: (blockId, selText) => openCommandPaletteForBlock(blockId, selText),
+    onLaunchTournament: (blockId) => launchVariantTournamentForBlock(blockId),
+    onSendToChat: (blockId, selText) => {
+      const block = state.blocks.find((b) => b.id === blockId) || null;
+      stagePassageToAgentDock(block, selText, true);
+    },
+    onSelectionChanged: (blockId, selText) => {
+      if (selText) {
+        const block = state.blocks.find((b) => b.id === blockId) || null;
+        setDockSelection({
+          blockId: block?.id || null,
+          startLine: block?.startLine || 1,
+          endLine: block?.endLine || block?.startLine || 1,
+          quote: selText,
+          excerpt: block?.raw || selText,
+        });
+      }
+    },
+    onFollowLink: (e, linkEl) => handleMarkdownLinkClick(e, linkEl),
+    createBusyBanner: (block) => createBusyBannerElement(block),
+    createDiffCard: (block, diff) => createInlineDiffCard(block, diff),
+    createTournamentCard: (block) => createTournamentCard(block),
+  });
+
   initStudioEvents();
 
   const app = new App(
-    { name: 'Speedgrapher', version: '0.14.0' },
+    { name: 'Speedgrapher', version: '0.15.0' },
     {},
-    { autoResize: false }
+    { strict: Boolean(import.meta.env?.DEV) }
   );
   setMcpAppInstance(app);
 
-  // Register host/tool lifecycle handlers BEFORE app.connect().
-  app.ontoolinput = (params) => {
+  // Register host/tool lifecycle listeners BEFORE app.connect().
+  app.addEventListener('toolinput', (params) => {
     const toolArgs = params?.arguments;
     if (toolArgs && typeof toolArgs === 'object') {
-      applyToolPayload(toolArgs, { fromToolInput: true });
+      renderToolInputLoading(toolArgs);
     }
-  };
+  });
 
-  app.ontoolresult = (result) => {
+  app.addEventListener('toolresult', (result) => {
     if (result?.isError) {
       const msg = (result.content || [])
         .filter((c) => c?.type === 'text')
         .map((c) => c.text)
         .join('\n');
       showError(msg || 'Failed to open Speedgrapher.');
+      updateFilePickerLabel();
       return;
     }
     if (result?.structuredContent && typeof result.structuredContent === 'object') {
       applyToolPayload(result.structuredContent, { fromToolResult: true });
     }
-  };
+  });
 
-  app.ontoolcancelled = () => {
+  app.addEventListener('toolcancelled', () => {
     setSyncStatus(state.filePath ? 'synced' : 'idle', 'Cancelled');
-  };
+    updateFilePickerLabel();
+  });
 
-  app.onhostcontextchanged = (ctx) => {
+  app.addEventListener('hostcontextchanged', (ctx) => {
     applyHostContext(ctx);
+  });
+
+  app.onteardown = async () => {
+    await flushPendingSyncAndStopPolling();
+    return {};
   };
 
   try {

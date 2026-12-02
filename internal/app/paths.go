@@ -28,15 +28,47 @@ import (
 const (
 	// MaxDocBytes caps Markdown document reads/writes over MCP App tools to stay safely under 1 MiB.
 	MaxDocBytes = 512 * 1024
-	// MaxImageBytes caps local image data URLs so base64 payloads stay safely under 1 MiB.
-	MaxImageBytes = 512 * 1024
+	// MaxImageBytes caps local image data URLs for app-only previews (4 MiB supports typical 1-3 MiB hero PNGs).
+	MaxImageBytes = 4 * 1024 * 1024
 )
 
 var (
-	hugoRefRe      = regexp.MustCompile(`(?i)^\{\{[<%]?\s*(?:ref|relref)\s+["']?([^"'\s>}]+)["']?[\s\S]*?\}\}$`)
-	hexEscapeRe    = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
-	windowsDriveRe = regexp.MustCompile(`^[a-zA-Z]:[\\/]`)
+	hugoRefRe          = regexp.MustCompile(`(?i)^\{\{[<%]\s*(?:ref|relref)\s+([\s\S]*?)\s*[>%]\}\}$`)
+	hugoNamedPathRe    = regexp.MustCompile(`(?i)\bpath\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>%]+))`)
+	hugoNamedLangRe    = regexp.MustCompile(`(?i)\blang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>%]+))`)
+	hugoPositionalArgRe = regexp.MustCompile(`^(?:"([^"]+)"|'([^']+)'|([^\s"'>%]+))`)
+	hexEscapeRe        = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	windowsDriveRe     = regexp.MustCompile(`^[a-zA-Z]:[\\/]`)
 )
+
+func extractHugoRefTarget(raw string) (targetPath string, lang string, ok bool) {
+	m := hugoRefRe.FindStringSubmatch(strings.TrimSpace(raw))
+	if len(m) < 2 {
+		return "", "", false
+	}
+	body := strings.TrimSpace(m[1])
+	if lm := hugoNamedLangRe.FindStringSubmatch(body); len(lm) >= 4 {
+		lang = firstNonEmpty(lm[1], lm[2], lm[3])
+	}
+	if pm := hugoNamedPathRe.FindStringSubmatch(body); len(pm) >= 4 {
+		targetPath = firstNonEmpty(pm[1], pm[2], pm[3])
+	} else if pos := hugoPositionalArgRe.FindStringSubmatch(body); len(pos) >= 4 {
+		targetPath = firstNonEmpty(pos[1], pos[2], pos[3])
+	}
+	targetPath = strings.TrimSpace(targetPath)
+	if targetPath == "" {
+		return "", "", false
+	}
+	return targetPath, strings.TrimSpace(lang), true
+}
+
+func unwrapAngleBrackets(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '<' && s[len(s)-1] == '>' {
+		return strings.TrimSpace(s[1 : len(s)-1])
+	}
+	return s
+}
 
 var imageMimeByExt = map[string]string{
 	".png":  "image/png",
@@ -56,6 +88,83 @@ type DirEntry struct {
 	Path    string  `json:"path"`
 	Type    string  `json:"type"` // "dir" | "file"
 	MtimeMs float64 `json:"mtimeMs,omitempty"`
+}
+
+var blockedDotSegments = map[string]bool{
+	".ssh":    true,
+	".gnupg":  true,
+	".aws":    true,
+	".kube":   true,
+	".docker": true,
+	".netrc":  true,
+	".npmrc":  true,
+}
+
+func isBlockedSystemPath(candidatePath string) bool {
+	cleaned := filepath.Clean(strings.TrimSpace(candidatePath))
+	if cleaned == "" || cleaned == "." {
+		return false
+	}
+	if canon, err := filepath.EvalSymlinks(cleaned); err == nil {
+		cleaned = filepath.Clean(canon)
+	}
+	slashPath := filepath.ToSlash(cleaned)
+	lowerSlash := strings.ToLower(slashPath)
+
+	// Block sensitive credential directories/files anywhere in the path.
+	segments := strings.Split(lowerSlash, "/")
+	for i, seg := range segments {
+		if blockedDotSegments[seg] {
+			return true
+		}
+		if seg == ".config" && i+1 < len(segments) && segments[i+1] == "gcloud" {
+			return true
+		}
+	}
+
+	// Block core OS system directories (while preserving /tmp and /var/folders temp dirs).
+	blockedPrefixes := []string{
+		"/etc",
+		"/private/etc",
+		"/proc",
+		"/sys",
+		"/dev",
+		"/sbin",
+		"/usr/sbin",
+		"/system",
+		"/library",
+		"/var/log",
+		"/var/run",
+		"/var/db",
+		"/var/root",
+		"/private/var/log",
+		"/private/var/run",
+		"/private/var/db",
+		"/private/var/root",
+		"c:/windows",
+	}
+	for _, prefix := range blockedPrefixes {
+		if lowerSlash == prefix || strings.HasPrefix(lowerSlash, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isBareHomePath(candidatePath string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	canonHome := filepath.Clean(home)
+	if ch, cErr := filepath.EvalSymlinks(canonHome); cErr == nil {
+		canonHome = filepath.Clean(ch)
+	}
+	cleaned := filepath.Clean(candidatePath)
+	if cc, cErr := filepath.EvalSymlinks(cleaned); cErr == nil {
+		cleaned = filepath.Clean(cc)
+	}
+	return cleaned == canonHome
 }
 
 func isAllowedMarkdownExt(path string) bool {
@@ -88,15 +197,29 @@ func findHugoRoot(startDir string) string {
 	return ""
 }
 
-func resolveHugoCandidateFile(candidatePath string) string {
+func resolveHugoCandidateFile(candidatePath string, lang ...string) string {
 	if candidatePath == "" {
 		return ""
+	}
+	preferredLang := ""
+	if len(lang) > 0 {
+		preferredLang = strings.TrimSpace(lang[0])
 	}
 	if info, err := os.Stat(candidatePath); err == nil {
 		if !info.IsDir() {
 			return candidatePath
 		}
-		for _, idx := range []string{"index.md", "_index.md", "index.markdown", "_index.markdown"} {
+		var idxNames []string
+		if preferredLang != "" {
+			idxNames = append(idxNames,
+				"index."+preferredLang+".md",
+				"_index."+preferredLang+".md",
+				"index."+preferredLang+".markdown",
+				"_index."+preferredLang+".markdown",
+			)
+		}
+		idxNames = append(idxNames, "index.md", "_index.md", "index.markdown", "_index.markdown")
+		for _, idx := range idxNames {
 			idxFile := filepath.Join(candidatePath, idx)
 			if st, sErr := os.Stat(idxFile); sErr == nil && !st.IsDir() {
 				return idxFile
@@ -104,6 +227,14 @@ func resolveHugoCandidateFile(candidatePath string) string {
 		}
 	}
 	lower := strings.ToLower(candidatePath)
+	if preferredLang != "" && !strings.HasSuffix(lower, ".md") && !strings.HasSuffix(lower, ".markdown") {
+		for _, ext := range []string{".md", ".markdown"} {
+			withLang := candidatePath + "." + preferredLang + ext
+			if st, err := os.Stat(withLang); err == nil && !st.IsDir() {
+				return withLang
+			}
+		}
+	}
 	for _, ext := range []string{".md", ".markdown"} {
 		if !strings.HasSuffix(lower, ext) {
 			withExt := candidatePath + ext
@@ -145,15 +276,17 @@ func fileURIToPath(rawURI string) (string, error) {
 
 // normalizeTargetPath resolves user or link paths (~, file://, Hugo ref/relref, relative paths).
 func normalizeTargetPath(rawPath, baseDocPath, workspaceDir string) (string, error) {
-	trimmed := strings.TrimSpace(rawPath)
+	trimmed := unwrapAngleBrackets(rawPath)
 	if trimmed == "" {
 		return "", nil
 	}
 	if strings.ContainsRune(trimmed, '\x00') {
 		return "", fmt.Errorf("invalid file path: null byte detected")
 	}
-	if m := hugoRefRe.FindStringSubmatch(trimmed); len(m) > 1 && m[1] != "" {
-		trimmed = strings.TrimSpace(m[1])
+	hugoLang := ""
+	if refTarget, refLang, ok := extractHugoRefTarget(trimmed); ok {
+		trimmed = refTarget
+		hugoLang = refLang
 	}
 	if strings.HasPrefix(trimmed, "file://") {
 		p, err := fileURIToPath(trimmed)
@@ -218,7 +351,7 @@ func normalizeTargetPath(rawPath, baseDocPath, workspaceDir string) (string, err
 				searchRoots = append(searchRoots, baseDir)
 			}
 			for _, root := range searchRoots {
-				if hit := resolveHugoCandidateFile(filepath.Join(root, relFromRoot)); hit != "" {
+				if hit := resolveHugoCandidateFile(filepath.Join(root, relFromRoot), hugoLang); hit != "" {
 					return filepath.Abs(hit)
 				}
 			}
@@ -230,11 +363,11 @@ func normalizeTargetPath(rawPath, baseDocPath, workspaceDir string) (string, err
 	if !isAbs {
 		if baseDir != "" {
 			candDoc := filepath.Join(baseDir, trimmed)
-			if hit := resolveHugoCandidateFile(candDoc); hit != "" {
+			if hit := resolveHugoCandidateFile(candDoc, hugoLang); hit != "" {
 				return filepath.Abs(hit)
 			}
 			if hugoRoot := findHugoRoot(baseDir); hugoRoot != "" {
-				if hit := resolveHugoCandidateFile(filepath.Join(hugoRoot, "content", trimmed)); hit != "" {
+				if hit := resolveHugoCandidateFile(filepath.Join(hugoRoot, "content", trimmed), hugoLang); hit != "" {
 					return filepath.Abs(hit)
 				}
 			}
@@ -244,7 +377,7 @@ func normalizeTargetPath(rawPath, baseDocPath, workspaceDir string) (string, err
 		}
 		if normWs != "" {
 			candWs := filepath.Join(normWs, trimmed)
-			if hit := resolveHugoCandidateFile(candWs); hit != "" {
+			if hit := resolveHugoCandidateFile(candWs, hugoLang); hit != "" {
 				return filepath.Abs(hit)
 			}
 			return filepath.Abs(candWs)
@@ -262,10 +395,13 @@ func resolveMarkdownEntryPath(rawInput, baseDocPath, workspaceDir string) (strin
 	if targetPath == "" {
 		return "", fmt.Errorf("missing required Markdown file path")
 	}
+	if isBlockedSystemPath(targetPath) || isBareHomePath(targetPath) {
+		return "", fmt.Errorf("access to protected system or home path is blocked: %s", targetPath)
+	}
 	st, err := os.Stat(targetPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("file not found on disk: %s", targetPath)
+			return "", fmt.Errorf("file not found on disk: %s: %w", targetPath, os.ErrNotExist)
 		}
 		return "", fmt.Errorf("failed to stat %q: %w", targetPath, err)
 	}
@@ -295,7 +431,10 @@ func resolveMarkdownEntryPath(rawInput, baseDocPath, workspaceDir string) (strin
 	}
 	canonical, err := filepath.EvalSymlinks(targetPath)
 	if err != nil {
-		return filepath.Abs(targetPath)
+		canonical, _ = filepath.Abs(targetPath)
+	}
+	if isBlockedSystemPath(canonical) {
+		return "", fmt.Errorf("access to protected system path is blocked: %s", canonical)
 	}
 	return canonical, nil
 }
@@ -368,12 +507,18 @@ func resolveNewMarkdownPath(rawFilename, rawDir, baseDocPath, workspaceDir strin
 	}
 
 	parentDir := filepath.Dir(targetPath)
+	if isBlockedSystemPath(parentDir) || isBlockedSystemPath(targetPath) {
+		return "", fmt.Errorf("creating files in protected system path is blocked: %s", targetPath)
+	}
 	if info, statErr := os.Stat(parentDir); statErr != nil || !info.IsDir() {
 		return "", fmt.Errorf("parent directory does not exist on disk: %s", parentDir)
 	}
 	canonicalParent, err := filepath.EvalSymlinks(parentDir)
 	if err != nil {
 		canonicalParent = parentDir
+	}
+	if isBlockedSystemPath(canonicalParent) {
+		return "", fmt.Errorf("creating files in protected system path is blocked: %s", canonicalParent)
 	}
 	return filepath.Join(canonicalParent, filepath.Base(targetPath)), nil
 }
@@ -386,6 +531,9 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 		norm, err := normalizeTargetPath(rawDir, currentFilePath, workspaceDir)
 		if err != nil {
 			return nil, fmt.Errorf("invalid directory path %q: %w", rawDir, err)
+		}
+		if isBlockedSystemPath(norm) {
+			return nil, fmt.Errorf("browsing protected system path is blocked: %s", norm)
 		}
 		st, err := os.Stat(norm)
 		if err != nil {
@@ -510,28 +658,32 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 	}, nil
 }
 
-func readImageAsDataURL(rawSrc, rawDocPath, rawWsPath string) (dataURL string, mimeType string, size int64, err error) {
-	src := stripQueryAndFragment(strings.TrimSpace(rawSrc))
+func readLocalImageBytes(rawSrc, rawDocPath, rawWsPath string) (canonicalPath string, rawBytes []byte, mimeType string, err error) {
+	src := stripQueryAndFragment(unwrapAngleBrackets(rawSrc))
 	if hexEscapeRe.MatchString(src) {
 		if decoded, decErr := url.PathUnescape(src); decErr == nil {
 			src = stripQueryAndFragment(decoded)
 		}
 	}
 	if src == "" || strings.ContainsRune(src, '\x00') {
-		return "", "", 0, fmt.Errorf("missing or invalid image path")
+		return "", nil, "", fmt.Errorf("missing or invalid image path")
+	}
+	lowerSrc := strings.ToLower(src)
+	if strings.HasPrefix(lowerSrc, "http://") || strings.HasPrefix(lowerSrc, "https://") {
+		return "", nil, "", fmt.Errorf("remote image URLs are not fetched by Speedgrapher (local images only)")
 	}
 
 	var docPath, wsPath string
 	if strings.TrimSpace(rawDocPath) != "" {
 		docPath, err = normalizeTargetPath(rawDocPath, "", "")
 		if err != nil {
-			return "", "", 0, fmt.Errorf("invalid document path: %w", err)
+			return "", nil, "", fmt.Errorf("invalid document path: %w", err)
 		}
 	}
 	if strings.TrimSpace(rawWsPath) != "" {
 		wsPath, err = normalizeTargetPath(rawWsPath, "", "")
 		if err != nil {
-			return "", "", 0, fmt.Errorf("invalid workspace path: %w", err)
+			return "", nil, "", fmt.Errorf("invalid workspace path: %w", err)
 		}
 	}
 
@@ -550,55 +702,94 @@ func readImageAsDataURL(rawSrc, rawDocPath, rawWsPath string) (dataURL string, m
 	case strings.HasPrefix(src, "file://") || src == "~" || strings.HasPrefix(src, "~/") || strings.HasPrefix(src, `~\`):
 		resolvedPath, err = normalizeTargetPath(src, "", "")
 		if err != nil {
-			return "", "", 0, fmt.Errorf("invalid image path: %w", err)
+			return "", nil, "", fmt.Errorf("invalid image path: %w", err)
 		}
 	case strings.HasPrefix(src, "/") || filepath.IsAbs(src):
 		relFromRoot := strings.TrimLeft(src, `/\`)
-		hugoStatic := ""
+		var candidates []string
 		if hugoRoot != "" && strings.HasPrefix(src, "/") {
-			hugoStatic = filepath.Join(hugoRoot, "static", relFromRoot)
+			candidates = append(candidates,
+				filepath.Join(hugoRoot, "static", relFromRoot),
+				filepath.Join(hugoRoot, "assets", relFromRoot),
+			)
 		}
-		wsCand := ""
 		if wsPath != "" && strings.HasPrefix(src, "/") {
-			wsCand = filepath.Join(wsPath, relFromRoot)
+			candidates = append(candidates, filepath.Join(wsPath, relFromRoot))
 		}
-		if hugoStatic != "" && isRegularFile(hugoStatic) {
-			resolvedPath = hugoStatic
-		} else if wsCand != "" && isRegularFile(wsCand) {
-			resolvedPath = wsCand
-		} else {
+		for _, cand := range candidates {
+			if isRegularFile(cand) {
+				resolvedPath = cand
+				break
+			}
+		}
+		if resolvedPath == "" {
 			resolvedPath = filepath.Clean(src)
 		}
-	case docDir != "":
-		resolvedPath = filepath.Join(docDir, src)
-	case wsPath != "":
-		resolvedPath = filepath.Join(wsPath, src)
 	default:
-		return "", "", 0, fmt.Errorf("relative image path %q requires docPath or workspacePath context", rawSrc)
+		var candidates []string
+		if docDir != "" {
+			candidates = append(candidates, filepath.Join(docDir, src))
+		}
+		if hugoRoot != "" {
+			candidates = append(candidates,
+				filepath.Join(hugoRoot, "assets", src),
+				filepath.Join(hugoRoot, "static", src),
+			)
+		}
+		if wsPath != "" {
+			candidates = append(candidates, filepath.Join(wsPath, src))
+		}
+		if len(candidates) == 0 {
+			return "", nil, "", fmt.Errorf("relative image path %q requires docPath or workspacePath context", rawSrc)
+		}
+		for _, cand := range candidates {
+			if isRegularFile(cand) {
+				resolvedPath = cand
+				break
+			}
+		}
+		if resolvedPath == "" {
+			resolvedPath = candidates[0]
+		}
+	}
+
+	if isBlockedSystemPath(resolvedPath) {
+		return "", nil, "", fmt.Errorf("access to protected system path is blocked: %s", resolvedPath)
 	}
 
 	st, err := os.Stat(resolvedPath)
 	if err != nil || !st.Mode().IsRegular() {
-		return "", "", 0, fmt.Errorf("image file not found on disk: %s", resolvedPath)
+		return "", nil, "", fmt.Errorf("image file not found on disk: %s", resolvedPath)
 	}
 
 	canonical, err := filepath.EvalSymlinks(resolvedPath)
 	if err != nil {
 		canonical = resolvedPath
 	}
+	if isBlockedSystemPath(canonical) {
+		return "", nil, "", fmt.Errorf("access to protected system path is blocked: %s", canonical)
+	}
 
 	ext := strings.ToLower(filepath.Ext(canonical))
 	mimeType, ok := imageMimeByExt[ext]
 	if !ok {
-		return "", "", 0, fmt.Errorf("unsupported image extension %q", ext)
+		return "", nil, "", fmt.Errorf("unsupported image extension %q", ext)
 	}
 	if st.Size() > MaxImageBytes {
-		return "", "", 0, fmt.Errorf("image %q is %d bytes, exceeding the %d-byte inline MCP App limit", filepath.Base(canonical), st.Size(), MaxImageBytes)
+		return "", nil, "", fmt.Errorf("image %q is %d bytes, exceeding the %d-byte inline MCP App limit", filepath.Base(canonical), st.Size(), MaxImageBytes)
 	}
 
-	rawBytes, err := os.ReadFile(canonical)
+	rawBytes, err = os.ReadFile(canonical)
 	if err != nil {
-		return "", "", 0, fmt.Errorf("failed to read image %q: %w", canonical, err)
+		return "", nil, "", fmt.Errorf("failed to read image %q: %w", canonical, err)
+	}
+	return canonical, rawBytes, mimeType, nil
+}
+
+func readImageAsDataURL(rawSrc, rawDocPath, rawWsPath string) (dataURL string, mimeType string, size int64, err error) {
+	_, rawBytes, mimeType, err := readLocalImageBytes(rawSrc, rawDocPath, rawWsPath)
+	if err != nil {
+		return "", "", 0, err
 	}
 	encoded := base64.StdEncoding.EncodeToString(rawBytes)
 	return fmt.Sprintf("data:%s;base64,%s", mimeType, encoded), mimeType, int64(len(rawBytes)), nil

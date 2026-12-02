@@ -48,18 +48,22 @@ var (
 	reviewStripRe    = regexp.MustCompile(`(?is)<!--\s*review(?:\((?:[^")]|"(?:\\.|[^"\\])*")*\))?:[\s\S]*?-->`)
 )
 
-// AISettingsSummary is the non-secret AI settings payload sent to the frontend UI.
+// AISettingsSummary is the secret-free Layer 1 (read-only host env/ADC) + Layer 2 (workspace model override) payload sent to the UI.
 type AISettingsSummary struct {
 	Configured    bool   `json:"configured"`
 	AuthMode      string `json:"authMode"`
+	ProviderLabel string `json:"providerLabel"`
 	Project       string `json:"project"`
 	Location      string `json:"location"`
+	DefaultModel  string `json:"defaultModel"`
+	ModelOverride string `json:"modelOverride,omitempty"`
 	Model         string `json:"model"`
 	ThinkingLevel string `json:"thinkingLevel"`
 	HasAPIKey     bool   `json:"hasApiKey"`
 	APIKeyMask    string `json:"apiKeyMask"`
 	ADCAvailable  bool   `json:"adcAvailable"`
 	ADCPath       string `json:"adcPath"`
+	Remediation   string `json:"remediation,omitempty"`
 }
 
 // TargetBlockInput represents a single Markdown block submitted for AI rewrite.
@@ -95,9 +99,10 @@ type adcTokenCache struct {
 }
 
 type adcFile struct {
-	ClientID     string `json:"client_id"`
-	ClientSecret string `json:"client_secret"`
-	RefreshToken string `json:"refresh_token"`
+	ClientID       string `json:"client_id"`
+	ClientSecret   string `json:"client_secret"`
+	RefreshToken   string `json:"refresh_token"`
+	QuotaProjectID string `json:"quota_project_id"`
 }
 
 // AIClient runs Gemini API / Vertex AI requests using persisted server-side settings.
@@ -129,6 +134,19 @@ func normalizeThinkingLevel(raw string) string {
 	}
 }
 
+func resolveGcloudConfigDir() string {
+	if env := strings.TrimSpace(os.Getenv("CLOUDSDK_CONFIG")); env != "" {
+		return env
+	}
+	if runtime.GOOS == "windows" {
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			return filepath.Join(appData, "gcloud")
+		}
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "gcloud")
+}
+
 func resolveADCFilePath() string {
 	if env := strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")); env != "" {
 		if abs, err := filepath.Abs(env); err == nil {
@@ -136,19 +154,68 @@ func resolveADCFilePath() string {
 		}
 		return env
 	}
-	if runtime.GOOS == "windows" {
-		if appData := os.Getenv("APPDATA"); appData != "" {
-			return filepath.Join(appData, "gcloud", "application_default_credentials.json")
-		}
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")
+	return filepath.Join(resolveGcloudConfigDir(), "application_default_credentials.json")
 }
 
-// FormatSummary returns a secret-free summary of the current AI settings.
-func FormatSummary(s AISettings) AISettingsSummary {
+// loadADCCredentials is the single shared ADC credential loader used by both
+// Settings status reporting (FormatSummary) and runtime Vertex AI calls (getVertexAccessToken).
+func loadADCCredentials() (adcFile, string, error) {
 	adcPath := resolveADCFilePath()
-	_, adcErr := os.Stat(adcPath)
+	raw, err := os.ReadFile(adcPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return adcFile{}, adcPath, fmt.Errorf("Google Cloud credentials not found at %q; run \"gcloud auth application-default login\" or set GEMINI_API_KEY in mcp_config.json", adcPath)
+		}
+		return adcFile{}, adcPath, fmt.Errorf("failed to read Google Cloud credentials at %q: %w", adcPath, err)
+	}
+	var creds adcFile
+	if err := json.Unmarshal(raw, &creds); err != nil {
+		return adcFile{}, adcPath, fmt.Errorf("failed to parse Google Cloud credentials at %q: %w", adcPath, err)
+	}
+	if creds.ClientID == "" || creds.ClientSecret == "" || creds.RefreshToken == "" {
+		return creds, adcPath, fmt.Errorf("Google Cloud credentials file at %q is missing required OAuth2 authorized_user fields", adcPath)
+	}
+	return creds, adcPath, nil
+}
+
+// readGcloudConfigProject reads the active gcloud CLI project from ~/.config/gcloud
+// when GOOGLE_CLOUD_PROJECT and ADC quota_project_id are unset.
+func readGcloudConfigProject() string {
+	cfgDir := resolveGcloudConfigDir()
+	activeName := "default"
+	if rawActive, err := os.ReadFile(filepath.Join(cfgDir, "active_config")); err == nil {
+		if trimmed := strings.TrimSpace(string(rawActive)); trimmed != "" {
+			activeName = trimmed
+		}
+	}
+	rawCfg, err := os.ReadFile(filepath.Join(cfgDir, "configurations", "config_"+activeName))
+	if err != nil {
+		return ""
+	}
+	inCore := false
+	for _, line := range strings.Split(string(rawCfg), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			inCore = strings.EqualFold(strings.TrimSpace(trimmed[1:len(trimmed)-1]), "core")
+			continue
+		}
+		if !inCore {
+			continue
+		}
+		if k, v, ok := strings.Cut(trimmed, "="); ok && strings.EqualFold(strings.TrimSpace(k), "project") {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// FormatSummary returns a secret-free summary of Layer 1 (host env/ADC) and Layer 2 (workspace model override) AI config.
+// Both Settings status and runtime Gemini calls (validateConfigured + callGeminiJSON) resolve credentials through this function.
+func FormatSummary(s AISettings) AISettingsSummary {
+	adcCreds, adcPath, adcErr := loadADCCredentials()
 	adcAvailable := adcErr == nil
 	hasAPIKey := s.APIKey != ""
 	mask := ""
@@ -156,97 +223,85 @@ func FormatSummary(s AISettings) AISettingsSummary {
 		n := min(4, len(s.APIKey))
 		mask = "••••" + s.APIKey[len(s.APIKey)-n:]
 	}
-	configured := false
-	if s.AuthMode == "apikey" {
-		configured = hasAPIKey
-	} else {
-		configured = s.Project != "" && adcAvailable
+
+	resolvedAuthMode := s.AuthMode
+	if resolvedAuthMode != "apikey" {
+		resolvedAuthMode = "vertex"
 	}
+	resolvedProject := strings.TrimSpace(s.Project)
+	if resolvedAuthMode == "vertex" && resolvedProject == "" {
+		resolvedProject = firstNonEmpty(adcCreds.QuotaProjectID, readGcloudConfigProject())
+	}
+	resolvedLocation := firstNonEmpty(s.Location, defaultVertexLocation)
+
+	configured := false
+	providerLabel := "Not connected"
+	remediation := ""
+	if resolvedAuthMode == "apikey" {
+		configured = hasAPIKey
+		if configured {
+			providerLabel = "Gemini API key"
+		} else {
+			remediation = "Set GEMINI_API_KEY in mcp_config.json or your terminal and restart Speedgrapher."
+		}
+	} else {
+		if adcAvailable && resolvedProject != "" {
+			configured = true
+			providerLabel = fmt.Sprintf("Google Cloud Vertex AI (%s · %s)", resolvedProject, resolvedLocation)
+		} else if hasAPIKey {
+			resolvedAuthMode = "apikey"
+			resolvedProject = ""
+			configured = true
+			providerLabel = "Gemini API key"
+		} else if resolvedProject != "" && !adcAvailable {
+			providerLabel = "Google Cloud (sign-in needed)"
+			remediation = fmt.Sprintf("Google Cloud sign-in not found at %s. Run \"gcloud auth application-default login\" or set GEMINI_API_KEY in mcp_config.json.", adcPath)
+		} else if adcAvailable && resolvedProject == "" {
+			providerLabel = "Google Cloud (project missing)"
+			remediation = "Set GOOGLE_CLOUD_PROJECT in mcp_config.json or run \"gcloud config set project <PROJECT_ID>\"."
+		} else {
+			remediation = "Set GEMINI_API_KEY in mcp_config.json, or run \"gcloud auth application-default login\" with a Google Cloud project."
+		}
+	}
+
+	defaultModel := firstNonEmpty(s.DefaultModel, defaultGeminiModel)
+	effectiveModel := firstNonEmpty(s.ModelOverride, s.Model, defaultModel)
 	return AISettingsSummary{
 		Configured:    configured,
-		AuthMode:      s.AuthMode,
-		Project:       s.Project,
-		Location:      firstNonEmpty(s.Location, defaultVertexLocation),
-		Model:         firstNonEmpty(s.Model, defaultGeminiModel),
+		AuthMode:      resolvedAuthMode,
+		ProviderLabel: providerLabel,
+		Project:       resolvedProject,
+		Location:      resolvedLocation,
+		DefaultModel:  defaultModel,
+		ModelOverride: strings.TrimSpace(s.ModelOverride),
+		Model:         effectiveModel,
 		ThinkingLevel: normalizeThinkingLevel(s.ThinkingLevel),
 		HasAPIKey:     hasAPIKey,
 		APIKeyMask:    mask,
 		ADCAvailable:  adcAvailable,
 		ADCPath:       adcPath,
+		Remediation:   remediation,
 	}
 }
 
-// SaveSettingsParams carries updated AI settings from app_save_settings.
+// SaveSettingsParams carries Layer 2 workspace model overrides from app_save_settings.
+// Credential fields are kept only to fail fast if an untrusted iframe attempts to submit them.
 type SaveSettingsParams struct {
-	AuthMode      string `json:"authMode,omitempty"`
-	Project       string `json:"project,omitempty"`
-	Location      string `json:"location,omitempty"`
-	Model         string `json:"model,omitempty"`
-	ThinkingLevel string `json:"thinkingLevel,omitempty"`
-	APIKey        string `json:"apiKey,omitempty"`
-	ClearAPIKey   bool   `json:"clearApiKey,omitempty"`
-}
-
-// SaveSettings validates and persists AI credentials and preferences.
-func (c *AIClient) SaveSettings(in SaveSettingsParams) (AISettingsSummary, error) {
-	cur, err := c.store.LoadAISettings()
-	if err != nil {
-		return AISettingsSummary{}, err
-	}
-
-	authMode := cur.AuthMode
-	if in.AuthMode == "apikey" || in.AuthMode == "vertex" {
-		authMode = in.AuthMode
-	}
-	project := cur.Project
-	if in.Project != "" || authMode == "vertex" {
-		project = strings.TrimSpace(in.Project)
-	}
-	location := firstNonEmpty(strings.TrimSpace(in.Location), cur.Location, defaultVertexLocation)
-	model := firstNonEmpty(strings.TrimSpace(in.Model), cur.Model, defaultGeminiModel)
-	thinkingLevel := normalizeThinkingLevel(firstNonEmpty(in.ThinkingLevel, cur.ThinkingLevel, defaultThinkingLevel))
-
-	apiKey := cur.APIKey
-	if in.ClearAPIKey {
-		apiKey = ""
-	} else if trimmed := strings.TrimSpace(in.APIKey); trimmed != "" {
-		apiKey = trimmed
-	}
-
-	if authMode == "apikey" && apiKey == "" {
-		return AISettingsSummary{}, fmt.Errorf("please enter a valid Gemini API Key to enable API Key mode")
-	}
-	if authMode == "vertex" && project == "" {
-		return AISettingsSummary{}, fmt.Errorf("please enter a GCP Project ID (and Region, e.g. \"global\") to enable Vertex AI mode")
-	}
-	if !vertexLocationRe.MatchString(location) {
-		return AISettingsSummary{}, fmt.Errorf("invalid Vertex AI location %q (expected \"global\" or a valid GCP region such as \"us-central1\")", location)
-	}
-	if (authMode == "vertex" || project != "") && !gcpProjectIDRe.MatchString(project) {
-		return AISettingsSummary{}, fmt.Errorf("invalid GCP Project ID %q", project)
-	}
-	if !geminiModelIDRe.MatchString(model) {
-		return AISettingsSummary{}, fmt.Errorf("invalid Gemini model identifier %q", model)
-	}
-
-	updated := AISettings{
-		AuthMode:      authMode,
-		APIKey:        apiKey,
-		Project:       project,
-		Location:      location,
-		Model:         model,
-		ThinkingLevel: thinkingLevel,
-	}
-	if err := c.store.SaveAISettings(updated); err != nil {
-		return AISettingsSummary{}, err
-	}
-	return FormatSummary(updated), nil
+	AuthMode           string `json:"authMode,omitempty"`
+	Project            string `json:"project,omitempty"`
+	Location           string `json:"location,omitempty"`
+	Model              string `json:"model,omitempty"`
+	ModelOverride      string `json:"modelOverride,omitempty"`
+	ResetModelOverride bool   `json:"resetModelOverride,omitempty"`
+	ThinkingLevel      string `json:"thinkingLevel,omitempty"`
+	APIKey             string `json:"apiKey,omitempty"`
+	ClearAPIKey        bool   `json:"clearApiKey,omitempty"`
 }
 
 func (c *AIClient) validateConfigured(s AISettings) (AISettingsSummary, error) {
 	summary := FormatSummary(s)
 	if !summary.Configured {
-		return summary, fmt.Errorf("AI features are not configured yet; open Settings to configure either your Gemini API Key or Vertex AI Project ID + Region")
+		return summary, fmt.Errorf("local AI is not configured: %s", firstNonEmpty(summary.Remediation, "configure GEMINI_API_KEY or GOOGLE_CLOUD_PROJECT + ADC in mcp_config.json env"))
 	}
 	if !geminiModelIDRe.MatchString(summary.Model) {
 		return summary, fmt.Errorf("invalid Gemini model identifier %q", summary.Model)
@@ -271,21 +326,9 @@ func (c *AIClient) getVertexAccessToken(ctx context.Context) (string, error) {
 	}
 	c.adcCache.mu.Unlock()
 
-	adcPath := resolveADCFilePath()
-	raw, err := os.ReadFile(adcPath)
+	creds, _, err := loadADCCredentials()
 	if err != nil {
-		if os.IsNotExist(err) {
-			return "", fmt.Errorf("Google Cloud Application Default Credentials (ADC) not found at %q; run \"gcloud auth application-default login\" or switch to Gemini API Key in Settings", adcPath)
-		}
-		return "", fmt.Errorf("failed to read ADC credentials at %q: %w", adcPath, err)
-	}
-
-	var creds adcFile
-	if err := json.Unmarshal(raw, &creds); err != nil {
-		return "", fmt.Errorf("failed to parse ADC credentials at %q: %w", adcPath, err)
-	}
-	if creds.ClientID == "" || creds.ClientSecret == "" || creds.RefreshToken == "" {
-		return "", fmt.Errorf("ADC file at %q is missing required OAuth2 authorized_user fields (client_id, client_secret, refresh_token)", adcPath)
+		return "", err
 	}
 
 	form := url.Values{}
@@ -367,7 +410,7 @@ func (c *AIClient) callGeminiJSON(ctx context.Context, s AISettings, summary AIS
 	reqCtx, cancel := context.WithTimeout(ctx, modelCallTimeout)
 	defer cancel()
 
-	if s.AuthMode == "apikey" {
+	if summary.AuthMode == "apikey" {
 		endpoint = fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent", url.PathEscape(summary.Model))
 		providerLabel = fmt.Sprintf("Gemini API (%s)", summary.Model)
 	} else {
@@ -390,7 +433,7 @@ func (c *AIClient) callGeminiJSON(ctx context.Context, s AISettings, summary AIS
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if s.AuthMode == "apikey" {
+	if summary.AuthMode == "apikey" {
 		req.Header.Set("x-goog-api-key", s.APIKey)
 	} else {
 		tok, tokErr := c.getVertexAccessToken(reqCtx)
@@ -530,6 +573,7 @@ func buildCompactContextWindow(fullDoc string, targetBlocks []TargetBlockInput) 
 
 // RewriteParams specifies inputs for app_ai_rewrite.
 type RewriteParams struct {
+	WorkspaceDir     string             `json:"workspaceDir,omitempty"`
 	FullDocument     string             `json:"fullDocument,omitempty"`
 	Skill            string             `json:"skill,omitempty"`
 	Instruction      string             `json:"instruction,omitempty"`
@@ -551,7 +595,7 @@ func (c *AIClient) Rewrite(ctx context.Context, in RewriteParams) (*RewriteResul
 	if strings.TrimSpace(in.Instruction) == "" && len(in.TargetBlocks) == 0 && strings.TrimSpace(in.FullDocument) == "" {
 		return nil, fmt.Errorf("missing rewrite instruction or document content")
 	}
-	settings, err := c.store.LoadAISettings()
+	settings, err := c.store.LoadAISettingsForWorkspace(in.WorkspaceDir)
 	if err != nil {
 		return nil, err
 	}
@@ -683,6 +727,7 @@ func (c *AIClient) Rewrite(ctx context.Context, in RewriteParams) (*RewriteResul
 
 // TournamentParams specifies inputs for app_tournament.
 type TournamentParams struct {
+	WorkspaceDir       string `json:"workspaceDir,omitempty"`
 	Passage            string `json:"passage"`
 	BlockType          string `json:"blockType,omitempty"`
 	Keyword            string `json:"keyword,omitempty"`
@@ -705,7 +750,7 @@ func (c *AIClient) Tournament(ctx context.Context, in TournamentParams) (*Tourna
 	if passage == "" {
 		return nil, fmt.Errorf("missing or empty \"passage\" parameter for Variant Tournament")
 	}
-	settings, err := c.store.LoadAISettings()
+	settings, err := c.store.LoadAISettingsForWorkspace(in.WorkspaceDir)
 	if err != nil {
 		return nil, err
 	}

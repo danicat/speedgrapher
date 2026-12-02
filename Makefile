@@ -81,12 +81,18 @@ install: install-plugin
 clean:
 	@rm -rf $(BINARY_DIR) coverage.out dist/
 
-test:
+test: ui
 	go test -v ./...
 
-test-cov:
+test-cov: ui
 	go test -v -coverprofile=coverage.out ./...
 	@echo "To view coverage report: go tool cover -html=coverage.out"
+
+check: ui
+	node --test $(UI_DIR)/src/modules/wire.test.mjs
+	go vet ./...
+	go test -race ./...
+	$(MAKE) license-check
 
 snapshot:
 	goreleaser release --snapshot --clean
@@ -106,4 +112,4 @@ bump-version:
 license-check:
 	addlicense -check -ignore 'styles/**' -ignore '**/node_modules/**' -ignore '**/dist/**' -ignore 'dist/**' .
 
-.PHONY: ui build install-plugin install clean test test-cov bump-version snapshot release license-check
+.PHONY: ui build install-plugin install clean test test-cov check bump-version snapshot release license-check

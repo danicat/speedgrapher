@@ -12,9 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { callMcpTool } from './api.js';
-import { isSpanSliceValidForBlock } from './markdown.js';
+import { callMcpTool, readServerImageBlobUrl } from './api.js';
+import {
+  isSpanSliceValidForBlock,
+  parseHugoFigureShortcode,
+  parseHugoRefShortcode,
+  parseImageBlockMeta,
+} from './markdown.js';
 import { escapeAttr, escapeHtml, runtime, state } from './state.js';
+import { ICONS } from './icons.js';
 
 export const FRONTMATTER_STANDARD_KEYS = [
   'title',
@@ -43,16 +49,28 @@ const TRANSPARENT_PIXEL =
 // 100% GFM Markdown Rendering (Images, Frontmatter, Alerts, Task Lists, Tables, Math)
 // ---------------------------------------------------------------------------
 
-export function isRemoteOrDataImageUrl(rawSrc) {
+export function isRemoteHttpUrl(rawSrc) {
   const src = String(rawSrc || '').trim();
-  return /^(https?:\/\/|data:image\/|blob:)/i.test(src);
+  return /^https?:\/\//i.test(src);
+}
+
+export function isInlineDataOrBlobUrl(rawSrc) {
+  const src = String(rawSrc || '').trim();
+  return /^(data:image\/|blob:)/i.test(src);
+}
+
+export function isRemoteOrDataImageUrl(rawSrc) {
+  return isRemoteHttpUrl(rawSrc) || isInlineDataOrBlobUrl(rawSrc);
 }
 
 export function resolveMarkdownImageUrl(rawSrc) {
-  const src = String(rawSrc || '').trim();
+  const src = String(rawSrc || '').trim().replace(/^<(.+)>$/, '$1').trim();
   if (!src) return '';
-  if (isRemoteOrDataImageUrl(src)) {
+  if (isInlineDataOrBlobUrl(src)) {
     return src;
+  }
+  if (isRemoteHttpUrl(src)) {
+    return '';
   }
   const cacheKey = `${state.filePath || ''}::${src}`;
   const cached = runtime.imageCache.get(cacheKey);
@@ -62,43 +80,46 @@ export function resolveMarkdownImageUrl(rawSrc) {
   return TRANSPARENT_PIXEL;
 }
 
+export async function loadLocalImageUrl(rawSrc) {
+  const src = String(rawSrc || '').trim().replace(/^<(.+)>$/, '$1').trim();
+  if (!src) return null;
+  if (isInlineDataOrBlobUrl(src)) return src;
+  if (isRemoteHttpUrl(src)) return null;
+
+  const cacheKey = `${state.filePath || ''}::${src}`;
+  const cached = runtime.imageCache.get(cacheKey);
+  if (cached) {
+    if (cached.error) return null;
+    if (cached.dataUrl) return cached.dataUrl;
+  }
+
+  try {
+    const objectOrDataUrl = await readServerImageBlobUrl(
+      src,
+      state.filePath || '',
+      state.workspacePath || ''
+    );
+    runtime.imageCache.set(cacheKey, { dataUrl: objectOrDataUrl });
+    return objectOrDataUrl;
+  } catch {
+    runtime.imageCache.set(cacheKey, { error: true });
+    return null;
+  }
+}
+
 export async function hydrateDeferredImages(containerEl) {
   if (!containerEl) return;
   const imgs = Array.from(containerEl.querySelectorAll('img[data-pending-src]'));
   for (const imgEl of imgs) {
     const rawSrc = imgEl.getAttribute('data-pending-src') || '';
     if (!rawSrc || isRemoteOrDataImageUrl(rawSrc)) continue;
-    const cacheKey = `${state.filePath || ''}::${rawSrc}`;
-    const cached = runtime.imageCache.get(cacheKey);
-    if (cached) {
-      if (cached.error) {
-        markImageError(imgEl);
-      } else if (cached.dataUrl) {
-        imgEl.src = cached.dataUrl;
-        imgEl.removeAttribute('data-pending-src');
-      }
-      continue;
-    }
-
-    try {
-      const res = await callMcpTool('app_read_image', {
-        path: rawSrc,
-        docPath: state.filePath || '',
-        workspaceDir: state.workspacePath || '',
-      });
-      if (!res?.dataUrl) {
-        throw new Error('Empty image payload');
-      }
-      runtime.imageCache.set(cacheKey, { dataUrl: res.dataUrl });
-      if (imgEl.isConnected) {
-        imgEl.src = res.dataUrl;
-        imgEl.removeAttribute('data-pending-src');
-      }
-    } catch {
-      runtime.imageCache.set(cacheKey, { error: true });
-      if (imgEl.isConnected) {
-        markImageError(imgEl);
-      }
+    const loadedUrl = await loadLocalImageUrl(rawSrc);
+    if (!imgEl.isConnected) continue;
+    if (loadedUrl) {
+      imgEl.src = loadedUrl;
+      imgEl.removeAttribute('data-pending-src');
+    } else {
+      markImageError(imgEl);
     }
   }
 }
@@ -171,10 +192,23 @@ export function renderPlainWithWordSpans(plainText, plainAbsOffset, wordSpans = 
   return out;
 }
 
+function renderInlineImageHtml(rawSrc, alt = '', title = '') {
+  const cleanSrc = String(rawSrc || '').trim().replace(/^<(.+)>$/, '$1').trim();
+  if (isRemoteHttpUrl(cleanSrc)) {
+    const label = alt || cleanSrc;
+    return `<span class="md-remote-image-chip" data-tip="${escapeAttr(cleanSrc)}" data-axis="top">${ICONS.image(13)}<span>External image: ${escapeHtml(label)}</span></span>`;
+  }
+  const resolvedUrl = resolveMarkdownImageUrl(cleanSrc);
+  const pendingAttr = !isInlineDataOrBlobUrl(cleanSrc) && resolvedUrl === TRANSPARENT_PIXEL
+    ? ` data-pending-src="${escapeAttr(cleanSrc)}"`
+    : '';
+  return `<span class="md-inline-image-wrap"><img class="md-inline-image" src="${escapeHtml(resolvedUrl)}" data-raw-src="${escapeHtml(cleanSrc)}"${pendingAttr} alt="${escapeHtml(alt)}" title="${escapeHtml(title)}" loading="lazy" /><span class="md-image-error hidden" hidden>${ICONS.warning(13)}<span>Image not found:</span> <code>${escapeHtml(cleanSrc)}</code></span></span>`;
+}
+
 export function renderInlineMarkdownTokens(segmentText, segmentAbsOffset = 0, wordSpans = []) {
   if (!segmentText) return '';
   const tokenRe =
-    /(`+[^`\n]+`+|`{2,})|(!\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"([^"]*)")?\))|(<img\b[^>]*>)|(\[((?:`+[^`\n]*`+|!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"]*")?\)|[^\[\]\n])+)\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"([^"]*)")?\))|(\$\$([^$\n]+)\$\$)|((?<!\$)\$(?!\$)([^$\n]+?)\$(?!\d))|(\*\*\*(?!\s)((?:(?!\*\*\*)[^\n])*?\S)\*\*\*)|(\*\*(?!\s)((?:(?!\*\*)[^\n])*?\S)\*\*)|(__(?!\s)((?:(?!__)[^\n])*?\S)__)|((?<!\*)\*(?![*\s])((?:(?!\*)[^\n])*?[^\s*])\*(?!\*))|((?<![_\w])_(?![_\s])((?:(?!_)[^\n])*?[^\s_])_(?![_\w]))|(~~(?!\s)((?:(?!~~)[^\n])*?\S)~~)|(<!--[\s\S]*?-->)/gi;
+    /(`+[^`\n]+`+|`{2,})|(!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+"([^"]*)")?\s*\))|(<img\b[^>]*>)|(\{\{[<%]\s*figure\s+[\s\S]*?[>%]\}\})|(\[((?:`+[^`\n]*`+|!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"]*")?\)|[^\[\]\n])+)\]\(\s*(\{\{[<%]\s*(?:ref|relref)\s+[\s\S]*?[>%]\}\}|<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+"([^"]*)")?\s*\))|(\$\$([^$\n]+)\$\$)|((?<!\$)\$(?!\$)([^$\n]+?)\$(?!\d))|(\*\*\*(?!\s)((?:(?!\*\*\*)[^\n])*?\S)\*\*\*)|(\*\*(?!\s)((?:(?!\*\*)[^\n])*?\S)\*\*)|(__(?!\s)((?:(?!__)[^\n])*?\S)__)|((?<!\*)\*(?![*\s])((?:(?!\*)[^\n])*?[^\s*])\*(?!\*))|((?<![_\w])_(?![_\s])((?:(?!_)[^\n])*?[^\s_])_(?![_\w]))|(~~(?!\s)((?:(?!~~)[^\n])*?\S)~~)|(<!--[\s\S]*?-->)/gi;
 
   let out = '';
   let lastIndex = 0;
@@ -195,55 +229,57 @@ export function renderInlineMarkdownTokens(segmentText, segmentAbsOffset = 0, wo
       out += `<code class="inline-code">${escapeHtml(codeBody)}</code>`;
     } else if (m[2]) {
       const alt = m[3] || '';
-      const rawSrc = m[4] || '';
-      const title = m[5] || '';
-      const resolvedUrl = resolveMarkdownImageUrl(rawSrc);
-      const pendingAttr = !isRemoteOrDataImageUrl(rawSrc) && resolvedUrl === TRANSPARENT_PIXEL
-        ? ` data-pending-src="${escapeAttr(rawSrc)}"`
-        : '';
-      out += `<span class="md-inline-image-wrap"><img class="md-inline-image" src="${escapeHtml(resolvedUrl)}" data-raw-src="${escapeHtml(rawSrc)}"${pendingAttr} alt="${escapeHtml(alt)}" title="${escapeHtml(title)}" loading="lazy" /><span class="md-image-error hidden" hidden>⚠ Image not found: <code>${escapeHtml(rawSrc)}</code></span></span>`;
-    } else if (m[6]) {
+      const rawSrc = (m[4] || m[5] || '').trim();
+      const title = m[6] || '';
+      out += renderInlineImageHtml(rawSrc, alt, title);
+    } else if (m[7]) {
       const srcMatch = full.match(/\bsrc=["']([^"']+)["']/i);
       const altMatch = full.match(/\balt=["']([^"']*)["']/i);
       const titleMatch = full.match(/\btitle=["']([^"']*)["']/i);
-      const rawSrc = srcMatch ? srcMatch[1] : '';
-      const alt = altMatch ? altMatch[1] : '';
-      const title = titleMatch ? titleMatch[1] : '';
-      const resolvedUrl = resolveMarkdownImageUrl(rawSrc);
-      const pendingAttr = !isRemoteOrDataImageUrl(rawSrc) && resolvedUrl === TRANSPARENT_PIXEL
-        ? ` data-pending-src="${escapeAttr(rawSrc)}"`
-        : '';
-      out += `<span class="md-inline-image-wrap"><img class="md-inline-image" src="${escapeHtml(resolvedUrl)}" data-raw-src="${escapeHtml(rawSrc)}"${pendingAttr} alt="${escapeHtml(alt)}" title="${escapeHtml(title)}" loading="lazy" /><span class="md-image-error hidden" hidden>⚠ Image not found: <code>${escapeHtml(rawSrc)}</code></span></span>`;
-    } else if (m[7]) {
-      const label = m[8];
-      const url = String(m[9] || '').trim();
-      const title = m[10] || '';
-      const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+      out += renderInlineImageHtml(srcMatch ? srcMatch[1] : '', altMatch ? altMatch[1] : '', titleMatch ? titleMatch[1] : '');
+    } else if (m[8]) {
+      const fig = parseHugoFigureShortcode(full);
+      if (fig) {
+        out += renderInlineImageHtml(fig.src, fig.alt || fig.caption, fig.title || fig.caption);
+      } else {
+        out += renderPlainWithWordSpans(full, tokStart, wordSpans);
+      }
+    } else if (m[9]) {
+      const label = m[10];
+      const rawUrl = String(m[11] || '').trim();
+      const url = rawUrl.replace(/^<(.+)>$/, '$1').trim();
+      const title = m[12] || '';
       const labelHtml = renderInlineMarkdownTokens(label, tokStart + 1, wordSpans);
-      if (/^\s*(javascript|data|vbscript):/i.test(url)) {
+      const hugoRef = parseHugoRefShortcode(url);
+      if (hugoRef) {
+        const refTitle = title || `Hugo ${hugoRef.kind}: ${hugoRef.target}${hugoRef.lang ? ` (${hugoRef.lang})` : ''}`;
+        out += `<a class="inline-link local-doc-link hugo-ref-link" href="#" data-local-href="${escapeAttr(url)}" data-hugo-ref="${escapeAttr(hugoRef.target)}" title="${escapeAttr(refTitle)}">${labelHtml}</a>`;
+      } else if (/^\s*(javascript|data|vbscript):/i.test(url)) {
         out += labelHtml;
       } else if (/^(https?:\/\/|mailto:)/i.test(url)) {
+        const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
         out += `<a class="inline-link" href="${escapeHtml(url)}"${titleAttr} target="_blank" rel="noopener noreferrer">${labelHtml}</a>`;
       } else {
-        out += `<a class="inline-link local-doc-link" href="#" data-local-href="${escapeHtml(url)}"${titleAttr}>${labelHtml}</a>`;
+        const titleAttr = title ? ` title="${escapeAttr(title)}"` : ` title="${escapeAttr(url)}"`;
+        out += `<a class="inline-link local-doc-link" href="#" data-local-href="${escapeAttr(url)}"${titleAttr}>${labelHtml}</a>`;
       }
-    } else if (m[11]) {
-      out += renderLatexMathToHtml(m[12], false);
     } else if (m[13]) {
       out += renderLatexMathToHtml(m[14], false);
     } else if (m[15]) {
-      out += `<strong><em>${renderInlineMarkdownTokens(m[16], tokStart + 3, wordSpans)}</em></strong>`;
+      out += renderLatexMathToHtml(m[16], false);
     } else if (m[17]) {
-      out += `<strong>${renderInlineMarkdownTokens(m[18], tokStart + 2, wordSpans)}</strong>`;
+      out += `<strong><em>${renderInlineMarkdownTokens(m[18], tokStart + 3, wordSpans)}</em></strong>`;
     } else if (m[19]) {
       out += `<strong>${renderInlineMarkdownTokens(m[20], tokStart + 2, wordSpans)}</strong>`;
     } else if (m[21]) {
-      out += `<em>${renderInlineMarkdownTokens(m[22], tokStart + 1, wordSpans)}</em>`;
+      out += `<strong>${renderInlineMarkdownTokens(m[22], tokStart + 2, wordSpans)}</strong>`;
     } else if (m[23]) {
       out += `<em>${renderInlineMarkdownTokens(m[24], tokStart + 1, wordSpans)}</em>`;
     } else if (m[25]) {
-      out += `<del>${renderInlineMarkdownTokens(m[26], tokStart + 2, wordSpans)}</del>`;
+      out += `<em>${renderInlineMarkdownTokens(m[26], tokStart + 1, wordSpans)}</em>`;
     } else if (m[27]) {
+      out += `<del>${renderInlineMarkdownTokens(m[28], tokStart + 2, wordSpans)}</del>`;
+    } else if (m[29]) {
       // Hide inline HTML comments in rendered view
     } else {
       out += renderPlainWithWordSpans(full, tokStart, wordSpans);
@@ -754,36 +790,39 @@ export function renderBlockWithAmbientSpans(block) {
   }
 
   if (block.type === 'image') {
-    const trimmed = block.raw.trim();
-    let alt = '';
-    let rawSrc = '';
-    let title = '';
-    const mdImg = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/);
-    if (mdImg) {
-      alt = mdImg[1] || '';
-      rawSrc = mdImg[2] || '';
-      title = mdImg[3] || '';
-    } else {
-      const srcM = trimmed.match(/\bsrc=["']([^"']+)["']/i);
-      const altM = trimmed.match(/\balt=["']([^"']*)["']/i);
-      const titleM = trimmed.match(/\btitle=["']([^"']*)["']/i);
-      rawSrc = srcM ? srcM[1] : '';
-      alt = altM ? altM[1] : '';
-      title = titleM ? titleM[1] : '';
+    const meta = parseImageBlockMeta(block.raw);
+    const rawSrc = meta.src || '';
+    const alt = meta.alt || '';
+    const title = meta.title || '';
+    const caption = meta.caption || '';
+
+    if (isRemoteHttpUrl(rawSrc)) {
+      return `
+        <figure class="md-image-figure md-image-remote-card">
+          <div class="md-remote-image-placeholder">
+            <strong>External image (local previews only)</strong>
+            <code>${escapeHtml(rawSrc)}</code>
+            ${alt ? `<span>alt: ${escapeHtml(alt)}</span>` : ''}
+          </div>
+          ${caption ? `<figcaption class="md-image-caption"><span>${escapeHtml(caption)}</span></figcaption>` : ''}
+        </figure>
+      `;
     }
+
     const resolvedUrl = resolveMarkdownImageUrl(rawSrc);
-    const pendingAttr = !isRemoteOrDataImageUrl(rawSrc) && resolvedUrl === TRANSPARENT_PIXEL
+    const pendingAttr = !isInlineDataOrBlobUrl(rawSrc) && resolvedUrl === TRANSPARENT_PIXEL
       ? ` data-pending-src="${escapeAttr(rawSrc)}"`
       : '';
     const altBadge = alt
       ? `<span>alt: ${escapeHtml(alt)}</span>`
-      : `<span style="color: var(--col-warn);">⚠ Missing image alt text</span>`;
+      : `<span class="inline-warn-label">${ICONS.warning(13)}<span>Missing image alt text</span></span>`;
+    const captionLine = caption ? `<span class="md-figure-caption-text">${escapeHtml(caption)}</span>` : '';
     return `
       <figure class="md-image-figure">
         <img class="md-image" src="${escapeHtml(resolvedUrl)}" data-raw-src="${escapeHtml(rawSrc)}"${pendingAttr} alt="${escapeHtml(alt)}" title="${escapeHtml(title)}" loading="lazy" />
-        <div class="md-image-error hidden" hidden>⚠ Image not found: <code>${escapeHtml(rawSrc)}</code></div>
+        <div class="md-image-error hidden" hidden>${ICONS.warning(13)}<span>Image not found:</span> <code>${escapeHtml(rawSrc)}</code></div>
         <figcaption class="md-image-caption">
-          ${altBadge}
+          ${captionLine || altBadge}
           <code style="font-size: 10px;">${escapeHtml(rawSrc)}</code>
         </figcaption>
       </figure>

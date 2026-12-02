@@ -134,6 +134,10 @@ func TestAppResourceAndToolMetadata(t *testing.T) {
 	if !strings.Contains(c.Text, "<div id=\"block-canvas\"") {
 		t.Errorf("embedded HTML missing expected app shell markup")
 	}
+	contentUIMeta, _ := c.Meta["ui"].(map[string]any)
+	if pb, ok := contentUIMeta["prefersBorder"].(bool); !ok || pb {
+		t.Errorf("ReadResource Contents[0].Meta[ui].prefersBorder = %+v, want false", c.Meta)
+	}
 
 	toolsRes, err := session.ListTools(ctx, nil)
 	if err != nil {
@@ -144,9 +148,21 @@ func TestAppResourceAndToolMetadata(t *testing.T) {
 		byName[tl.Name] = tl
 	}
 
+	if byName["app_review_comments"] != nil {
+		t.Errorf("dead tool app_review_comments should not be registered")
+	}
+
 	openTool := byName["open_speedgrapher"]
 	if openTool == nil {
 		t.Fatalf("open_speedgrapher tool not registered")
+	}
+	if legacyURI, _ := openTool.Meta["ui/resourceUri"].(string); legacyURI != AppResourceURI {
+		t.Errorf("open_speedgrapher _meta[ui/resourceUri] = %q, want %q", legacyURI, AppResourceURI)
+	}
+	openUI, _ := openTool.Meta["ui"].(map[string]any)
+	openVis, _ := openUI["visibility"].([]any)
+	if len(openVis) != 2 || openVis[0] != "model" || openVis[1] != "app" {
+		t.Errorf("open_speedgrapher visibility = %+v, want [model app]", openUI)
 	}
 	agUI, _ := openTool.Meta["com.google.antigravity/ui"].(map[string]any)
 	entrypoints, _ := agUI["entrypoints"].([]any)
@@ -275,15 +291,24 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create a valid tiny PNG alongside the Markdown file.
+	// Create a valid tiny PNG, a 1 MiB hero PNG (> 512 KiB), and an oversized PNG (> MaxImageBytes).
 	pngBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 	imgPath := filepath.Join(workDir, "diagram.png")
 	if err := os.WriteFile(imgPath, pngBytes, 0644); err != nil {
 		t.Fatal(err)
 	}
-	// Also test > 512 KiB image rejection.
+	heroImgPath := filepath.Join(workDir, "hero.png")
+	heroBytes := make([]byte, 1024*1024)
+	copy(heroBytes, pngBytes)
+	if err := os.WriteFile(heroImgPath, heroBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
 	bigImgPath := filepath.Join(workDir, "huge.png")
 	if err := os.WriteFile(bigImgPath, make([]byte, MaxImageBytes+1), 0644); err != nil {
+		t.Fatal(err)
+	}
+	nonMarkdownPath := filepath.Join(workDir, "secrets.env")
+	if err := os.WriteFile(nonMarkdownPath, []byte("TOKEN=abc\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -324,24 +349,17 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 		t.Fatalf("expected conflict with external content preserved, got %+v", syncOut)
 	}
 
-	// 3. app_review_comments reads fresh from disk and resolves comment cleanly.
-	revRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_review_comments",
+	// 3. app_poll_doc rejects non-Markdown files and detects changes on valid Markdown files.
+	badPollRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_poll_doc",
 		Arguments: map[string]any{
-			"path":   docOut.Path,
-			"action": "list",
+			"path": nonMarkdownPath,
 		},
 	})
-	if err != nil {
-		t.Fatalf("app_review_comments list: %v", err)
-	}
-	var revOut AppReviewCommentsResult
-	decodeStructured(t, revRes, &revOut)
-	if len(revOut.Comments) != 1 || !strings.Contains(revOut.Comments[0].Text, "Cite p99 impact.") {
-		t.Fatalf("expected 1 review comment, got %+v", revOut.Comments)
+	if err == nil && !badPollRes.IsError {
+		t.Fatalf("expected app_poll_doc to reject non-Markdown file %q", nonMarkdownPath)
 	}
 
-	// 4. app_poll_doc detects change against stale knownMtimeMs.
 	pollRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_poll_doc",
 		Arguments: map[string]any{
@@ -358,7 +376,41 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 		t.Fatalf("expected changed=true from poll, got %+v", pollOut)
 	}
 
-	// 5. app_list_dir & app_read_image
+	// 4. app_audit_text runs with workspaceDir context and rejects non-Markdown paths.
+	badAuditRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_audit_text",
+		Arguments: map[string]any{
+			"path": nonMarkdownPath,
+		},
+	})
+	if err == nil && !badAuditRes.IsError {
+		t.Fatalf("expected app_audit_text to reject non-Markdown path %q", nonMarkdownPath)
+	}
+	if !isBlockedSystemPath("/etc/passwd") || !isBlockedSystemPath("/Users/demo/.ssh/id_rsa") || !isBlockedSystemPath("/Users/demo/.aws/credentials") {
+		t.Errorf("expected isBlockedSystemPath to block /etc/passwd, .ssh, and .aws paths")
+	}
+	if got := redactSecrets("failed with key=AIzaSyTestSecretKeyValue123456 and Bearer secretToken99"); strings.Contains(got, "AIzaSy") || strings.Contains(got, "secretToken99") {
+		t.Errorf("redactSecrets leaked credentials: %q", got)
+	}
+
+	auditTextRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_audit_text",
+		Arguments: map[string]any{
+			"text":         "# Unsaved Draft\n\nPlain prose explains what the code does.\n",
+			"workspaceDir": workDir,
+			"docType":      "doc",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_audit_text: %v", err)
+	}
+	var auditTextOut AuditTextResult
+	decodeStructured(t, auditTextRes, &auditTextOut)
+	if auditTextOut.Audit == nil || auditTextOut.Metrics == nil {
+		t.Fatalf("unexpected app_audit_text output: %+v", auditTextOut)
+	}
+
+	// 5. app_list_dir & app_read_image + MCP ResourceTemplate BlobResourceContents (including 1 MiB hero PNG)
 	dirRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "app_list_dir",
 		Arguments: map[string]any{"dir": workDir},
@@ -379,8 +431,80 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	}
 	var imgOut ReadImageResult
 	decodeStructured(t, imgRes, &imgOut)
-	if !strings.HasPrefix(imgOut.DataURL, "data:image/png;base64,") {
-		t.Errorf("unexpected image dataUrl: %q", imgOut.DataURL)
+	if !strings.HasPrefix(imgOut.DataURL, "data:image/png;base64,") || !strings.HasPrefix(imgOut.ResourceURI, "speedgrapher://image?") {
+		t.Errorf("unexpected image result: %+v", imgOut)
+	}
+
+	heroRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_read_image",
+		Arguments: map[string]any{"path": "hero.png", "docPath": docOut.Path},
+	})
+	if err != nil {
+		t.Fatalf("app_read_image hero.png: %v", err)
+	}
+	var heroOut ReadImageResult
+	decodeStructured(t, heroRes, &heroOut)
+	if heroOut.Size != int64(len(heroBytes)) || heroOut.DataURL != "" || !strings.HasPrefix(heroOut.ResourceURI, "speedgrapher://image?") {
+		t.Errorf("expected hero.png >512KiB to return resourceUri without bloated inline dataUrl, got size=%d hasDataUrl=%v uri=%q", heroOut.Size, heroOut.DataURL != "", heroOut.ResourceURI)
+	}
+
+	// Read hero.png via the MCP ResourceTemplate as binary BlobResourceContents.
+	blobRes, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: heroOut.ResourceURI})
+	if err != nil {
+		t.Fatalf("ReadResource(%q): %v", heroOut.ResourceURI, err)
+	}
+	if len(blobRes.Contents) != 1 || blobRes.Contents[0].MIMEType != "image/png" || len(blobRes.Contents[0].Blob) != len(heroBytes) {
+		t.Errorf("unexpected BlobResourceContents for hero.png: %d items", len(blobRes.Contents))
+	}
+
+	// Explicit inline fallback still works when host lacks serverResources.
+	heroInlineRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_read_image",
+		Arguments: map[string]any{"path": "hero.png", "docPath": docOut.Path, "includeDataUrl": true},
+	})
+	if err != nil {
+		t.Fatalf("app_read_image hero.png inline fallback: %v", err)
+	}
+	var heroInlineOut ReadImageResult
+	decodeStructured(t, heroInlineRes, &heroInlineOut)
+	if !strings.HasPrefix(heroInlineOut.DataURL, "data:image/png;base64,") {
+		t.Errorf("expected inline fallback dataUrl for hero.png")
+	}
+
+	// Also verify Hugo ref named params and Hugo assets/ local image resolution.
+	hugoRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(hugoRoot, "hugo.toml"), []byte("title = 'Test'\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(hugoRoot, "content", "posts", "part-1"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(hugoRoot, "assets", "images"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	part1Path := filepath.Join(hugoRoot, "content", "posts", "part-1", "index.md")
+	if err := os.WriteFile(part1Path, []byte("# Part 1\n\nBody.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	assetImg := filepath.Join(hugoRoot, "assets", "images", "arch.png")
+	if err := os.WriteFile(assetImg, pngBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+	resolvedRef, err := normalizeTargetPath(`{{< ref path="/posts/part-1#setup" >}}`, part1Path, hugoRoot)
+	if err != nil {
+		t.Fatalf("normalizeTargetPath Hugo ref: %v", err)
+	}
+	canonPart1, _ := filepath.EvalSymlinks(part1Path)
+	canonRef, _ := filepath.EvalSymlinks(resolvedRef)
+	if canonRef != canonPart1 {
+		t.Errorf("Hugo ref resolved to %q, want %q", canonRef, canonPart1)
+	}
+	assetDataURL, assetMime, _, err := readImageAsDataURL("/images/arch.png", part1Path, hugoRoot)
+	if err != nil || assetMime != "image/png" || !strings.HasPrefix(assetDataURL, "data:image/png;base64,") {
+		t.Errorf("Hugo assets image failed: mime=%q err=%v", assetMime, err)
+	}
+	if _, _, _, err := readImageAsDataURL("https://example.com/pic.png", part1Path, hugoRoot); err == nil {
+		t.Errorf("expected remote https image to be rejected by local-only readImageAsDataURL")
 	}
 
 	bigImgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
@@ -391,20 +515,37 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 		t.Fatalf("expected huge.png to fail maxImageBytes check")
 	}
 
-	// 6. app_save_settings + app_get_state + AI mock transport
+	// 6. 3-Layer Config Boundary: iframe credential writes are rejected; Layer 1 env auth + Layer 2 workspace overrides + Layer 3 UI prefs work.
+	t.Setenv("GEMINI_API_KEY", "AIzaSyTestKeySecret12345")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+
+	badCredRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_settings",
+		Arguments: map[string]any{
+			"apiKey": "AIzaSyForbiddenFromIframe99",
+		},
+	})
+	if err == nil && !badCredRes.IsError {
+		t.Fatalf("expected app_save_settings to reject API key writes from iframe")
+	}
+
 	saveRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_save_settings",
 		Arguments: map[string]any{
-			"saveAi":        true,
-			"authMode":      "apikey",
-			"apiKey":        "AIzaSyTestKeySecret12345",
-			"model":         "gemini-4-hydrogen",
-			"thinkingLevel": "LOW",
+			"workspaceDir": workDir,
+			"workspace": map[string]any{
+				"modelOverride": "gemini-4-hydrogen",
+				"thinkingLevel": "LOW",
+				"valeScope":     "project",
+				"docType":       "doc",
+				"keyword":       "tail sampling",
+			},
 			"ui": map[string]any{
-				"studioMode":   "reviewer",
-				"activeLenses": []string{"heatmap", "slop"},
-				"docType":      "doc",
-				"keyword":      "tail sampling",
+				"studioMode":        "reviewer",
+				"activeLenses":      []string{"heatmap", "slop"},
+				"docType":           "doc",
+				"keyword":           "tail sampling",
+				"includeLineRanges": true,
 			},
 		},
 	})
@@ -413,8 +554,8 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	}
 	var saveOut SaveAppSettingsResult
 	decodeStructured(t, saveRes, &saveOut)
-	if !saveOut.AISettings.Configured || !saveOut.AISettings.HasAPIKey {
-		t.Fatalf("expected AI settings configured: %+v", saveOut.AISettings)
+	if !saveOut.AISettings.Configured || !saveOut.AISettings.HasAPIKey || saveOut.WorkspaceConfig.ModelOverride != "gemini-4-hydrogen" || saveOut.WorkspaceConfig.ValeScope != "local" {
+		t.Fatalf("expected Layer 1 env auth + Layer 2 workspace override: %+v / %+v", saveOut.AISettings, saveOut.WorkspaceConfig)
 	}
 
 	stateRes, err := session.CallTool(ctx, &mcp.CallToolParams{
@@ -498,5 +639,71 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 		if strings.Contains(string(logBytes), "AIzaSyTestKeySecret12345") {
 			t.Errorf("API key leaked into server log")
 		}
+	}
+}
+
+func TestAuthStatusParityWithADCQuotaProject(t *testing.T) {
+	ctx := context.Background()
+	session, rt, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+
+	tmpDir := t.TempDir()
+	adcPath := filepath.Join(tmpDir, "adc.json")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GCP_PROJECT", "")
+	t.Setenv("CLOUDSDK_CONFIG", tmpDir)
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adcPath)
+
+	// Valid ADC with quota_project_id: Settings status and runtime validator must match.
+	validADC := `{"client_id":"cid","client_secret":"csec","refresh_token":"rtok","quota_project_id":"demo-studio-project"}`
+	if err := os.WriteFile(adcPath, []byte(validADC), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	stateRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_state",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("app_get_state: %v", err)
+	}
+	var stateOut AppStateResult
+	decodeStructured(t, stateRes, &stateOut)
+	if !stateOut.AISettings.Configured || stateOut.AISettings.AuthMode != "vertex" || stateOut.AISettings.Project != "demo-studio-project" {
+		t.Fatalf("expected Settings to resolve ADC quota_project_id, got %+v", stateOut.AISettings)
+	}
+
+	aiSettings, err := rt.store.LoadAISettingsForWorkspace("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	validated, err := rt.ai.validateConfigured(aiSettings)
+	if err != nil {
+		t.Fatalf("expected runtime validateConfigured to succeed identically: %v", err)
+	}
+	if validated.Project != stateOut.AISettings.Project || validated.AuthMode != stateOut.AISettings.AuthMode {
+		t.Fatalf("Settings (%+v) and runtime (%+v) diverged", stateOut.AISettings, validated)
+	}
+
+	// Malformed ADC file: both Settings and runtime must report unconfigured.
+	if err := os.WriteFile(adcPath, []byte(`{"client_id":"only"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stateResBad, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_state",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("app_get_state (bad ADC): %v", err)
+	}
+	var stateOutBad AppStateResult
+	decodeStructured(t, stateResBad, &stateOutBad)
+	if stateOutBad.AISettings.Configured {
+		t.Fatalf("expected malformed ADC to report Configured=false, got %+v", stateOutBad.AISettings)
+	}
+	if _, err := rt.ai.validateConfigured(aiSettings); err == nil {
+		t.Fatalf("expected runtime validateConfigured to reject malformed ADC")
 	}
 }

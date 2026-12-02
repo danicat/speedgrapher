@@ -91,6 +91,123 @@ export function formatReviewCommentHtml(reviewObj) {
   return `<!-- review(${attrParts.join(', ')}): ${rawText} -->`;
 }
 
+export function parseHugoRefShortcode(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  const m = s.match(/^\{\{([<%])\s*(ref|relref)\s+([\s\S]*?)\s*[>%]\}\}$/i);
+  if (!m) return null;
+  const delimiter = m[1];
+  const kind = m[2].toLowerCase();
+  const body = m[3].trim();
+  const langMatch = body.match(/\blang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>%]+))/i);
+  const lang = langMatch ? (langMatch[1] || langMatch[2] || langMatch[3] || '').trim() : '';
+  const pathMatch = body.match(/\bpath\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>%]+))/i);
+  let target = '';
+  if (pathMatch) {
+    target = (pathMatch[1] || pathMatch[2] || pathMatch[3] || '').trim();
+  } else {
+    const pos = body.match(/^(?:"([^"]+)"|'([^']+)'|([^\s"'>%]+))/);
+    if (pos) target = (pos[1] || pos[2] || pos[3] || '').trim();
+  }
+  if (!target) return null;
+  return { kind, target, lang, delimiter, raw: s };
+}
+
+export function formatHugoRefShortcode({ kind = 'ref', target = '', lang = '', delimiter = '<' }) {
+  const close = delimiter === '%' ? '%' : '>';
+  const cleanTarget = String(target || '').trim().replace(/"/g, '\\"');
+  if (!cleanTarget) return '';
+  if (lang && String(lang).trim()) {
+    const cleanLang = String(lang).trim().replace(/"/g, '\\"');
+    return `{{${delimiter} ${kind} path="${cleanTarget}" lang="${cleanLang}" ${close}}}`;
+  }
+  return `{{${delimiter} ${kind} "${cleanTarget}" ${close}}}`;
+}
+
+export function parseHugoFigureShortcode(raw) {
+  const s = String(raw || '').trim();
+  const m = s.match(/^\{\{([<%])\s*figure\s+([\s\S]*?)\s*[>%]\}\}$/i);
+  if (!m) return null;
+  const delimiter = m[1];
+  const body = m[2];
+  const attrs = {};
+  const attrRe = /([a-zA-Z0-9_-]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s"'>%]+))/g;
+  let am;
+  while ((am = attrRe.exec(body)) !== null) {
+    const val = (am[2] ?? am[3] ?? am[4] ?? '').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    attrs[am[1].toLowerCase()] = val;
+  }
+  if (!attrs.src) return null;
+  return {
+    syntax: 'hugo-figure',
+    delimiter,
+    src: attrs.src,
+    alt: attrs.alt || '',
+    caption: attrs.caption || '',
+    title: attrs.title || '',
+    attrs,
+    raw: s,
+  };
+}
+
+export function formatHugoFigureShortcode({ src = '', alt = '', caption = '', title = '', delimiter = '<', extraAttrs = null, attrs = null }) {
+  const close = delimiter === '%' ? '%' : '>';
+  const esc = (v) => String(v || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const parts = [`src="${esc(src)}"`];
+  if (alt) parts.push(`alt="${esc(alt)}"`);
+  if (caption) parts.push(`caption="${esc(caption)}"`);
+  if (title) parts.push(`title="${esc(title)}"`);
+  const extra = extraAttrs || attrs;
+  if (extra && typeof extra === 'object') {
+    for (const [k, v] of Object.entries(extra)) {
+      if (['src', 'alt', 'caption', 'title'].includes(k.toLowerCase()) || !v) continue;
+      parts.push(`${k}="${esc(v)}"`);
+    }
+  }
+  return `{{${delimiter} figure ${parts.join(' ')} ${close}}}`;
+}
+
+export function isStandaloneImageLine(trimmedLine) {
+  const t = String(trimmedLine || '').trim();
+  return (
+    /^!\[[^\]]*\]\((?:<[^>\n]+>|[^)\n]+)\)\s*$/.test(t) ||
+    /^<img\b[^>]*>\s*$/i.test(t) ||
+    /^\{\{[<%]\s*figure\s+[\s\S]*?[>%]\}\}\s*$/i.test(t)
+  );
+}
+
+export function parseImageBlockMeta(raw) {
+  const trimmed = String(raw || '').trim();
+  const fig = parseHugoFigureShortcode(trimmed);
+  if (fig) return fig;
+
+  const mdImg = trimmed.match(/^!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+"([^"]*)")?\s*\)$/);
+  if (mdImg) {
+    return {
+      syntax: 'markdown',
+      alt: mdImg[1] || '',
+      src: (mdImg[2] || mdImg[3] || '').trim(),
+      title: mdImg[4] || '',
+      caption: '',
+      raw: trimmed,
+    };
+  }
+
+  if (/^<img\b/i.test(trimmed)) {
+    const srcM = trimmed.match(/\bsrc=["']([^"']+)["']/i);
+    const altM = trimmed.match(/\balt=["']([^"']*)["']/i);
+    const titleM = trimmed.match(/\btitle=["']([^"']*)["']/i);
+    return {
+      syntax: 'html',
+      src: srcM ? srcM[1] : '',
+      alt: altM ? altM[1] : '',
+      title: titleM ? titleM[1] : '',
+      caption: '',
+      raw: trimmed,
+    };
+  }
+  return { syntax: 'markdown', src: '', alt: '', title: '', caption: '', raw: trimmed };
+}
+
 export function isIndentedContinuationMarker(trimmed) {
   return (
     /^[-*+]\s+/.test(trimmed) ||
@@ -357,8 +474,8 @@ export function parseDocumentIntoBlocks(rawText) {
       continue;
     }
 
-    // Standalone Image block (![alt](src) or <img ...>)
-    if (/^!\[[^\]]*\]\([^)\n]+\)\s*$/.test(trimmed) || /^<img\b[^>]*>\s*$/i.test(trimmed)) {
+    // Standalone Image block (![alt](src), <img ...>, or Hugo {{< figure ... >}})
+    if (isStandaloneImageLine(trimmed)) {
       i++;
       const blk = makeBlock({
         id: nextId(),
@@ -508,8 +625,7 @@ export function parseDocumentIntoBlocks(rawText) {
         curTrim.startsWith('$$') ||
         /^#{1,6}\s+/.test(cur) ||
         /^(-{3,}|\*{3,}|_{3,})$/.test(curTrim) ||
-        /^!\[[^\]]*\]\([^)\n]+\)\s*$/.test(curTrim) ||
-        /^<img\b[^>]*>\s*$/i.test(curTrim) ||
+        isStandaloneImageLine(curTrim) ||
         /^>\s?/.test(curTrim) ||
         /^([-*+]|\d+\.)\s+/.test(curTrim) ||
         (cur.includes('|') &&

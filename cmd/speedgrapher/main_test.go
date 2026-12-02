@@ -378,16 +378,33 @@ func TestCMD02_RunMCPServer_CustomTransport(t *testing.T) {
 		t.Fatalf("failed to list tools: %v", err)
 	}
 
-	toolNames := make(map[string]bool)
+	byName := make(map[string]*mcp.Tool)
 	for _, tool := range tools.Tools {
-		toolNames[tool.Name] = true
+		byName[tool.Name] = tool
 	}
 
-	expectedTools := []string{"fog", "slop", "seo", "vale", "open_speedgrapher"}
-	for _, exp := range expectedTools {
-		if !toolNames[exp] {
-			t.Errorf("expected tool %q to be registered, found: %v", exp, toolNames)
+	modelOnlyTools := []string{"fog", "slop", "seo", "vale"}
+	for _, exp := range modelOnlyTools {
+		tl := byName[exp]
+		if tl == nil {
+			t.Errorf("expected tool %q to be registered", exp)
+			continue
 		}
+		uiMeta, _ := tl.Meta["ui"].(map[string]any)
+		vis, _ := uiMeta["visibility"].([]any)
+		if len(vis) != 1 || vis[0] != "model" {
+			t.Errorf("tool %q _meta.ui.visibility = %+v, want [model]", exp, uiMeta)
+		}
+	}
+
+	openTool := byName["open_speedgrapher"]
+	if openTool == nil {
+		t.Fatalf("expected tool open_speedgrapher to be registered")
+	}
+	openUI, _ := openTool.Meta["ui"].(map[string]any)
+	openVis, _ := openUI["visibility"].([]any)
+	if len(openVis) != 2 || openVis[0] != "model" || openVis[1] != "app" {
+		t.Errorf("open_speedgrapher _meta.ui.visibility = %+v, want [model app]", openUI)
 	}
 
 	cancel()

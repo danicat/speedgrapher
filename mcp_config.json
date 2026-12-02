@@ -11,7 +11,9 @@
       ],
       "env": {
         "SPEEDGRAPHER_DATA_DIR": "${PLUGIN_DATA}",
-        "SPEEDGRAPHER_PLUGIN_ROOT": "${PLUGIN_ROOT}"
+        "SPEEDGRAPHER_PLUGIN_ROOT": "${PLUGIN_ROOT}",
+        "SPEEDGRAPHER_GEMINI_MODEL": "gemini-4-hydrogen",
+        "SPEEDGRAPHER_THINKING_LEVEL": "LOW"
       },
       "tools": {
         "open_speedgrapher": {

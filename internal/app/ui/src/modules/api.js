@@ -88,12 +88,18 @@ function drainQueue() {
       continue;
     }
     inFlightCalls++;
+    let settled = false;
+    const finishSlot = () => {
+      if (settled) return;
+      settled = true;
+      inFlightCalls = Math.max(0, inFlightCalls - 1);
+      drainQueue();
+    };
     Promise.resolve()
-      .then(() => task.run())
-      .then(task.resolve, task.reject)
-      .finally(() => {
-        inFlightCalls = Math.max(0, inFlightCalls - 1);
-        drainQueue();
+      .then(() => task.run(task.resolve, task.reject))
+      .then(finishSlot, (err) => {
+        task.reject(err);
+        finishSlot();
       });
   }
 }
@@ -153,34 +159,60 @@ export async function callMcpTool(name, args = {}, options = {}) {
       : DEFAULT_API_TIMEOUT_MS;
   const externalSignal = options.signal || null;
 
-  return enqueueToolCall(async () => {
-    let abortReject = null;
-    const abortPromise = new Promise((_, reject) => {
-      abortReject = reject;
-    });
+  return enqueueToolCall(async (resolveCaller, rejectCaller) => {
+    let callerSettled = false;
+    const rejectOnce = (err) => {
+      if (callerSettled) return;
+      callerSettled = true;
+      rejectCaller(err);
+    };
+    const resolveOnce = (val) => {
+      if (callerSettled) return;
+      callerSettled = true;
+      resolveCaller(val);
+    };
+
     const onAbort = () => {
       const err = new Error('AI request canceled.');
       err.isCanceled = true;
-      abortReject(err);
+      rejectOnce(err);
     };
     if (externalSignal) {
       if (externalSignal.aborted) {
-        const err = new Error('AI request canceled.');
-        err.isCanceled = true;
-        throw err;
+        onAbort();
+        return;
       }
       externalSignal.addEventListener('abort', onAbort, { once: true });
     }
 
+    const reqOptions = {
+      timeout,
+      ...(externalSignal ? { signal: externalSignal } : {}),
+      ...(typeof options.onProgress === 'function' ? { onprogress: options.onProgress } : {}),
+    };
+
+    const callPromise = mcpApp.callServerTool(
+      { name, arguments: args || {} },
+      reqOptions
+    );
+    // Prevent orphaned promise rejections from surfacing to window.onunhandledrejection.
+    callPromise.catch(() => {});
+
     try {
-      const callPromise = mcpApp.callServerTool(
-        { name, arguments: args || {} },
-        { timeout }
-      );
-      const res = externalSignal
-        ? await Promise.race([callPromise, abortPromise])
-        : await callPromise;
-      return parseToolOutput(res, name);
+      const res = await callPromise;
+      if (!callerSettled) {
+        resolveOnce(parseToolOutput(res, name));
+      }
+    } catch (err) {
+      if (!callerSettled) {
+        if (externalSignal?.aborted || err?.name === 'AbortError') {
+          const cancelErr = new Error('AI request canceled.');
+          cancelErr.isCanceled = true;
+          rejectOnce(cancelErr);
+        } else {
+          rejectOnce(err);
+        }
+      }
     } finally {
       if (externalSignal) {
         externalSignal.removeEventListener('abort', onAbort);
@@ -212,4 +244,100 @@ export async function openExternalLink(url) {
   }
   const res = await mcpApp.openLink({ url });
   return !res?.isError;
+}
+
+export async function attachContextToModel(text) {
+  if (!mcpApp || !state.hostCapabilities?.updateModelContext) {
+    return false;
+  }
+  const content = text ? [{ type: 'text', text: String(text) }] : [];
+  await mcpApp.updateModelContext({ content });
+  return true;
+}
+
+export async function clearModelContext() {
+  if (!mcpApp || !state.hostCapabilities?.updateModelContext) {
+    return false;
+  }
+  await mcpApp.updateModelContext({ content: [] });
+  return true;
+}
+
+export async function requestHostDisplayMode(mode) {
+  if (!mcpApp || typeof mcpApp.requestDisplayMode !== 'function') {
+    return null;
+  }
+  return await mcpApp.requestDisplayMode({ mode });
+}
+
+const passthroughSchema = {
+  '~standard': {
+    version: 1,
+    vendor: 'speedgrapher',
+    validate: (value) => ({ value }),
+  },
+};
+
+export async function openWorkspaceFileInHost(filePath) {
+  if (!mcpApp || !filePath) return false;
+  const clean = String(filePath).trim();
+  if (!clean) return false;
+  const uri = clean.startsWith('file://')
+    ? clean
+    : `file://${clean.startsWith('/') ? '' : '/'}${encodeURI(clean.replace(/\\/g, '/'))}`;
+  try {
+    const res = await mcpApp.request(
+      {
+        method: 'com.google.antigravity/toggle-aux-pane',
+        params: { tabType: 'fileView', uri },
+      },
+      passthroughSchema
+    );
+    return !res?.isError;
+  } catch {
+    return false;
+  }
+}
+
+export function buildLocalImageResourceUri(rawSrc, docPath = '', workspaceDir = '') {
+  const params = new URLSearchParams();
+  params.set('path', String(rawSrc || ''));
+  if (docPath) params.set('doc', String(docPath));
+  if (workspaceDir) params.set('ws', String(workspaceDir));
+  return `speedgrapher://image?${params.toString()}`;
+}
+
+export async function readServerImageBlobUrl(rawSrc, docPath = '', workspaceDir = '') {
+  if (!mcpApp) {
+    throw new Error('MCP App client is not connected.');
+  }
+  if (state.hostCapabilities?.serverResources && typeof mcpApp.readServerResource === 'function') {
+    try {
+      const uri = buildLocalImageResourceUri(rawSrc, docPath, workspaceDir);
+      const res = await mcpApp.readServerResource({ uri });
+      const item = Array.isArray(res?.contents) ? res.contents[0] : null;
+      if (item?.blob) {
+        const mime = item.mimeType || 'image/png';
+        const binStr = atob(item.blob);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) {
+          bytes[i] = binStr.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: mime });
+        return URL.createObjectURL(blob);
+      }
+    } catch {
+      // Fall through to app_read_image tool fallback if host does not proxy resource templates.
+    }
+  }
+  const res = await callMcpTool('app_read_image', {
+    path: rawSrc,
+    docPath: docPath || '',
+    workspaceDir: workspaceDir || '',
+    includeDataUrl: true,
+  });
+  if (!res?.dataUrl) {
+    throw new Error('Empty image payload');
+  }
+  return res.dataUrl;
 }

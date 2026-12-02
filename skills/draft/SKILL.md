@@ -9,7 +9,7 @@ metadata:
   category: writing
   tags: "writing, drafting, blog, article, tutorial, documentation, readme"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.14.0"
+  version: "0.15.0"
 ---
 
 # Draft: Adaptive-Voice Technical Writing
@@ -29,7 +29,7 @@ flowchart LR
     Pedagogy --> Safety["4. Plain English & Brand Safety\nMinimal jargon, sentence case & trademarks"]
     Safety --> Gate{"5. Final Smoke Alarm\nSingle check via `fog`, `slop` & `vale`"}
     Gate -->|Real Trouble Spot| Pedagogy
-    Gate -->|Clear| Deliver["Deliver Draft + Speedgrapher Pill"]
+    Gate -->|Clear| Deliver["Deliver Draft + Speedgrapher Side Pane"]
 ```
 
 Drafting prioritizes plain, jargon-free English, grounded code examples, and authentic human cadence. Use technical terms only when they are strictly necessary. Never run linters in an inner loop while drafting, and never chase numeric scores. Treating linters as generative targets triggers Goodhart's law, producing stiff, formulaic prose. Run `fog`, `slop`, and `vale` once at the end as a smoke alarm to catch genuine trouble spots.

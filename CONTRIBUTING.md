@@ -8,13 +8,14 @@ All contributors and participants are expected to follow our [Code of Conduct](C
 
 ## Development Setup
 
-Speedgrapher consists of a Go CLI / MCP server and an Antigravity sidecar panel:
+Speedgrapher consists of a Go CLI / MCP server and an embedded MCP App side-pane Markdown editor:
 
 1. **Prerequisites**:
-   - Go 1.23+
-   - Node.js 20+
+   - Go 1.26+
+   - Node.js 20+ (builds the embedded `internal/app/ui/dist/index.html` bundle)
    - [Vale](https://vale.sh) (optional for grammar/style linting)
 2. **Build and Test**:
+   On a clean clone, build the embedded UI bundle first (`make ui`, or use `make build` / `make test` / `make check`, which run `make ui` automatically before compiling Go):
    ```bash
    make build
    make test

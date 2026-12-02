@@ -26,13 +26,18 @@ export const state = {
   docType: 'auto',
   keyword: '',
 
-  // Host capabilities from @modelcontextprotocol/ext-apps
+  // Host capabilities & context from @modelcontextprotocol/ext-apps
   hostCapabilities: {
     serverTools: true,
+    serverResources: false,
     message: false,
     updateModelContext: false,
     openLinks: false,
   },
+  displayMode: 'inline',
+  availableDisplayModes: [],
+  hostLocale: '',
+  hostTimeZone: '',
 
   // 4-Mode Studio Architecture: 'reader' | 'editor' | 'reviewer' | 'raw'
   studioMode: 'reader',
@@ -42,22 +47,46 @@ export const state = {
 
   seoPopoverOpen: false,
   settingsPopoverOpen: false,
-  settingsActiveTab: 'general', // 'general' | 'vale' | 'vocab'
 
   themeMode: 'light', // 'light' | 'dark'
+  hostTheme: 'light', // latest theme reported by host context
   userToggledTheme: false,
+  includeLineRanges: true,
+
+  // Zone 4 Unified Agent Dock state (Main Coding Agent ONLY)
+  attachedContextSummary: '',
+  dockSelection: null,
+  dockChips: {
+    notes: false,
+    selection: false,
+    file: true,
+  },
+  dockLastReviewCount: 0,
+
+  workspaceConfig: {
+    workspaceDir: '',
+    modelOverride: '',
+    thinkingLevel: '',
+    valeScope: 'local',
+    docType: 'auto',
+    keyword: '',
+  },
 
   aiSettings: {
     configured: false,
     authMode: 'vertex',
+    providerLabel: 'Not configured',
     project: '',
     location: 'global',
+    defaultModel: 'gemini-4-hydrogen',
+    modelOverride: '',
     model: 'gemini-4-hydrogen',
     thinkingLevel: 'LOW',
     hasApiKey: false,
     apiKeyMask: '',
     adcAvailable: false,
     adcPath: '',
+    remediation: '',
   },
   pendingTournamentBlockId: null,
 
@@ -199,32 +228,46 @@ export function parseColorLuminance(cssColor) {
   return null;
 }
 
+export function formatTimestampForHost(input = new Date()) {
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) {
+    return String(input || '');
+  }
+  try {
+    const opts = {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      ...(state.hostTimeZone ? { timeZone: state.hostTimeZone } : {}),
+    };
+    const locale = state.hostLocale || undefined;
+    return new Intl.DateTimeFormat(locale, opts).format(date);
+  } catch {
+    return date.toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
 export function detectIdeThemeMode() {
+  const inlineBg = document.documentElement.style.getPropertyValue('--color-background-primary').trim();
+  const lum = parseColorLuminance(inlineBg);
+  if (lum !== null) {
+    return lum > 0.55 ? 'light' : 'dark';
+  }
   const docTheme = document.documentElement.getAttribute('data-theme');
   if (docTheme === 'dark' || docTheme === 'light') {
     return docTheme;
   }
-  const inlineBg = document.documentElement.style.getPropertyValue('--color-background-primary').trim();
-  const computedBg = getComputedStyle(document.documentElement).getPropertyValue('--color-background-primary').trim();
-  const lum = parseColorLuminance(inlineBg || computedBg);
-  if (lum !== null) {
-    return lum > 0.55 ? 'light' : 'dark';
-  }
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-export function applyThemeMode(mode) {
+export function applyThemeMode(mode, source = state.userToggledTheme ? 'user' : 'host') {
   const next = mode === 'dark' ? 'dark' : 'light';
+  const nextSource = source === 'user' ? 'user' : 'host';
   state.themeMode = next;
-  document.documentElement.setAttribute('data-theme', next);
-  document.documentElement.style.colorScheme = next;
-  setHidden('theme-icon-sun', next !== 'light');
-  setHidden('theme-icon-moon', next !== 'dark');
-  const btn = document.getElementById('btn-theme-toggle');
-  if (btn) {
-    btn.setAttribute('data-tooltip', next === 'light' ? 'Dark mode' : 'Light mode');
-    btn.setAttribute('aria-label', next === 'light' ? 'Dark mode' : 'Light mode');
-  }
+  document.documentElement.setAttribute('data-theme-source', nextSource);
 }
 
 export function showError(message) {
@@ -239,9 +282,33 @@ export function clearError() {
   setHidden('error-banner', true);
 }
 
+let toastTimer = null;
+
+export function showStudioToast(message) {
+  const clean = String(message || '').trim();
+  if (!clean) return;
+  const liveEl = document.getElementById('toolbar-live-status');
+  if (liveEl) liveEl.textContent = clean;
+
+  const toastEl = document.getElementById('studio-toast');
+  if (!toastEl) return;
+  toastEl.textContent = clean;
+  setHidden(toastEl, false);
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastTimer = null;
+    setHidden(toastEl, true);
+  }, 2600);
+}
+
 export function setSyncStatus(mode, label) {
   const dot = document.getElementById('sync-dot');
-  if (!dot) return;
-  dot.dataset.state = mode;
-  dot.setAttribute('data-tooltip', label);
+  if (dot) {
+    dot.dataset.state = mode || 'idle';
+  }
+  const pill = document.getElementById('active-file-pill');
+  if (pill && label) {
+    const fileTitle = state.filePath || 'Open or switch Markdown file';
+    pill.setAttribute('data-tip', `${fileTitle} · ${label}`);
+  }
 }

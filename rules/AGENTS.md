@@ -6,12 +6,12 @@
 
 Whenever a user creates, edits, or reviews a `*.md` file, call the `open_speedgrapher` MCP tool with the file's absolute `path` (and optional `mode`, `doc_type`, or `keyword`) so `Speedgrapher` opens that document directly in the Antigravity Side Pane. Keep standard `[filename.md](file:///...)` links when referencing files in chat. Call `open_speedgrapher` with empty `{}` when no specific file sits in scope.
 
-You can switch between four workspace modes in the side panel:
+You can switch between four workspace modes in the side panel's compact top bar:
 
-1. In **Reader mode** (`Reader`), you read a clean, read-only view of the rendered Markdown without body highlights, hover bars, or inline comment threads.
-2. In **Editor mode** (`Editor`), you click any block to edit its Markdown in place with `⌘Z` and `⌘Y` (`⇧⌘Z`) undo and redo, toggle four **Editorial Lenses** (`Heatmap`, `Slop`, `Vale`, and `Fog`), and inspect **Before and after fix previews**. Each active paragraph shows a docked header bar with its score pill, `Comment`, `Send to chat`, `AI Rewrite`, and `3-Angle Variant Tournament` actions. You can also review staged `✓ Accept Change` and `✕ Reject` diff cards, manage AI provider and project or global Vale rules in `⚙️` Settings, and open the `SEO & GEO` popover.
-3. In **Reviewer mode** (`Reviewer`), direct text editing locks while all `<!-- review: ... -->` threads render inline below their paragraphs alongside the diagnostic lenses (`Heatmap`, `Slop`, `Vale`, and `Fog`). You can add or resolve review comments or dispatch them to the panel AI or main chat.
-4. In **Raw mode** (`Raw`), you edit the full Markdown source in a single plain-text buffer with `⌘Z` and `⌘Y` (`⇧⌘Z`) undo and redo.
+1. In **Reader mode** (`Reader`), you read a clean, read-only view of the rendered Markdown with the contextual strip collapsed and no body highlights or inline comment threads.
+2. In **Editor mode** (`Editor`), you write in a continuous WYSIWYG rich-text editor with a sticky formatting toolbar, `⌘Z` and `⇧⌘Z` undo and redo, inline local images, and rendered Hugo `ref`, `relref`, and `figure` shortcodes. The contextual strip toggles four **Editorial Lenses** (`Heatmap`, `Slop`, `Vale`, and `Fog`), the inline `SEO & GEO` audit drawer, **Local AI Rewrite**, and **Save**. Click any flagged phrase to inspect a **Before and after preview**, stage **Local AI** diffs, or open **Settings** (`⌘,`) to manage workspace overrides (model override, SEO profile, and project or global Vale rules and vocabulary). Host authentication lives strictly in `mcp_config.json` `env` or shell ADC.
+3. In **Reviewer mode** (`Reviewer`), direct text editing locks while all `<!-- review: ... -->` threads render inline below their paragraphs alongside the diagnostic lenses (`Heatmap`, `Slop`, `Vale`, and `Fog`). You can add or resolve review comments, stage local Gemini fixes, or hand notes to your main coding agent from the bottom dock.
+4. In **Raw mode** (`Raw`), you edit the full Markdown source in a single plain-text buffer with `⌘Z` and `⇧⌘Z` undo and redo.
 
 ## Inline review comments and panel AI vs. main chat
 
@@ -23,9 +23,9 @@ Our collector buffers spans in memory before flushing them to storage.
 <!-- review(id="c1", quote="buffers spans", ts="2026-10-16T00:00:00Z"): Clarify the ring buffer size limit. -->
 ```
 
-In-panel AI actions (`Send Comments`, `✨ Rewrite with AI`, `3-Angle Variant Tournament`, and `Fix SEO`) run through Speedgrapher's built-in Gemini or Vertex AI client (set in `⚙️` Settings to fast models like `gemini-4-hydrogen`). They return proposals in memory and stage `✓ Accept Change` and `✕ Reject` diff cards without writing to disk until the user clicks `✓ Accept Change`.
+Local in-pane AI actions (`Local AI Rewrite`, `3 Angles`, `Resolve Notes`, and `Local Fix` for SEO) live strictly in Zone 2 and stage in-memory `Accept` and `Reject` diff cards without writing to disk until accepted.
 
-The user clicks `💬 Send to Main Chat` when they want the main chat session to read the text or run chat workflows. When your user asks you in chat to resolve review comments in a file, find every `<!-- review: ... -->` and `<!-- review(...): ... -->` block, rewrite the preceding paragraph to answer the note, and delete the tag. When your user asks you to mark up a file in place instead of rewriting it right away, insert concise `<!-- review: [Dimension] Suggestion... -->` tags below the paragraphs that need work.
+The bottom **Agent Dock (Zone 4)** talks exclusively to the main coding agent using a canonical plain-text envelope (`File:`, `Target:`, `Context:`) with zero raw Markdown fences. Users can toggle staged chips (`Review Notes (N)`, active selection quote with line range, or bare `File` pointer) and click `Attach` (`updateModelContext`, passive context for their next message) or `Send` (`sendMessage`, immediate turn without overwriting attached context). When your user asks you in chat to resolve review comments in a file, find every `<!-- review: ... -->` and `<!-- review(...): ... -->` block, rewrite the preceding paragraph to answer the note, and delete the tag. When your user asks you to mark up a file in place instead of rewriting it right away, insert concise `<!-- review: [Dimension] Suggestion... -->` tags below the paragraphs that need work.
 
 ## Voice preservation & the zero-silent-edit rule
 
@@ -44,7 +44,7 @@ Across **all writing stages** (ideating, drafting, readability copyediting, or p
 
 ## Analysis tools
 
-The `speedgrapher` server provides four tools. Always pass absolute file paths in the `path` field when you audit workspace files.
+The `speedgrapher` server provides four analysis tools (alongside `open_speedgrapher` for the side-pane UI). Always pass absolute file paths in the `path` field when you audit workspace files.
 
 The goal is clear, jargon-free plain English that uses technical terms only when necessary. Draft naturally first from real writing samples, then run `fog`, `slop`, and `vale` once at the end as a final smoke alarm, never as a drafting target. Never distort a clear sentence or pad a short paragraph just to move a score.
 

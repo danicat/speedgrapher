@@ -18,209 +18,523 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
   <title>Speedgrapher</title>
 </head>
 <body>
   <div class="studio-shell" data-studio-mode="reader">
-    <!-- Top Toolbar: File Selector + Mode Toggle + Editor Lenses + Actions -->
-    <header class="studio-toolbar">
-      <div class="toolbar-group">
-        <div id="doc-nav-cluster" class="doc-nav-cluster hidden" hidden role="group" aria-label="Document Navigation History">
-          <button id="btn-nav-back" class="icon-btn" type="button" disabled data-tooltip="Back" data-tooltip-pos="right">
-            <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
-          </button>
-          <button id="btn-nav-forward" class="icon-btn" type="button" disabled data-tooltip="Forward">
-            <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-          </button>
-        </div>
-
-        <div class="file-selector-wrap">
-          <button id="btn-new-file" class="file-action-icon-btn" type="button" data-tooltip="New File (⌘N)" data-tooltip-pos="right" aria-label="New File">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-              <line x1="12" y1="18" x2="12" y2="12" />
-              <line x1="9" y1="15" x2="15" y2="15" />
-            </svg>
-          </button>
-          <button id="btn-open-file" class="file-action-icon-btn" type="button" data-tooltip="Open File… (⌘O)" aria-label="Open File" aria-haspopup="dialog" aria-expanded="false">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-            </svg>
-          </button>
-          <button id="btn-save-file" class="file-action-icon-btn" type="button" disabled data-tooltip="Save (⌘S)" aria-label="Save">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
-              <polyline points="17 21 17 13 7 13 7 21" />
-              <polyline points="7 3 7 8 15 8" />
-            </svg>
-          </button>
-          <button id="btn-save-as-file" class="file-action-icon-btn" type="button" disabled data-tooltip="Save As… (⇧⌘S)" aria-label="Save As">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M17 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7l-4-4z" />
-              <polyline points="7 3 7 8 15 8" />
-              <line x1="12" y1="12" x2="12" y2="18" />
-              <line x1="9" y1="15" x2="15" y2="15" />
-            </svg>
-          </button>
-          <div id="active-file-pill" class="active-file-pill hidden" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-            </svg>
-            <span id="active-file-label">Untitled</span>
-            <button id="btn-close-file" class="file-close-btn" type="button" data-tooltip="Close file" aria-label="Close document">×</button>
-          </div>
-
-          <!-- Instant Single-Directory Markdown File Browser Popover -->
-          <div id="file-browser-popover" class="file-browser-popover hidden" hidden role="dialog" aria-label="Open or Save Markdown File">
-            <div class="fb-header-row">
-              <div class="fb-roots-bar" role="group" aria-label="Quick Locations">
-                <button id="fb-root-workspace" class="fb-root-pill" type="button" title="Jump to Workspace root">Workspace</button>
-                <button id="fb-root-home" class="fb-root-pill" type="button" title="Jump to Home directory">Home</button>
-              </div>
-            </div>
-            <div id="fb-new-file-bar" class="fb-new-file-bar hidden" hidden>
-              <input id="fb-new-file-input" class="fb-new-file-input" type="text" placeholder="filename.md" autocomplete="off" spellcheck="false" />
-              <button id="fb-btn-create-confirm" class="btn-primary fb-create-btn" type="button">Save</button>
-              <button id="fb-btn-create-cancel" class="btn-secondary fb-create-btn" type="button">Cancel</button>
-            </div>
-            <div class="fb-nav-row">
-              <button id="fb-btn-up" class="fb-up-btn" type="button" title="Go to parent folder (↑)">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
-                <span>Up</span>
-              </button>
-              <div id="fb-current-dir" class="fb-current-dir" title=""></div>
-            </div>
-            <div class="fb-input-row">
-              <input id="fb-filter-input" class="fb-filter-input" type="text" placeholder="Filter folder or paste file path + Enter…" autocomplete="off" spellcheck="false" />
-            </div>
-            <div id="fb-entry-list" class="fb-entry-list" role="listbox" aria-label="Directory contents"></div>
-          </div>
-        </div>
-
-        <span id="sync-dot" class="status-dot" data-state="idle" data-tooltip="Ready"></span>
-
-        <!-- 4-Mode Segmented Control: Reader | Editor | Reviewer | Raw -->
-        <div class="mode-segmented-control" role="group" aria-label="Workspace Mode">
-          <button id="mode-btn-reader" class="mode-seg-btn active" type="button" data-mode="reader" data-tooltip="Reader" data-tooltip-pos="right">
-            <svg viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
-            <span>Reader</span>
-          </button>
-          <button id="mode-btn-editor" class="mode-seg-btn" type="button" data-mode="editor" data-tooltip="Editor">
-            <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-            <span>Editor</span>
-          </button>
-          <button id="mode-btn-reviewer" class="mode-seg-btn" type="button" data-mode="reviewer" data-tooltip="Reviewer">
-            <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            <span>Reviewer</span>
-          </button>
-          <button id="mode-btn-raw" class="mode-seg-btn" type="button" data-mode="raw" data-tooltip="Raw">
-            <svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-            <span>Raw</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Center: Editorial Lenses (Editor & Reviewer Modes) -->
-      <div id="editor-lens-cluster" class="lens-cluster editor-only hidden" hidden role="group" aria-label="Editorial Lenses">
-        <button id="lens-btn-heatmap" class="lens-chip active" type="button" data-lens="heatmap" data-tooltip="Heatmap" data-tooltip-pos="right" aria-label="Toggle Paragraph Heatmap">
-          <span id="heatmap-toggle-icon" class="lens-emoji-icon" aria-hidden="true">🔥</span>
-          <span id="metric-heatmap" class="lens-metric-val hidden" hidden>ON</span>
-        </button>
-        <button id="lens-btn-slop" class="lens-chip active" type="button" data-lens="slop" data-tooltip="Slop" aria-label="Toggle Slop Lens">
-          <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/></svg>
-          <span id="metric-slop" class="lens-val">—</span>
-        </button>
-        <button id="lens-btn-vale" class="lens-chip active" type="button" data-lens="vale" data-tooltip="Vale" aria-label="Toggle Vale Lens">
-          <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
-          <span id="metric-vale" class="lens-val">—</span>
-        </button>
-        <button id="lens-btn-fog" class="lens-chip" type="button" data-lens="fog" data-tooltip="Fog" aria-label="Toggle Fog Lens">
-          <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M16 17H7"/><path d="M17 21H9"/></svg>
-          <span id="metric-fog" class="lens-val">—</span>
+    <!-- Zone 1: Compact 40px Top Bar (single row, never wraps or clips) -->
+    <header class="zone-top" aria-label="Speedgrapher header">
+      <div class="zone-top-left">
+        <span id="app-logo-mark" class="app-logo-tile" aria-hidden="true">
+          <svg class="brand-logo-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="24" height="24" fill="none" aria-hidden="true">
+            <defs>
+              <filter id="sg-sticker-halo-top" x="-15%" y="-15%" width="130%" height="130%">
+                <feMorphology in="SourceAlpha" operator="dilate" radius="4.2" result="expanded"/>
+                <feFlood flood-color="#FFFBF5" result="haloColor"/>
+                <feComposite in="haloColor" in2="expanded" operator="in" result="whiteRim"/>
+                <feMerge>
+                  <feMergeNode in="whiteRim"/>
+                  <feMergeNode in="SourceGraphic"/>
+                </feMerge>
+              </filter>
+            </defs>
+            <g filter="url(#sg-sticker-halo-top)">
+              <rect x="44" y="13" width="15" height="12" rx="4" fill="#FDA4AF" stroke="#4A355E" stroke-width="4.2"/>
+              <rect x="63" y="13" width="15" height="12" rx="4" fill="#FEF08A" stroke="#4A355E" stroke-width="4.2"/>
+              <rect x="18" y="22" width="70" height="86" rx="14" fill="#FFFBF5"/>
+              <path d="M33 22 H32 C24.3 22 18 28.3 18 36 V94 C18 101.7 24.3 108 32 108 H33 V22 Z" fill="#86EFAC"/>
+              <rect x="18" y="22" width="70" height="86" rx="14" fill="none" stroke="#4A355E" stroke-width="5.2" stroke-linejoin="round"/>
+              <line x1="34" y1="24" x2="34" y2="106" stroke="#4A355E" stroke-width="4.2"/>
+              <rect x="43" y="38" width="34" height="7" rx="3.5" fill="#C7D2FE"/>
+              <rect x="43" y="52" width="26" height="7" rx="3.5" fill="#FDA4AF"/>
+              <rect x="43" y="66" width="30" height="7" rx="3.5" fill="#86EFAC"/>
+              <rect x="43" y="80" width="19" height="7" rx="3.5" fill="#FDBA74"/>
+              <g transform="translate(84, 63) rotate(42)">
+                <rect x="-8.5" y="-34" width="17" height="36" rx="8" fill="#C7D2FE" stroke="#4A355E" stroke-width="4.8" stroke-linejoin="round"/>
+                <rect x="-8.5" y="-6" width="17" height="10" rx="2" fill="#FEF08A" stroke="#4A355E" stroke-width="4.2"/>
+                <path d="M-7.5 4 L0 26 L7.5 4 Z" fill="#FFFBF5" stroke="#4A355E" stroke-width="4.8" stroke-linejoin="round"/>
+                <line x1="0" y1="14" x2="0" y2="25" stroke="#4A355E" stroke-width="2.6" stroke-linecap="round"/>
+                <circle cx="0" cy="12.5" r="2.5" fill="#4A355E"/>
+              </g>
+            </g>
+          </svg>
+        </span>
+        <span class="app-wordmark">Speedgrapher</span>
+        <button id="active-file-pill" class="bare-file-pill" type="button" aria-expanded="false" aria-controls="file-browser-drawer" data-tip="Switch or open Markdown file" data-kbd="⌘O" data-axis="bottom">
+          <span id="sync-dot" class="status-dot" data-state="idle" aria-hidden="true"></span>
+          <span id="active-file-label">Open file…</span>
         </button>
       </div>
 
-      <!-- Right: Review Dispatch, SEO & GEO, Undo/Redo, Send to Chat, Settings & Theme -->
-      <div class="toolbar-group toolbar-right">
-        <button id="btn-send-review-chat" class="btn-review-dispatch btn-review-chat hidden" type="button" hidden data-tooltip="Send to chat" data-tooltip-pos="left">
-          <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-          <span id="review-chat-count-label">0</span>
-        </button>
-
-        <button id="btn-send-review-agent" class="btn-review-dispatch hidden" type="button" hidden data-tooltip="Resolve" data-tooltip-pos="left">
-          <svg viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
-          <span id="review-count-label">0</span>
-        </button>
-
-        <div class="toolbar-actions-cluster" role="group" aria-label="Document &amp; Studio Actions">
-          <button id="btn-seo-geo" class="lens-chip seo-geo-chip editor-only hidden" hidden type="button" data-lens="seo" data-tooltip="SEO &amp; GEO" data-tooltip-pos="left">
-            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <span>SEO</span>
-            <span id="metric-seo" class="lens-metric-val">—</span>
+      <div class="zone-top-right" role="toolbar" focusgroup="toolbar wrap" aria-label="Workspace modes and settings">
+        <div class="palette-group" role="group" aria-label="Document modes">
+          <button id="mode-btn-reader" class="studio-icon-btn mode-seg-btn" type="button" data-mode="reader" aria-pressed="true" aria-label="Reader Mode (1)" data-tip="Reader Mode" data-kbd="1" data-axis="bottom">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 6.5C3 5.7 3.7 5 4.5 5H9a3 3 0 0 1 3 3v11a2 2 0 0 0-2-2H4.5A1.5 1.5 0 0 1 3 15.5v-9Z"/>
+              <path d="M21 6.5c0-.8-.7-1.5-1.5-1.5H15a3 3 0 0 0-3 3v11a2 2 0 0 1 2-2h5.5a1.5 1.5 0 0 0 1.5-1.5v-9Z"/>
+            </svg>
           </button>
-
-          <div class="history-btn-group editor-only" role="group" aria-label="Edit History">
-            <button id="btn-undo" class="tool-icon-btn editor-only hidden" hidden type="button" data-tooltip="Undo" data-tooltip-pos="left" aria-label="Undo" disabled>
-              <svg viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
-            </button>
-
-            <button id="btn-redo" class="tool-icon-btn editor-only hidden" hidden type="button" data-tooltip="Redo" data-tooltip-pos="left" aria-label="Redo" disabled>
-              <svg viewBox="0 0 24 24"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg>
-            </button>
-          </div>
-
-          <button id="btn-send-chat-top" class="tool-icon-btn accent-glow hidden" hidden type="button" data-tooltip="Send to chat" data-tooltip-pos="left" aria-label="Send to chat">
-            <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          <button id="mode-btn-editor" class="studio-icon-btn mode-seg-btn" type="button" data-mode="editor" aria-pressed="false" aria-label="Editor Mode (2)" data-tip="Editor Mode" data-kbd="2" data-axis="bottom">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/>
+              <path d="M18.5 3.5a2.1 2.1 0 0 1 3 3L12 16l-4 1 1-4 9.5-9.5Z"/>
+            </svg>
           </button>
-
-          <button id="btn-settings" class="tool-icon-btn" type="button" data-tooltip="Settings" data-tooltip-pos="left" aria-label="Settings">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <button id="mode-btn-reviewer" class="studio-icon-btn mode-seg-btn" type="button" data-mode="reviewer" aria-pressed="false" aria-label="Reviewer Mode (3)" data-tip="Reviewer Mode" data-kbd="3" data-axis="bottom">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4H6.5A2.5 2.5 0 0 1 4 13.5v-8Z"/>
+              <path d="M8.5 9.5l2 2 4.5-4.5"/>
+            </svg>
           </button>
-
-          <button id="btn-theme-toggle" class="tool-icon-btn" type="button" data-tooltip="Theme" data-tooltip-pos="left" aria-label="Toggle Light or Dark Theme">
-            <svg id="theme-icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-            <svg id="theme-icon-moon" class="hidden" hidden viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <button id="mode-btn-raw" class="studio-icon-btn mode-seg-btn" type="button" data-mode="raw" aria-pressed="false" aria-label="Raw Markdown (4)" data-tip="Raw Markdown" data-kbd="4" data-axis="bottom">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8.5 8L4 12l4.5 4"/>
+              <path d="M15.5 8L20 12l-4.5 4"/>
+              <path d="M13.5 6l-3 12"/>
+            </svg>
           </button>
         </div>
+
+        <button id="btn-settings" class="studio-icon-btn" type="button" aria-label="Settings (⌘,)" data-tip="Settings" data-kbd="⌘," data-axis="bottom">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+          </svg>
+        </button>
       </div>
     </header>
 
-    <!-- Diagnostic Error Toast -->
-    <div id="error-banner" class="error-toast hidden" role="alert" hidden>
-      <div>
-        <strong style="color: var(--col-bad);">Diagnostic Error</strong>
-        <pre id="error-banner-detail"></pre>
+    <!-- Zone 2: Progressive 34px Contextual Strip (collapsed 0px in Reader mode) -->
+    <div id="zone-strip" class="zone-strip hidden" hidden role="toolbar" focusgroup="toolbar wrap" aria-label="Editorial lenses and document tools">
+      <div class="zone-strip-left">
+        <div id="editor-lens-cluster" class="palette-group" role="group" aria-label="Editorial lenses">
+          <button id="lens-btn-heatmap" class="studio-icon-btn lens-chip" type="button" data-lens="heatmap" aria-pressed="true" aria-label="Heatmap Lens (H)" data-tip="Heatmap Lens" data-kbd="H" data-axis="bottom">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3.5" y="4" width="17" height="3.5" rx="1.5"/>
+              <rect x="3.5" y="10.25" width="13" height="3.5" rx="1.5" fill="currentColor" fill-opacity="0.28"/>
+              <rect x="3.5" y="16.5" width="17" height="3.5" rx="1.5" fill="currentColor" fill-opacity="0.12"/>
+            </svg>
+          </button>
+          <button id="lens-btn-slop" class="studio-icon-btn lens-chip" type="button" data-lens="slop" aria-pressed="true" aria-label="AI Slop Lens (S)" data-tip="AI Slop Lens" data-kbd="S" data-axis="bottom">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 5h16l-6.2 7.2V18l-3.6 1.8v-7.6L4 5Z"/>
+              <path d="M17.5 15.5l3 3"/>
+              <path d="M20.5 15.5l-3 3"/>
+            </svg>
+            <span id="dot-lens-slop" class="lens-alarm-dot hidden" hidden aria-hidden="true"></span>
+          </button>
+          <button id="lens-btn-vale" class="studio-icon-btn lens-chip" type="button" data-lens="vale" aria-pressed="true" aria-label="Vale Grammar Lens (V)" data-tip="Vale Grammar Lens" data-kbd="V" data-axis="bottom">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 4c-5.5.5-9.5 3.5-11.5 8.5L6 19l6.5-2.5C17.5 14.5 20 10 20 4Z"/>
+              <path d="M6 19l6-6"/>
+              <path d="M13 18.5l2 2 4-4"/>
+            </svg>
+            <span id="dot-lens-vale" class="lens-alarm-dot hidden" hidden aria-hidden="true"></span>
+          </button>
+          <button id="lens-btn-fog" class="studio-icon-btn lens-chip" type="button" data-lens="fog" aria-pressed="false" aria-label="Gunning Fog Lens (F)" data-tip="Gunning Fog Lens" data-kbd="F" data-axis="bottom">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 9c2-1.8 4-1.8 6 0s4 1.8 6 0 2.5-1 4 0"/>
+              <path d="M4 14c2-1.8 4-1.8 6 0s4 1.8 6 0 2.5-1 4 0"/>
+              <path d="M6 18.5h12"/>
+            </svg>
+            <span id="dot-lens-fog" class="lens-alarm-dot hidden" hidden aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <span class="h-sep" role="separator" aria-orientation="vertical"></span>
+
+        <button id="btn-seo-geo" class="studio-icon-btn lens-chip" type="button" data-lens="seo" aria-pressed="false" aria-label="SEO and GEO Audit (G)" data-tip="SEO &amp; GEO Audit" data-kbd="G" data-axis="bottom">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="6"/>
+            <path d="M20 20l-4.6-4.6"/>
+            <path d="M8 11.5l1.8-2 1.6 1.5 2-2.2"/>
+          </svg>
+        </button>
+
+        <div id="doc-nav-cluster" class="palette-group hidden" hidden role="group" aria-label="Document history">
+          <button id="btn-nav-back" class="studio-icon-btn" type="button" disabled aria-label="Previous document (⌘[)" data-tip="Back" data-kbd="⌘[" data-axis="bottom">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <button id="btn-nav-forward" class="studio-icon-btn" type="button" disabled aria-label="Next document (⌘])" data-tip="Forward" data-kbd="⌘]" data-axis="bottom">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        </div>
       </div>
-      <button id="btn-dismiss-error" class="block-mini-icon" type="button" data-tooltip="Dismiss" data-tooltip-pos="left">
-        <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
+
+      <div class="zone-strip-right" role="group" aria-label="Local AI and document actions">
+        <button id="btn-undo" class="studio-icon-btn" type="button" disabled aria-label="Undo (⌘Z)" data-tip="Undo" data-kbd="⌘Z" data-axis="bottom">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7H4v5"/><path d="M4 12a8 8 0 1 1 2.3 5.7"/></svg>
+        </button>
+        <button id="btn-redo" class="studio-icon-btn" type="button" disabled aria-label="Redo (⇧⌘Z)" data-tip="Redo" data-kbd="⇧⌘Z" data-axis="bottom">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 7h5v5"/><path d="M20 12a8 8 0 1 0-2.3 5.7"/></svg>
+        </button>
+
+        <span class="h-sep" role="separator" aria-orientation="vertical"></span>
+
+        <button id="btn-send-review-agent" class="studio-icon-btn studio-badge-btn hidden" hidden type="button" aria-label="Resolve review notes with local AI" data-tip="Resolve review notes (Local AI)" data-axis="bottom">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4H6.5A2.5 2.5 0 0 1 4 13.5v-8Z"/>
+            <path d="M8.5 9.5l2 2 4.5-4.5"/>
+          </svg>
+          <span id="review-count-label" class="btn-tiny-count">0</span>
+        </button>
+
+        <button id="btn-local-ai-rewrite" class="studio-icon-btn" type="button" aria-pressed="false" aria-label="Local Gemini AI Rewrite (⇧⌘K)" data-tip="Local AI Rewrite" data-kbd="⇧⌘K" data-axis="bottom">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 20L14 10"/>
+            <path d="M15 4l.9 2.6L18.5 7.5l-2.6.9L15 11l-.9-2.6-2.6-.9 2.6-.9L15 4Z"/>
+            <path d="M19 13l.5 1.5L21 15l-1.5.5L19 17l-.5-1.5L17 15l1.5-.5L19 13Z"/>
+          </svg>
+        </button>
+
+        <button id="btn-save-file" class="studio-icon-btn" type="button" disabled aria-label="Save Markdown (⌘S)" data-tip="Save Markdown" data-kbd="⌘S" data-axis="bottom">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 4h11l3 3v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4Z"/>
+            <path d="M8 4v5h7V4"/>
+            <rect x="8" y="14" width="8" height="6" rx="1"/>
+          </svg>
+        </button>
+
+        <button id="btn-display-mode" class="studio-icon-btn hidden" hidden type="button" aria-label="Toggle Fullscreen" data-tip="Fullscreen" data-axis="bottom">
+          <svg id="display-mode-expand-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          <svg id="display-mode-collapse-icon" class="hidden" hidden width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+        </button>
+      </div>
     </div>
 
-    <!-- Main Workspace: Full-Width Document Sheet -->
-    <div class="studio-workspace">
+    <!-- Top-Right Toast Stack (top: 48px; right: 12px; never overlaps Zone 4) -->
+    <div id="toast-stack" class="toast-stack" aria-live="polite">
+      <div id="error-banner" class="studio-toast studio-toast-error hidden" role="alert" hidden>
+        <span class="toast-icon" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none"/></svg>
+        </span>
+        <div class="toast-body">
+          <strong class="toast-title">Error</strong>
+          <pre id="error-banner-detail" class="toast-detail"></pre>
+        </div>
+        <button id="btn-dismiss-error" class="studio-icon-btn" type="button" aria-label="Dismiss error" data-tip="Dismiss" data-axis="bottom">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="studio-toast" class="studio-toast studio-toast-info hidden" hidden></div>
+    </div>
+    <p id="toolbar-live-status" class="visually-hidden" role="status" aria-live="polite"></p>
+
+    <!-- Zone 3: Unoccluded Main Stage (with collapsible inline drawers, zero floating popups) -->
+    <div class="zone-stage">
+      <!-- Inline Collapsible Drawer 1: File Switcher / New / Save As -->
+      <section id="file-browser-drawer" class="inline-drawer hidden" hidden aria-label="Open or save Markdown file">
+        <div class="inline-drawer-head">
+          <div class="fb-roots-bar" role="group" aria-label="Quick locations">
+            <button id="fb-root-workspace" class="fb-root-pill" type="button">Workspace</button>
+            <button id="fb-root-home" class="fb-root-pill" type="button">Home</button>
+          </div>
+          <div class="inline-drawer-actions">
+            <button id="btn-new-file" class="m3-btn m3-btn-tonal" type="button" data-tip="New draft" data-kbd="⌘N" data-axis="bottom">New</button>
+            <button id="btn-save-as-file" class="m3-btn m3-btn-outlined" type="button" disabled data-tip="Save copy as" data-kbd="⇧⌘S" data-axis="bottom">Save As</button>
+            <button id="btn-close-file" class="m3-btn m3-btn-outlined hidden" hidden type="button" data-tip="Close active file" data-axis="bottom">Close file</button>
+            <button id="btn-close-file-drawer" class="studio-icon-btn" type="button" aria-label="Close file switcher" data-tip="Close" data-kbd="Esc" data-axis="bottom">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+            </button>
+          </div>
+        </div>
+        <div id="fb-new-file-bar" class="fb-new-file-bar hidden" hidden>
+          <input id="fb-new-file-input" class="fb-new-file-input" type="text" placeholder="filename.md" autocomplete="off" spellcheck="false" />
+          <button id="fb-btn-create-confirm" class="m3-btn m3-btn-primary" type="button">Save</button>
+          <button id="fb-btn-create-cancel" class="m3-btn m3-btn-outlined" type="button">Cancel</button>
+        </div>
+        <div class="fb-nav-row">
+          <button id="fb-btn-up" class="fb-up-btn" type="button" aria-label="Parent folder" data-tip="Parent folder" data-axis="bottom">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+            <span>Up</span>
+          </button>
+          <div id="fb-current-dir" class="fb-current-dir"></div>
+        </div>
+        <div class="fb-input-row">
+          <input id="fb-filter-input" class="fb-filter-input" type="text" placeholder="Filter folder or paste file path + Enter…" autocomplete="off" spellcheck="false" />
+        </div>
+        <div id="fb-entry-list" class="fb-entry-list" role="listbox" aria-label="Directory contents"></div>
+      </section>
+
+      <!-- Inline Collapsible Drawer 2: SEO & GEO Audit -->
+      <section id="seo-inline-drawer" class="inline-drawer hidden" hidden aria-label="SEO and GEO audit">
+        <div class="inline-drawer-head">
+          <div class="inline-drawer-title">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M20 20l-4.6-4.6"/><path d="M8 11.5l1.8-2 1.6 1.5 2-2.2"/></svg>
+            <span>SEO &amp; GEO Audit</span>
+          </div>
+          <button id="btn-close-seo" class="studio-icon-btn" type="button" aria-label="Close SEO audit" data-tip="Close" data-kbd="Esc" data-axis="bottom">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <div class="seo-drawer-body">
+          <div class="seo-geo-score-row">
+            <div class="seo-geo-score-card">
+              <span class="seo-geo-score-label">SEO</span>
+              <strong id="seo-score-val" class="seo-geo-score-num">—</strong>
+            </div>
+            <div class="seo-geo-score-card">
+              <span class="seo-geo-score-label">GEO</span>
+              <strong id="geo-score-val" class="seo-geo-score-num">—</strong>
+            </div>
+          </div>
+
+          <div class="segmented-row">
+            <span class="drawer-field-label">Profile</span>
+            <div class="seg-control" role="group" aria-label="SEO document profile">
+              <button class="seg-btn active" type="button" data-doc-type="auto" aria-pressed="true">Auto</button>
+              <button class="seg-btn" type="button" data-doc-type="doc" aria-pressed="false">Doc</button>
+              <button class="seg-btn" type="button" data-doc-type="page" aria-pressed="false">Page</button>
+            </div>
+          </div>
+
+          <div class="seo-keyword-row">
+            <input id="keyword-input" class="text-input" type="text" placeholder="Target keyword…" />
+            <button id="btn-seo-agent-fix" class="m3-btn m3-btn-tonal" type="button" data-tip="Stage frontmatter fixes with local Gemini" data-axis="bottom">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20L14 10"/><path d="M15 4l.9 2.6L18.5 7.5l-2.6.9L15 11l-.9-2.6-2.6-.9 2.6-.9L15 4Z"/></svg>
+              <span>Local Fix</span>
+            </button>
+          </div>
+
+          <div class="seo-section-block">
+            <div class="seo-section-head">Metadata</div>
+            <div id="seo-metadata-split" class="seo-metadata-split"></div>
+          </div>
+
+          <div class="seo-section-block">
+            <div class="seo-section-head">GEO Checks</div>
+            <div id="geo-checks-strip" class="seo-checks-grid"></div>
+          </div>
+
+          <div class="seo-section-block">
+            <div class="seo-section-head">SEO Checks</div>
+            <div id="seo-checks-strip" class="seo-checks-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Inline Collapsible Bar 3: Local Gemini AI Rewrite / Resolve Comments (Strictly Zone 2/3, never Zone 4) -->
+      <section id="local-ai-bar" class="inline-drawer hidden" hidden aria-label="Local Gemini rewrite">
+        <div class="inline-drawer-head">
+          <div class="inline-drawer-title">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20L14 10"/><path d="M15 4l.9 2.6L18.5 7.5l-2.6.9L15 11l-.9-2.6-2.6-.9 2.6-.9L15 4Z"/><path d="M19 13l.5 1.5L21 15l-1.5.5L19 17l-.5-1.5L17 15l1.5-.5L19 13Z"/></svg>
+            <span id="cmd-title-label">Local AI Rewrite</span>
+            <span id="cmd-scope-badge" class="cmd-row-badge">Paragraph</span>
+          </div>
+          <button id="btn-close-cmd" class="studio-icon-btn" type="button" aria-label="Close local AI bar" data-tip="Close" data-kbd="Esc" data-axis="bottom">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <div id="cmd-context-preview" class="cmd-context-preview hidden" hidden></div>
+
+        <div class="cmd-input-row">
+          <input id="cmd-input" class="text-input" type="text" placeholder="Describe how local Gemini should rewrite this passage…" autocomplete="off" />
+          <button id="btn-cmd-submit" class="m3-btn m3-btn-tonal" type="button">Rewrite</button>
+        </div>
+      </section>
+
+      <!-- Inline Collapsible Bar 4: Diagnostic & Fix Inspector (replaces floating #lens-popover) -->
+      <section id="lens-inspector-bar" class="inline-drawer hidden" hidden aria-label="Editorial finding inspector">
+        <div class="inline-drawer-head">
+          <div class="inline-drawer-title">
+            <span id="popover-pillar-badge" class="popover-pillar-tag">SLOP</span>
+            <span id="popover-message" class="popover-msg"></span>
+          </div>
+          <button id="btn-popover-close" class="studio-icon-btn" type="button" aria-label="Close finding inspector" data-tip="Close" data-kbd="Esc" data-axis="bottom">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <div id="popover-explanation" class="popover-explanation hidden" hidden></div>
+        <div id="popover-diff-preview" class="popover-diff-box hidden" hidden></div>
+        <div id="popover-block-diag" class="popover-diag-box hidden" hidden></div>
+
+        <div id="popover-action-bar" class="lens-popover-bar">
+          <button id="btn-popover-replace" class="m3-btn m3-btn-primary hidden" type="button" hidden>Apply</button>
+          <button id="btn-popover-add-vocab" class="m3-btn m3-btn-outlined hidden" type="button" hidden>+ Vocab</button>
+          <button id="btn-popover-disable-rule" class="m3-btn m3-btn-outlined hidden" type="button" hidden>Mute</button>
+          <button id="btn-popover-ask-agent" class="m3-btn m3-btn-tonal" type="button">Local Rewrite</button>
+        </div>
+      </section>
+
+      <!-- Inline Collapsible Bar 5: Paragraph Review Comment Editor (replaces floating #comment-popover) -->
+      <section id="comment-inline-bar" class="inline-drawer hidden" hidden aria-label="Paragraph review comments">
+        <div class="inline-drawer-head">
+          <div class="inline-drawer-title">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/></svg>
+            <span id="comment-popover-title">Paragraph Comments</span>
+          </div>
+          <button id="btn-close-comment-popover" class="studio-icon-btn" type="button" aria-label="Close comment editor" data-tip="Close" data-kbd="Esc" data-axis="bottom">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div id="comment-popover-body" class="comment-popover-body"></div>
+      </section>
+
+      <!-- Scrollable Main Document Stage -->
       <main id="canvas-scroll" class="canvas-viewport">
-        <!-- Empty State Card / Clean File Picker -->
+        <!-- Empty State Card -->
         <div id="canvas-empty" class="empty-state-card">
-          <div class="empty-state-icon">
-            <svg viewBox="0 0 24 24"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
+          <div class="empty-state-icon" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5V5a2 2 0 0 1 2-2h9.5L20 7.5V19a2 2 0 0 1-2 2H6a2 2 0 0 1-2-1.5Z"/>
+              <path d="M14 3v5h5"/>
+              <path d="M8 12h8"/>
+              <path d="M8 16h5"/>
+              <circle cx="17" cy="16" r="1.2" fill="currentColor" stroke="none"/>
+            </svg>
           </div>
           <h2>Speedgrapher</h2>
-          <p id="empty-state-subtitle">Create a new file or open an existing Markdown file.</p>
+          <p id="empty-state-subtitle">Create a new draft or open an existing Markdown file.</p>
           <div class="empty-state-actions">
-            <button id="btn-empty-new-file" class="btn-primary" type="button">New File</button>
-            <button id="btn-empty-open-file" class="btn-secondary" type="button">Open File…</button>
+            <button id="btn-empty-new-file" class="m3-btn m3-btn-primary" type="button">New File</button>
+            <button id="btn-empty-open-file" class="m3-btn m3-btn-outlined" type="button">Open File…</button>
           </div>
           <div id="empty-recent-files" class="empty-files-list hidden" hidden></div>
         </div>
 
-        <!-- Block-Direct Document Sheet (Reader, Editor, Reviewer Modes) -->
+        <!-- Block-Direct Document Sheet (Reader & Reviewer Modes) -->
         <div id="block-canvas" class="document-sheet hidden" hidden aria-label="Markdown Document Canvas"></div>
+
+        <!-- Continuous WYSIWYG Document Sheet (Editor Mode) -->
+        <div id="wysiwyg-editor-wrap" class="document-sheet wysiwyg-editor-sheet hidden" hidden aria-label="WYSIWYG Markdown Editor">
+          <!-- Google Docs-Style Sticky Formatting Bar inside the WYSIWYG Document Sheet -->
+          <div id="editor-format-toolbar" class="editor-format-toolbar hidden" hidden role="toolbar" focusgroup="toolbar wrap" aria-label="Text formatting" aria-controls="wysiwyg-editor-host">
+            <div class="fmt-group" role="group" aria-label="Text style">
+              <select id="fmt-block-type" class="fmt-select" aria-label="Block style">
+                <option value="paragraph">Normal</option>
+                <option value="h1">Heading 1</option>
+                <option value="h2">Heading 2</option>
+                <option value="h3">Heading 3</option>
+                <option value="h4">Heading 4</option>
+              </select>
+            </div>
+
+            <span class="fmt-sep" role="separator" aria-orientation="vertical"></span>
+
+            <div class="fmt-group" role="group" aria-label="Inline formatting">
+              <button id="fmt-btn-bold" class="fmt-btn" type="button" aria-pressed="false" aria-label="Bold (⌘B)" data-tip="Bold" data-kbd="⌘B" data-axis="bottom"><strong>B</strong></button>
+              <button id="fmt-btn-italic" class="fmt-btn" type="button" aria-pressed="false" aria-label="Italic (⌘I)" data-tip="Italic" data-kbd="⌘I" data-axis="bottom"><em>I</em></button>
+              <button id="fmt-btn-strike" class="fmt-btn" type="button" aria-pressed="false" aria-label="Strikethrough" data-tip="Strikethrough" data-axis="bottom"><s>S</s></button>
+              <button id="fmt-btn-code" class="fmt-btn" type="button" aria-pressed="false" aria-label="Inline code (⌘E)" data-tip="Inline code" data-kbd="⌘E" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              </button>
+            </div>
+
+            <span class="fmt-sep" role="separator" aria-orientation="vertical"></span>
+
+            <div class="fmt-group" role="group" aria-label="Lists and blocks">
+              <button id="fmt-btn-bullet-list" class="fmt-btn" type="button" aria-pressed="false" aria-label="Bulleted list" data-tip="Bulleted list" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+              </button>
+              <button id="fmt-btn-ordered-list" class="fmt-btn" type="button" aria-pressed="false" aria-label="Numbered list" data-tip="Numbered list" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></svg>
+              </button>
+              <button id="fmt-btn-task-list" class="fmt-btn" type="button" aria-pressed="false" aria-label="Checklist" data-tip="Checklist" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              </button>
+              <button id="fmt-btn-blockquote" class="fmt-btn" type="button" aria-pressed="false" aria-label="Quote" data-tip="Blockquote" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/></svg>
+              </button>
+              <button id="fmt-btn-callout" class="fmt-btn" type="button" aria-pressed="false" aria-label="Callout alert" data-tip="Callout alert" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              </button>
+            </div>
+
+            <span class="fmt-sep" role="separator" aria-orientation="vertical"></span>
+
+            <div class="fmt-group" role="group" aria-label="Insert">
+              <button id="fmt-btn-link" class="fmt-btn" type="button" aria-label="Insert link or Hugo ref (⌘K)" data-tip="Link or Hugo ref" data-kbd="⌘K" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              </button>
+              <button id="fmt-btn-image" class="fmt-btn" type="button" aria-label="Insert local image or Hugo figure" data-tip="Local image / Hugo figure" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              </button>
+              <button id="fmt-btn-code-block" class="fmt-btn" type="button" aria-label="Insert code block" data-tip="Code block" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="9 10 7 12 9 14"/><polyline points="15 10 17 12 15 14"/></svg>
+              </button>
+              <button id="fmt-btn-table" class="fmt-btn" type="button" aria-label="Insert table" data-tip="Insert 3×3 table" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+              </button>
+              <button id="fmt-btn-hr" class="fmt-btn" type="button" aria-label="Insert horizontal divider" data-tip="Divider" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"/></svg>
+              </button>
+            </div>
+
+            <div id="fmt-table-actions" class="fmt-group fmt-table-group hidden" hidden role="group" aria-label="Table editing">
+              <span class="fmt-sep" role="separator" aria-orientation="vertical"></span>
+              <button id="fmt-btn-tbl-add-row" class="fmt-btn fmt-btn-text" type="button" data-tip="Add row below" data-axis="bottom">+Row</button>
+              <button id="fmt-btn-tbl-add-col" class="fmt-btn fmt-btn-text" type="button" data-tip="Add column right" data-axis="bottom">+Col</button>
+              <button id="fmt-btn-tbl-del-row" class="fmt-btn fmt-btn-text" type="button" data-tip="Delete row" data-axis="bottom">−Row</button>
+              <button id="fmt-btn-tbl-del-col" class="fmt-btn fmt-btn-text" type="button" data-tip="Delete column" data-axis="bottom">−Col</button>
+              <button id="fmt-btn-tbl-del" class="fmt-btn fmt-btn-text" type="button" data-tip="Delete table" data-axis="bottom">Del</button>
+            </div>
+
+            <div class="fmt-group fmt-right-group" role="group" aria-label="Active paragraph actions">
+              <button id="fmt-btn-block-diag" class="block-heatmap-pill fmt-diag-pill hidden" hidden type="button" data-tip="Inspect paragraph health" data-axis="bottom">Fog —</button>
+              <button id="fmt-btn-comment" class="fmt-btn" type="button" aria-label="Add review comment" data-tip="Add review note" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/></svg>
+              </button>
+              <button id="fmt-btn-tourney" class="fmt-btn" type="button" aria-label="3-Angle Variant Tournament" data-tip="Local AI: 3 Angles" data-axis="bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v11"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M18 8.5a8.5 8.5 0 0 1-9.5 8.5"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Inline Link / Hugo ref Editor Bar (Zero Popup) -->
+          <div id="editor-link-popover" class="inline-editor-subbar hidden" hidden role="region" aria-label="Edit link or Hugo ref">
+            <div class="subbar-grid">
+              <input id="link-pop-text" class="text-input" type="text" placeholder="Link text" autocomplete="off" />
+              <select id="link-pop-kind" class="text-input" aria-label="Link type">
+                <option value="url">URL / local file</option>
+                <option value="ref">Hugo ref</option>
+                <option value="relref">Hugo relref</option>
+              </select>
+              <input id="link-pop-url" class="text-input" type="text" placeholder="https://… or ./other.md" spellcheck="false" autocomplete="off" />
+              <div id="link-pop-lang-row" class="hidden" hidden>
+                <input id="link-pop-lang" class="text-input" type="text" placeholder="Hugo lang (optional)" spellcheck="false" autocomplete="off" />
+              </div>
+            </div>
+            <div class="subbar-actions">
+              <button id="btn-link-pop-open" class="m3-btn m3-btn-outlined hidden" hidden type="button">Open</button>
+              <button id="btn-link-pop-remove" class="m3-btn m3-btn-outlined hidden" hidden type="button">Remove</button>
+              <button id="btn-link-pop-cancel" class="m3-btn m3-btn-outlined" type="button">Cancel</button>
+              <button id="btn-link-pop-apply" class="m3-btn m3-btn-primary" type="button">Apply</button>
+            </div>
+          </div>
+
+          <!-- Inline Local Image / Hugo figure Editor Bar (Zero Popup) -->
+          <div id="editor-image-popover" class="inline-editor-subbar hidden" hidden role="region" aria-label="Edit local image">
+            <div class="subbar-grid">
+              <input id="img-pop-src" class="text-input" type="text" placeholder="./diagram.png or /images/hero.png" spellcheck="false" autocomplete="off" />
+              <input id="img-pop-alt" class="text-input" type="text" placeholder="Alt text (accessibility &amp; SEO)" autocomplete="off" />
+              <div id="img-pop-syntax-row">
+                <select id="img-pop-syntax" class="text-input" aria-label="Image Markdown syntax">
+                  <option value="markdown">Markdown ![alt](path)</option>
+                  <option value="hugo-figure">Hugo figure shortcode</option>
+                </select>
+              </div>
+              <div id="img-pop-caption-row" class="hidden" hidden>
+                <input id="img-pop-caption" class="text-input" type="text" placeholder="Caption (Hugo figure)" autocomplete="off" />
+              </div>
+            </div>
+            <div class="subbar-actions">
+              <button id="btn-img-pop-delete" class="m3-btn m3-btn-outlined hidden" hidden type="button">Delete</button>
+              <button id="btn-img-pop-cancel" class="m3-btn m3-btn-outlined" type="button">Cancel</button>
+              <button id="btn-img-pop-apply" class="m3-btn m3-btn-primary" type="button">Apply</button>
+            </div>
+          </div>
+
+          <div id="wysiwyg-frontmatter-host" class="wysiwyg-frontmatter-host hidden" hidden></div>
+          <div id="wysiwyg-editor-host" class="wysiwyg-editor-host"></div>
+        </div>
 
         <!-- Full-Document Raw Markdown Editor Sheet (Raw Mode) -->
         <div id="raw-editor-wrap" class="document-sheet raw-editor-sheet hidden" hidden aria-label="Raw Markdown Source Editor">
-          <div class="raw-editor-header" style="justify-content: flex-end;">
+          <div class="raw-editor-header">
             <span id="raw-line-count-badge" class="cmd-row-badge">0 lines</span>
           </div>
           <textarea id="raw-markdown-editor" class="raw-markdown-textarea" spellcheck="true" placeholder="Write raw Markdown here…"></textarea>
@@ -233,240 +547,209 @@
       </main>
     </div>
 
-    <!-- Floating Popover 1: SEO & GEO Readiness Audit (#panel-seo) -->
-    <section id="panel-seo" class="floating-popover hidden" hidden aria-label="SEO and GEO Readiness Audit">
-      <div class="panel-head">
-        <div class="panel-head-title">
-          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <span>SEO &amp; GEO</span>
+    <!-- Zone 4: Unified Bottom Agent Dock (EXCLUSIVE to Main Coding Agent) -->
+    <section id="agent-dock" class="zone-dock hidden" hidden aria-label="Main coding agent dock">
+      <!-- (a) Conditional 24px Attached-State Banner -->
+      <div id="dock-attached-banner" class="attached-banner hidden" hidden>
+        <div class="attached-banner-left">
+          <span class="attached-banner-icon" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11.2l-8.4 8.4a5.2 5.2 0 0 1-7.4-7.4l8.4-8.4a3.5 3.5 0 0 1 5 5l-8.4 8.4a1.8 1.8 0 0 1-2.5-2.5l7.7-7.7"/></svg>
+          </span>
+          <span id="dock-attached-label" class="attached-banner-text">Attached to next chat message</span>
         </div>
-        <button id="btn-close-seo" class="block-mini-icon" type="button" title="Close">
-          <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        <button id="btn-dock-clear-attached" class="attached-clear-btn" type="button">Clear</button>
+      </div>
+
+      <!-- (b) M3 Input Chip Context Tray -->
+      <div id="dock-context-tray" class="context-tray" role="toolbar" aria-label="Staged context for coding agent"></div>
+
+      <!-- (c) Auto-Growing IME-Safe Composer + Strict 2-Action Split -->
+      <div class="dock-composer-row">
+        <div class="dock-input-wrap">
+          <textarea id="dock-composer-input" class="dock-composer-input" rows="1" placeholder="Ask agent or add a note…" aria-label="Message or note for main coding agent"></textarea>
+        </div>
+        <button id="btn-dock-attach" class="m3-btn m3-btn-tonal dock-action-btn hidden" hidden type="button" data-tip="Attach passively to next chat message" data-kbd="⇧⌘↵" data-axis="top">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 11.2l-8.4 8.4a5.2 5.2 0 0 1-7.4-7.4l8.4-8.4a3.5 3.5 0 0 1 5 5l-8.4 8.4a1.8 1.8 0 0 1-2.5-2.5l7.7-7.7"/></svg>
+          <span>Attach</span>
         </button>
-      </div>
-
-      <div class="seo-geo-score-row">
-        <div class="seo-geo-score-card">
-          <span class="seo-geo-score-label">SEO</span>
-          <strong id="seo-score-val" class="seo-geo-score-num">—</strong>
-        </div>
-        <div class="seo-geo-score-card">
-          <span class="seo-geo-score-label">GEO</span>
-          <strong id="geo-score-val" class="seo-geo-score-num">—</strong>
-        </div>
-      </div>
-
-      <div class="segmented-row">
-        <span style="font-size: 11px; color: var(--text-muted);">Profile</span>
-        <div class="segmented-control" role="group">
-          <button class="seg-btn active" type="button" data-doc-type="auto">Auto</button>
-          <button class="seg-btn" type="button" data-doc-type="doc">Doc</button>
-          <button class="seg-btn" type="button" data-doc-type="page">Page</button>
-        </div>
-      </div>
-
-      <div style="display: flex; gap: 6px;">
-        <input id="keyword-input" class="text-input" type="text" placeholder="Target keyword…" />
-        <button id="btn-seo-agent-fix" class="btn-primary" type="button" style="white-space: nowrap;" data-tooltip="Fix SEO" data-tooltip-pos="left">✨ Fix</button>
-      </div>
-
-      <div class="seo-section-block">
-        <div class="seo-section-head">Metadata</div>
-        <div id="seo-metadata-split" class="seo-metadata-split"></div>
-      </div>
-
-      <div class="seo-section-block">
-        <div class="seo-section-head">GEO Checks</div>
-        <div id="geo-checks-strip" class="seo-checks-grid"></div>
-      </div>
-
-      <div class="seo-section-block">
-        <div class="seo-section-head">SEO Checks</div>
-        <div id="seo-checks-strip" class="seo-checks-grid"></div>
+        <button id="btn-dock-send" class="m3-btn m3-btn-primary dock-action-btn hidden" hidden type="button" data-tip="Send immediate turn to coding agent" data-kbd="⌘↵" data-axis="top">
+          <span>Send</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>
+        </button>
       </div>
     </section>
 
-    <!-- Floating Popover 2: AI Rewrite & Send to Chat (#cmd-palette) -->
-    <section id="cmd-palette" class="floating-popover hidden" hidden aria-label="AI Rewrite or Send to Chat">
-      <div class="panel-head">
-        <div class="panel-head-title">
-          <svg id="cmd-title-icon-ai" viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
-          <svg id="cmd-title-icon-chat" class="hidden" hidden viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-          <span id="cmd-title-label">AI Rewrite</span>
-        </div>
-        <div style="display: flex; align-items: center; gap: 6px;">
-          <span id="cmd-scope-badge" class="cmd-row-badge">Full Doc</span>
-          <button id="btn-close-cmd" class="block-mini-icon" type="button" title="Close (Esc)">
-            <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    <!-- Sole Sanctioned Popup: Native <dialog closedby="any"> Settings (3-Layer Config Boundary) -->
+    <dialog id="settings-dialog" closedby="any" class="settings-dialog" aria-labelledby="settings-title">
+      <div class="settings-dialog-shell">
+        <header class="settings-dialog-head">
+          <div class="settings-dialog-title-wrap">
+            <span class="app-logo-tile" aria-hidden="true">
+              <svg class="brand-logo-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="24" height="24" fill="none" aria-hidden="true">
+                <defs>
+                  <filter id="sg-sticker-halo-settings" x="-15%" y="-15%" width="130%" height="130%">
+                    <feMorphology in="SourceAlpha" operator="dilate" radius="4.2" result="expanded"/>
+                    <feFlood flood-color="#FFFBF5" result="haloColor"/>
+                    <feComposite in="haloColor" in2="expanded" operator="in" result="whiteRim"/>
+                    <feMerge>
+                      <feMergeNode in="whiteRim"/>
+                      <feMergeNode in="SourceGraphic"/>
+                    </feMerge>
+                  </filter>
+                </defs>
+                <g filter="url(#sg-sticker-halo-settings)">
+                  <rect x="44" y="13" width="15" height="12" rx="4" fill="#FDA4AF" stroke="#4A355E" stroke-width="4.2"/>
+                  <rect x="63" y="13" width="15" height="12" rx="4" fill="#FEF08A" stroke="#4A355E" stroke-width="4.2"/>
+                  <rect x="18" y="22" width="70" height="86" rx="14" fill="#FFFBF5"/>
+                  <path d="M33 22 H32 C24.3 22 18 28.3 18 36 V94 C18 101.7 24.3 108 32 108 H33 V22 Z" fill="#86EFAC"/>
+                  <rect x="18" y="22" width="70" height="86" rx="14" fill="none" stroke="#4A355E" stroke-width="5.2" stroke-linejoin="round"/>
+                  <line x1="34" y1="24" x2="34" y2="106" stroke="#4A355E" stroke-width="4.2"/>
+                  <rect x="43" y="38" width="34" height="7" rx="3.5" fill="#C7D2FE"/>
+                  <rect x="43" y="52" width="26" height="7" rx="3.5" fill="#FDA4AF"/>
+                  <rect x="43" y="66" width="30" height="7" rx="3.5" fill="#86EFAC"/>
+                  <rect x="43" y="80" width="19" height="7" rx="3.5" fill="#FDBA74"/>
+                  <g transform="translate(84, 63) rotate(42)">
+                    <rect x="-8.5" y="-34" width="17" height="36" rx="8" fill="#C7D2FE" stroke="#4A355E" stroke-width="4.8" stroke-linejoin="round"/>
+                    <rect x="-8.5" y="-6" width="17" height="10" rx="2" fill="#FEF08A" stroke="#4A355E" stroke-width="4.2"/>
+                    <path d="M-7.5 4 L0 26 L7.5 4 Z" fill="#FFFBF5" stroke="#4A355E" stroke-width="4.8" stroke-linejoin="round"/>
+                    <line x1="0" y1="14" x2="0" y2="25" stroke="#4A355E" stroke-width="2.6" stroke-linecap="round"/>
+                    <circle cx="0" cy="12.5" r="2.5" fill="#4A355E"/>
+                  </g>
+                </g>
+              </svg>
+            </span>
+            <h2 id="settings-title" class="settings-dialog-title">Speedgrapher Settings</h2>
+          </div>
+          <button id="btn-close-settings" class="studio-icon-btn" type="button" aria-label="Close settings" data-tip="Close" data-kbd="Esc" data-axis="bottom">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
           </button>
-        </div>
-      </div>
+        </header>
 
-      <div class="cmd-input-box">
-        <input id="cmd-input" type="text" placeholder="Describe how to rewrite this passage…" autocomplete="off" />
-        <button id="btn-cmd-submit" class="btn-primary" type="button" style="white-space: nowrap;" data-tooltip="Rewrite with AI" data-tooltip-pos="left">✨ Rewrite</button>
-      </div>
-
-      <div id="cmd-context-preview" class="cmd-context-preview"></div>
-    </section>
-
-    <!-- Floating Popover 3: 3-Tab Settings Modal (#panel-settings) -->
-    <section id="panel-settings" class="floating-popover settings-popover hidden" hidden aria-label="Settings">
-      <div class="panel-head">
-        <div class="panel-head-title">
-          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span>Settings</span>
-        </div>
-        <div style="display: flex; align-items: center; gap: 6px;">
-          <span id="settings-status-badge" class="cmd-row-badge">Not Configured</span>
-          <button id="btn-close-settings" class="block-mini-icon" type="button" title="Close (Esc)">
-            <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          </button>
-        </div>
-      </div>
-
-      <div class="settings-tabs" role="tablist" aria-label="Settings Sections">
-        <button id="tab-btn-general" class="settings-tab-btn active" type="button" role="tab" data-settings-tab="general">AI &amp; General</button>
-        <button id="tab-btn-vale" class="settings-tab-btn" type="button" role="tab" data-settings-tab="vale">Vale Rules</button>
-        <button id="tab-btn-vocab" class="settings-tab-btn" type="button" role="tab" data-settings-tab="vocab">Vocabulary</button>
-      </div>
-
-      <!-- Tab 1: AI & General -->
-      <div id="settings-tab-general" class="settings-tab-pane">
-        <div class="segmented-row">
-          <span style="font-size: 11px; color: var(--text-muted);">Authentication Mode</span>
-          <div class="segmented-control" role="group" aria-label="AI Authentication Mode">
-            <button class="seg-btn settings-auth-btn active" type="button" data-auth-mode="vertex">Vertex AI (ADC)</button>
-            <button class="seg-btn settings-auth-btn" type="button" data-auth-mode="apikey">Gemini API Key</button>
-          </div>
-        </div>
-
-        <div id="settings-vertex-section" style="display: flex; flex-direction: column; gap: 8px;">
-          <div style="display: flex; flex-direction: column; gap: 4px;">
-            <label for="settings-project-input" style="font-size: 11px; color: var(--text-muted); font-weight: 600;">GCP Project ID</label>
-            <input id="settings-project-input" class="text-input" type="text" placeholder="e.g. my-gcp-project-id" spellcheck="false" autocomplete="off" />
-          </div>
-
-          <div style="display: flex; flex-direction: column; gap: 4px;">
-            <label for="settings-location-input" style="font-size: 11px; color: var(--text-muted); font-weight: 600;">Region / Location</label>
-            <input id="settings-location-input" class="text-input" type="text" placeholder="global" value="global" spellcheck="false" autocomplete="off" />
-          </div>
-
-          <div id="settings-adc-status" style="font-size: 10.5px; color: var(--text-muted); padding: 4px 8px; border-radius: 6px; background: var(--card-bg); border: 1px solid var(--card-border-col);">
-            Checking Application Default Credentials (ADC)…
-          </div>
-        </div>
-
-        <div id="settings-apikey-section" class="hidden" hidden style="display: flex; flex-direction: column; gap: 8px;">
-          <div style="display: flex; flex-direction: column; gap: 4px;">
-            <div style="display: flex; align-items: center; justify-content: space-between;">
-              <label for="settings-apikey-input" style="font-size: 11px; color: var(--text-muted); font-weight: 600;">Gemini API Key</label>
-              <span id="settings-apikey-mask" style="font-size: 10.5px; font-family: var(--font-mono); color: var(--col-good);"></span>
+        <div class="settings-dialog-body">
+          <!-- Section 1: Layer 1 AI Connection (Strictly Read-Only) -->
+          <section class="settings-section" aria-labelledby="settings-sec-env">
+            <div class="settings-section-head">
+              <h3 id="settings-sec-env">AI Connection (Read-Only)</h3>
+              <span id="settings-status-badge" class="settings-status-pill">Checking…</span>
             </div>
-            <div style="display: flex; gap: 6px;">
-              <input id="settings-apikey-input" class="text-input" type="password" placeholder="Enter GEMINI_API_KEY…" spellcheck="false" autocomplete="off" />
-              <button id="btn-clear-apikey" class="btn-secondary hidden" hidden type="button" style="white-space: nowrap;">Clear</button>
+            <div class="settings-ro-card">
+              <div class="settings-ro-row">
+                <span class="settings-ro-label">Sign-in method</span>
+                <span id="settings-ro-provider" class="settings-ro-value">—</span>
+              </div>
+              <div class="settings-ro-row">
+                <span class="settings-ro-label">Default model</span>
+                <code id="settings-ro-default-model" class="settings-ro-code">gemini-4-hydrogen</code>
+              </div>
+              <div id="settings-ro-project-row" class="settings-ro-row hidden" hidden>
+                <span class="settings-ro-label">Google Cloud project</span>
+                <code id="settings-ro-project" class="settings-ro-code">—</code>
+              </div>
             </div>
-          </div>
+            <p id="settings-ro-remediation" class="settings-remediation hidden" hidden></p>
+            <p class="settings-hint">API keys, Google Cloud sign-in, and default models are set in <code>mcp_config.json</code> or your terminal and cannot be changed here.</p>
+          </section>
+
+          <hr class="settings-divider" />
+
+          <!-- Section 2: Layer 2 Workspace Preferences -->
+          <section class="settings-section" aria-labelledby="settings-sec-workspace">
+            <div class="settings-section-head">
+              <h3 id="settings-sec-workspace">Workspace (<span id="settings-workspace-name">default</span>)</h3>
+              <span id="settings-model-inherit-badge" class="settings-inherit-note">Using default</span>
+              <button id="btn-reset-model-override" class="settings-link-btn hidden" hidden type="button">Reset</button>
+            </div>
+
+            <label class="settings-field-row">
+              <span>Workspace model</span>
+              <input id="settings-model-input" class="text-input settings-compact-input" type="text" placeholder="Use default model" spellcheck="false" autocomplete="off" />
+            </label>
+
+            <div class="settings-field-row">
+              <span>Thinking depth</span>
+              <div class="seg-control" role="group" aria-label="Thinking depth">
+                <button class="seg-btn settings-thinking-btn" type="button" data-thinking-level="LOW" aria-pressed="true">Low</button>
+                <button class="seg-btn settings-thinking-btn" type="button" data-thinking-level="MEDIUM" aria-pressed="false">Medium</button>
+                <button class="seg-btn settings-thinking-btn" type="button" data-thinking-level="HIGH" aria-pressed="false">High</button>
+              </div>
+            </div>
+
+            <div class="settings-field-row">
+              <span>SEO page type</span>
+              <div class="seg-control" role="group" aria-label="Workspace SEO page type">
+                <button class="seg-btn settings-seo-profile-btn" type="button" data-ws-doc-type="auto" aria-pressed="true">Auto</button>
+                <button class="seg-btn settings-seo-profile-btn" type="button" data-ws-doc-type="page" aria-pressed="false">Page</button>
+                <button class="seg-btn settings-seo-profile-btn" type="button" data-ws-doc-type="doc" aria-pressed="false">Docs</button>
+              </div>
+            </div>
+
+            <label class="settings-field-row">
+              <span>Target keyword</span>
+              <input id="settings-keyword-input" class="text-input settings-compact-input" type="text" placeholder="Optional SEO keyword" autocomplete="off" />
+            </label>
+
+            <div class="settings-field-row">
+              <span>Grammar rules file</span>
+              <div class="seg-control" role="group" aria-label="Grammar rules file scope">
+                <button id="vale-scope-local-btn" class="seg-btn vale-scope-btn" type="button" data-vale-scope="local" aria-pressed="true">Project (.vale.ini)</button>
+                <button id="vale-scope-global-btn" class="seg-btn vale-scope-btn" type="button" data-vale-scope="global" aria-pressed="false">Global</button>
+              </div>
+            </div>
+            <div id="vale-config-path-badge" class="settings-path-hint"></div>
+
+            <details class="settings-disclosure">
+              <summary class="settings-disclosure-summary">Grammar rules &amp; allowed words</summary>
+              <div class="settings-disclosure-body">
+                <div class="settings-inline-row">
+                  <input id="vale-filter-input" class="text-input" type="text" placeholder="Filter grammar rules…" />
+                  <button id="vale-filter-active-btn" class="m3-btn m3-btn-outlined" type="button">Used here</button>
+                </div>
+                <div id="vale-rules-list" class="vale-rules-list"></div>
+
+                <div class="settings-subhead">Allowed words (<code>accept.txt</code>)</div>
+                <div class="settings-inline-row">
+                  <input id="vocab-new-term-input" class="text-input" type="text" placeholder="Add word (e.g. Ebitengine, Genkit)…" />
+                  <button id="btn-add-vocab-term" class="m3-btn m3-btn-tonal" type="button">Add</button>
+                </div>
+                <div id="vocab-list" class="vocab-terms-list"></div>
+              </div>
+            </details>
+          </section>
+
+          <hr class="settings-divider" />
+
+          <!-- Section 3: Layer 3 Appearance & Chat -->
+          <section class="settings-section" aria-labelledby="settings-sec-appearance">
+            <div class="settings-section-head">
+              <h3 id="settings-sec-appearance">Appearance &amp; Chat</h3>
+            </div>
+
+            <div class="settings-field-row">
+              <span>Theme</span>
+              <div class="seg-control" role="group" aria-label="Theme preference">
+                <button class="seg-btn settings-theme-btn" type="button" data-theme-pref="host" aria-pressed="true">Match app</button>
+                <button class="seg-btn settings-theme-btn" type="button" data-theme-pref="light" aria-pressed="false">Light</button>
+                <button class="seg-btn settings-theme-btn" type="button" data-theme-pref="dark" aria-pressed="false">Dark</button>
+              </div>
+            </div>
+
+            <label class="settings-check-row">
+              <span>Include line numbers when sending to chat</span>
+              <input id="settings-include-lines-check" type="checkbox" checked />
+            </label>
+          </section>
         </div>
 
-        <div style="display: flex; flex-direction: column; gap: 4px;">
-          <label for="settings-model-input" style="font-size: 11px; color: var(--text-muted); font-weight: 600;">Model ID</label>
-          <input id="settings-model-input" class="text-input" type="text" value="gemini-4-hydrogen" placeholder="gemini-4-hydrogen" spellcheck="false" autocomplete="off" />
-        </div>
-
-        <div class="segmented-row">
-          <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">Thinking Level</span>
-          <div class="segmented-control" role="group" aria-label="Gemini Thinking Level">
-            <button class="seg-btn settings-thinking-btn active" type="button" data-thinking-level="LOW">LOW</button>
-            <button class="seg-btn settings-thinking-btn" type="button" data-thinking-level="MEDIUM">MEDIUM</button>
-            <button class="seg-btn settings-thinking-btn" type="button" data-thinking-level="HIGH">HIGH</button>
-          </div>
-        </div>
-
-        <div style="display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding-top: 4px;">
-          <button id="btn-save-settings" class="btn-primary" type="button">Save Settings</button>
-        </div>
+        <!-- Sticky 44px Eager Auto-Save Footer -->
+        <footer class="settings-dialog-footer">
+          <span id="settings-save-status" class="settings-save-status">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
+            <span id="settings-save-status-text">All changes saved</span>
+          </span>
+          <button id="btn-done-settings" class="m3-btn m3-btn-primary" type="button">Done</button>
+        </footer>
       </div>
-
-      <!-- Tab 2: Vale Rules -->
-      <div id="settings-tab-vale" class="settings-tab-pane hidden" hidden>
-        <div class="segmented-row">
-          <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">Rule Scope</span>
-          <div class="segmented-control" role="group" aria-label="Vale Configuration Scope">
-            <button class="seg-btn vale-scope-btn active" type="button" data-vale-scope="global">Global (Account)</button>
-            <button class="seg-btn vale-scope-btn" type="button" data-vale-scope="local">Project (Local)</button>
-          </div>
-        </div>
-        <div style="font-size: 10.5px; color: var(--text-muted); line-height: 1.35;">
-          Global rules apply to your entire account. Project rules override Global rules for the active workspace.
-        </div>
-        <div style="display: flex; gap: 6px; align-items: center;">
-          <input id="vale-rules-search" class="text-input" type="text" placeholder="Search Vale rules (e.g. Google.Headings)…" autocomplete="off" />
-          <button id="vale-filter-active-btn" class="btn-secondary" type="button" style="white-space: nowrap;">Active in Doc</button>
-        </div>
-        <div id="vale-config-path-badge" style="font-family: var(--font-mono); font-size: 10px; color: var(--text-muted);"></div>
-        <div id="vale-rules-list" class="vale-rules-list"></div>
-      </div>
-
-      <!-- Tab 3: Vocabulary -->
-      <div id="settings-tab-vocab" class="settings-tab-pane hidden" hidden>
-        <div class="segmented-row">
-          <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">Vocabulary Scope</span>
-          <div class="segmented-control" role="group" aria-label="Vocabulary Scope">
-            <button class="seg-btn vale-scope-btn active" type="button" data-vale-scope="global">Global (Account)</button>
-            <button class="seg-btn vale-scope-btn" type="button" data-vale-scope="local">Project (Local)</button>
-          </div>
-        </div>
-        <div style="font-size: 11px; color: var(--text-muted); line-height: 1.4;">
-          Global and Project vocabularies are merged automatically so your shared account vocabulary works across every project.
-        </div>
-        <div id="vocab-config-path-badge" style="font-family: var(--font-mono); font-size: 10px; color: var(--text-muted);"></div>
-        <div style="display: flex; gap: 6px;">
-          <input id="vocab-new-term-input" class="text-input" type="text" placeholder="Add accepted term (e.g. Ebitengine, Genkit)…" autocomplete="off" />
-          <button id="btn-vocab-add" class="btn-primary" type="button" style="white-space: nowrap;">+ Add Term</button>
-        </div>
-        <div id="vocab-list" class="vocab-terms-list"></div>
-      </div>
-    </section>
-
-    <!-- Floating Popover 5: Paragraph Comment Popup Window (#comment-popover) -->
-    <section id="comment-popover" class="floating-popover comment-popover hidden" hidden role="dialog" aria-label="Paragraph Review Comments">
-      <div class="panel-head">
-        <div class="panel-head-title">
-          <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          <span id="comment-popover-title">Paragraph Comments</span>
-        </div>
-        <button id="btn-close-comment-popover" class="block-mini-icon" type="button" title="Close (Esc)">
-          <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-      <div id="comment-popover-body" class="comment-popover-body"></div>
-    </section>
-
-    <!-- Singleton Hover & Pinned Suggestion / Paragraph Diagnostic Popover (#lens-popover) -->
-    <div id="lens-popover" class="lens-popover hidden" hidden role="dialog" aria-label="Editorial Suggestion">
-      <div class="lens-popover-top">
-        <div style="display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;">
-          <span id="popover-pillar-badge" class="popover-pillar-tag">SLOP</span>
-          <span id="popover-message" class="popover-msg"></span>
-        </div>
-        <button id="btn-popover-close" class="block-mini-icon" type="button" title="Close">
-          <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-
-      <div id="popover-explanation" class="popover-explanation hidden" hidden></div>
-      <div id="popover-diff-preview" class="popover-diff-box hidden" hidden></div>
-      <div id="popover-block-diag" class="popover-diag-box hidden" hidden></div>
-
-      <div id="popover-action-bar" class="lens-popover-bar">
-        <button id="btn-popover-replace" class="btn-success hidden" type="button" hidden>Apply</button>
-        <button id="btn-popover-add-vocab" class="btn-secondary hidden" type="button" hidden data-tooltip="Add vocab">+ Vocab</button>
-        <button id="btn-popover-disable-rule" class="btn-secondary hidden" type="button" hidden data-tooltip="Mute rule">Mute</button>
-        <button id="btn-popover-ask-agent" class="btn-secondary" type="button">✨ Rewrite</button>
-      </div>
-    </div>
+    </dialog>
   </div>
 
   <script type="module" src="/src/main.js"></script>

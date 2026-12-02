@@ -21,7 +21,7 @@ import {
   setSyncStatus,
   showError,
   clearError,
-  hasMessageCapability,
+  showStudioToast,
 } from './state.js';
 import { callMcpTool } from './api.js';
 import {
@@ -42,6 +42,9 @@ import {
   launchVariantTournamentForBlock,
 } from './ai.js';
 import { closeFileBrowserPopover, updateFilePickerLabel, syncDocumentToDisk } from './sync.js';
+import { renderAgentDock, stagePassageToAgentDock } from './agent-dock.js';
+import { ICONS } from './icons.js';
+import { setElementTooltip } from './tooltips.js';
 
 export function buildSpanContextDiffHtml(block, span) {
   const raw = block.raw || '';
@@ -92,19 +95,6 @@ export function buildSpanContextDiffHtml(block, span) {
 
 export function bindLensSpanHoverEvents() {
   document.querySelectorAll('mark.lens-span').forEach((mark) => {
-    mark.addEventListener('mouseenter', () => {
-      if (state.popoverPinned) return;
-      if (runtime.popoverHideTimer) {
-        clearTimeout(runtime.popoverHideTimer);
-        runtime.popoverHideTimer = null;
-      }
-      const span = state.spans.find((s) => s.id === mark.dataset.spanId);
-      if (span) showLensPopover(mark, span, false);
-    });
-    mark.addEventListener('mouseleave', () => {
-      if (state.popoverPinned) return;
-      scheduleHideLensPopover();
-    });
     mark.addEventListener('click', (e) => {
       if (state.studioMode === 'editor') return;
       e.stopPropagation();
@@ -115,21 +105,8 @@ export function bindLensSpanHoverEvents() {
   });
 }
 
-export function positionLensPopoverNear(anchorEl) {
-  const pop = document.getElementById('lens-popover');
-  if (!pop || !anchorEl) return;
-  const rect = anchorEl.getBoundingClientRect();
-  let top = rect.top - pop.offsetHeight - 8;
-  if (top < 8) {
-    top = Math.min(window.innerHeight - pop.offsetHeight - 8, rect.bottom + 8);
-  }
-  const left = Math.min(window.innerWidth - pop.offsetWidth - 12, Math.max(8, rect.left));
-  pop.style.top = `${Math.max(8, top)}px`;
-  pop.style.left = `${left}px`;
-}
-
-export function showLensPopover(anchorEl, span, pinned = false) {
-  const pop = document.getElementById('lens-popover');
+export function showLensPopover(_anchorEl, span, pinned = true) {
+  const bar = document.getElementById('lens-inspector-bar');
   const badge = document.getElementById('popover-pillar-badge');
   const msg = document.getElementById('popover-message');
   const explanationEl = document.getElementById('popover-explanation');
@@ -140,10 +117,13 @@ export function showLensPopover(anchorEl, span, pinned = false) {
   const addVocabBtn = document.getElementById('btn-popover-add-vocab');
   const disableRuleBtn = document.getElementById('btn-popover-disable-rule');
   const askAgentBtn = document.getElementById('btn-popover-ask-agent');
-  if (!pop || !badge || !msg || !diffPreview || !diagBox || !actionBar || !replaceBtn || !askAgentBtn) return;
+  if (!bar || !badge || !msg || !diffPreview || !diagBox || !actionBar || !replaceBtn || !askAgentBtn) return;
+
+  // In zero-popup inline mode, only open on explicit click/pin so hover never shifts the document stage.
+  if (!pinned) return;
 
   state.activePopoverSpanId = span.id;
-  state.popoverPinned = Boolean(pinned);
+  state.popoverPinned = true;
 
   setHidden(diagBox, true);
   setHidden(actionBar, false);
@@ -166,7 +146,7 @@ export function showLensPopover(anchorEl, span, pinned = false) {
     const diffHtml = buildSpanContextDiffHtml(block, span);
     diffPreview.innerHTML = `
       <div class="popover-diff-label">${
-        span.replacement !== null && span.replacement !== undefined ? 'Before → After Context Diff Preview' : 'Flagged Context'
+        span.replacement !== null && span.replacement !== undefined ? 'Before → After Preview' : 'Flagged Passage'
       }</div>
       <div class="popover-diff-body">${diffHtml}</div>
     `;
@@ -205,7 +185,7 @@ export function showLensPopover(anchorEl, span, pinned = false) {
   if (disableRuleBtn) {
     if (span.pillar === 'vale' && ruleId && ruleId.includes('.')) {
       setHidden(disableRuleBtn, false);
-      disableRuleBtn.textContent = 'Mute';
+      disableRuleBtn.textContent = 'Mute rule';
       disableRuleBtn.onclick = () => {
         setValeRuleEnabled(ruleId, false);
         hideLensPopover();
@@ -215,31 +195,30 @@ export function showLensPopover(anchorEl, span, pinned = false) {
     }
   }
 
-  askAgentBtn.textContent = '✨ Rewrite';
+  askAgentBtn.innerHTML = `${ICONS.aiWand(13)}<span>Local Rewrite</span>`;
   askAgentBtn.onclick = () => {
     hideLensPopover();
     dispatchContextualSpanFixToAgent(span);
   };
 
-  setHidden(pop, false);
-  positionLensPopoverNear(anchorEl);
+  setHidden(bar, false);
 }
 
-export function showBlockDiagnosticPopover(anchorEl, block, diag) {
-  const pop = document.getElementById('lens-popover');
+export function showBlockDiagnosticPopover(_anchorEl, block, diag) {
+  const bar = document.getElementById('lens-inspector-bar');
   const badge = document.getElementById('popover-pillar-badge');
   const msg = document.getElementById('popover-message');
   const explanationEl = document.getElementById('popover-explanation');
   const diffPreview = document.getElementById('popover-diff-preview');
   const diagBox = document.getElementById('popover-block-diag');
   const actionBar = document.getElementById('popover-action-bar');
-  if (!pop || !badge || !msg || !diffPreview || !diagBox || !actionBar) return;
+  if (!bar || !badge || !msg || !diffPreview || !diagBox || !actionBar) return;
 
   state.popoverPinned = true;
   state.activePopoverSpanId = null;
 
-  badge.textContent = `PARAGRAPH HEALTH · L${block.startLine}–${block.endLine}`;
-  msg.textContent = `${diag.wordCount} words · ${diag.sentenceCount} sentence(s) · ${diag.complexWords} complex words`;
+  badge.textContent = `PARAGRAPH HEALTH · L${block.startLine}-${block.endLine}`;
+  msg.textContent = `${diag.wordCount} words · ${diag.sentenceCount} sentence(s) · ${diag.complexWords} complex`;
 
   if (explanationEl) setHidden(explanationEl, true);
   setHidden(diffPreview, true);
@@ -250,21 +229,22 @@ export function showBlockDiagnosticPopover(anchorEl, block, diag) {
 
   diagBox.innerHTML = `
     <div class="diag-metrics-row">
-      <div class="diag-metric-pill"><span>Fog Index</span><strong>${fogLabel}</strong></div>
-      <div class="diag-metric-pill"><span>AI Slop</span><strong>${diag.slopCount}</strong></div>
-      <div class="diag-metric-pill"><span>Vale Style</span><strong>${diag.valeCount}</strong></div>
-      <div class="diag-metric-pill"><span>Long Sent.</span><strong>${diag.fogSpanCount}</strong></div>
+      <div class="diag-metric-pill"><span>Fog</span><strong>${fogLabel}</strong></div>
+      <div class="diag-metric-pill"><span>Slop</span><strong>${diag.slopCount}</strong></div>
+      <div class="diag-metric-pill"><span>Vale</span><strong>${diag.valeCount}</strong></div>
+      <div class="diag-metric-pill"><span>Long</span><strong>${diag.fogSpanCount}</strong></div>
     </div>
     <div class="diag-issues-list"></div>
-    <div style="display:flex;justify-content:space-between;gap:6px;padding-top:4px;border-top:1px solid var(--border-col);">
-      <button class="btn-secondary" type="button" data-action="diag-ask-agent">✨ Fix Paragraph (${diag.spans.length})</button>
-      <button class="btn-primary" type="button" data-action="diag-tourney">✨ 3 Angles</button>
+    <div class="diag-footer-actions">
+      <button class="m3-btn m3-btn-tonal" type="button" data-action="diag-ask-agent">${ICONS.aiWand(13)}<span>Local Fix (${diag.spans.length})</span></button>
+      <button class="m3-btn m3-btn-outlined" type="button" data-action="diag-tourney">${ICONS.tourney(13)}<span>3 Angles</span></button>
+      <button class="m3-btn m3-btn-outlined" type="button" data-action="diag-stage-dock">${ICONS.attach(13)}<span>Stage to Dock</span></button>
     </div>
   `;
 
   const listEl = diagBox.querySelector('.diag-issues-list');
   if (diag.spans.length === 0) {
-    listEl.innerHTML = `<div style="font-size:11px;color:var(--col-good);padding:4px 2px;">✓ Clean paragraph — no Slop, Vale, or readability alerts.</div>`;
+    listEl.innerHTML = `<div class="diag-clean-row">${ICONS.check(13)}<span>Clean paragraph. No Slop, Vale, or readability alerts.</span></div>`;
   } else {
     for (const sp of diag.spans) {
       const item = document.createElement('div');
@@ -277,17 +257,17 @@ export function showBlockDiagnosticPopover(anchorEl, block, diag) {
       const expl = sp.explanation || getEditorialRuleExplanation(sp.pillar, ruleId, sp.rule);
 
       item.innerHTML = `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <div class="diag-issue-head">
           <span class="popover-pillar-tag">${escapeHtml(sp.pillar.toUpperCase())} · ${escapeHtml(sp.rule)}</span>
         </div>
-        <div style="font-size:11px;color:var(--fg);font-weight:500;">${escapeHtml(sp.message)}</div>
-        ${expl ? `<div style="font-size:10.5px;color:var(--text-secondary);line-height:1.35;">${escapeHtml(expl)}</div>` : ''}
-        <div class="popover-diff-body" style="font-size:11.5px;background:var(--surface);padding:5px 7px;border-radius:5px;border:1px solid var(--border-col);">${diffHtml}</div>
-        <div style="display:flex;flex-wrap:wrap;gap:4px;">
-          ${hasFix ? `<button class="btn-success" type="button" data-action="fix-span">Apply (${escapeHtml(sp.replacement === '' ? 'Cut' : `"${sp.replacement}"`)})</button>` : ''}
-          ${isVocabEligibleRule(ruleId) && term && term.split(/\s+/).length <= 4 ? `<button class="btn-secondary" type="button" data-action="vocab-span">+ Vocab</button>` : ''}
-          ${isVale && ruleId.includes('.') ? `<button class="btn-secondary" type="button" data-action="mute-span">Mute</button>` : ''}
-          <button class="btn-secondary" type="button" data-action="ask-agent-span">✨ Rewrite</button>
+        <div class="diag-issue-msg">${escapeHtml(sp.message)}</div>
+        ${expl ? `<div class="diag-issue-expl">${escapeHtml(expl)}</div>` : ''}
+        <div class="popover-diff-body diag-issue-diff">${diffHtml}</div>
+        <div class="diag-issue-actions">
+          ${hasFix ? `<button class="m3-btn m3-btn-primary" type="button" data-action="fix-span">Apply (${escapeHtml(sp.replacement === '' ? 'Cut' : `"${sp.replacement}"`)})</button>` : ''}
+          ${isVocabEligibleRule(ruleId) && term && term.split(/\s+/).length <= 4 ? `<button class="m3-btn m3-btn-outlined" type="button" data-action="vocab-span">+ Vocab</button>` : ''}
+          ${isVale && ruleId.includes('.') ? `<button class="m3-btn m3-btn-outlined" type="button" data-action="mute-span">Mute</button>` : ''}
+          <button class="m3-btn m3-btn-tonal" type="button" data-action="ask-agent-span">${ICONS.aiWand(12)}<span>Local Rewrite</span></button>
         </div>
       `;
 
@@ -331,27 +311,29 @@ export function showBlockDiagnosticPopover(anchorEl, block, diag) {
     launchVariantTournamentForBlock(block.id);
   });
 
-  setHidden(pop, false);
-  positionLensPopoverNear(anchorEl);
+  diagBox.querySelector('[data-action="diag-stage-dock"]')?.addEventListener('click', () => {
+    hideLensPopover();
+    stagePassageToAgentDock(block, '', true);
+  });
+
+  setHidden(bar, false);
 }
 
 export function scheduleHideLensPopover() {
-  if (state.popoverPinned) return;
-  if (runtime.popoverHideTimer) clearTimeout(runtime.popoverHideTimer);
-  runtime.popoverHideTimer = setTimeout(() => {
-    if (!state.popoverPinned) hideLensPopover();
-  }, 220);
+  // No-op in click-to-inspect inline drawer mode so hovering away never collapses an open card.
 }
 
 export function hideLensPopover() {
-  setHidden('lens-popover', true);
+  setHidden('lens-inspector-bar', true);
   state.activePopoverSpanId = null;
   state.popoverPinned = false;
 }
 
 export function renderSeoAndGeoPopover() {
   document.querySelectorAll('.seg-btn[data-doc-type]').forEach((chip) => {
-    chip.classList.toggle('active', chip.dataset.docType === state.docType);
+    const active = chip.dataset.docType === state.docType;
+    chip.classList.toggle('active', active);
+    chip.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
 
   const seoRes = state.audit?.seo || null;
@@ -381,7 +363,7 @@ export function renderSeoAndGeoPopover() {
     splitEl.innerHTML = `
       <div class="seo-meta-card status-${sumStatus}">
         <div class="seo-meta-card-top">
-          <span>Human Card <code>summary</code> (80–180 chars)</span>
+          <span>Human Card <code>summary</code> (80-180 chars)</span>
           <span class="cmd-row-badge">${sumLen} chars</span>
         </div>
         <div class="seo-meta-preview">${
@@ -390,7 +372,7 @@ export function renderSeoAndGeoPopover() {
       </div>
       <div class="seo-meta-card status-${descStatus}">
         <div class="seo-meta-card-top">
-          <span>Search / LLM <code>description</code> (120–160 chars)</span>
+          <span>Search / LLM <code>description</code> (120-160 chars)</span>
           <span class="cmd-row-badge">${descLen} chars</span>
         </div>
         <div class="seo-meta-preview">${
@@ -399,73 +381,55 @@ export function renderSeoAndGeoPopover() {
       </div>
       ${
         isDuplicate
-          ? `<div class="seo-check-item status-warn"><strong>⚠ Duplicate Metadata</strong><span>summary and description should be distinct</span></div>`
+          ? `<div class="seo-check-item status-warn"><strong class="seo-check-label">${ICONS.warning(13)}<span>Duplicate Metadata</span></strong><span>summary and description should be distinct</span></div>`
           : ''
       }
     `;
   }
 
-  const geoStrip = document.getElementById('geo-checks-strip');
-  if (geoStrip) {
-    geoStrip.innerHTML = '';
-    const geoChecks = Array.isArray(seoRes?.geo_checks) ? seoRes.geo_checks : [];
-    for (const chk of geoChecks) {
-      const rawStatus = (chk.status || 'pass').toLowerCase();
-      const statusClass = rawStatus === 'warning' ? 'warn' : rawStatus;
-      const icon = rawStatus === 'pass' ? '✓' : rawStatus === 'warning' || rawStatus === 'warn' ? '⚠' : '✕';
-      const row = document.createElement('div');
-      row.className = `seo-check-item status-${statusClass}`;
-      row.innerHTML = `
-        <strong>${icon} ${escapeHtml(chk.name)}</strong>
-        <span style="color: var(--text-muted); text-align: right;">${escapeHtml(chk.description || '')}</span>
-      `;
-      geoStrip.appendChild(row);
-    }
-  }
-
-  const seoStrip = document.getElementById('seo-checks-strip');
-  if (seoStrip) {
-    seoStrip.innerHTML = '';
-    const checks = Array.isArray(seoRes?.checks) ? seoRes.checks : [];
+  const renderCheckList = (stripEl, checks) => {
+    if (!stripEl) return;
+    stripEl.innerHTML = '';
     for (const chk of checks) {
       const rawStatus = (chk.status || 'pass').toLowerCase();
       const statusClass = rawStatus === 'warning' ? 'warn' : rawStatus;
-      const icon = rawStatus === 'pass' ? '✓' : rawStatus === 'warning' || rawStatus === 'warn' ? '⚠' : '✕';
+      const icon =
+        rawStatus === 'pass'
+          ? ICONS.check(13)
+          : rawStatus === 'warning' || rawStatus === 'warn'
+            ? ICONS.warning(13)
+            : ICONS.close(13);
       const row = document.createElement('div');
       row.className = `seo-check-item status-${statusClass}`;
       row.innerHTML = `
-        <strong>${icon} ${escapeHtml(chk.name)}</strong>
-        <span style="color: var(--text-muted); text-align: right;">${escapeHtml(chk.description || '')}</span>
+        <strong class="seo-check-label">${icon}<span>${escapeHtml(chk.name)}</span></strong>
+        <span class="seo-check-desc">${escapeHtml(chk.description || '')}</span>
       `;
-      seoStrip.appendChild(row);
+      stripEl.appendChild(row);
     }
-  }
+  };
+
+  renderCheckList(
+    document.getElementById('geo-checks-strip'),
+    Array.isArray(seoRes?.geo_checks) ? seoRes.geo_checks : []
+  );
+  renderCheckList(
+    document.getElementById('seo-checks-strip'),
+    Array.isArray(seoRes?.checks) ? seoRes.checks : []
+  );
 }
 
-export function switchSettingsTab(tabName) {
-  const next = ['general', 'vale', 'vocab'].includes(tabName) ? tabName : 'general';
-  state.settingsActiveTab = next;
-
-  document.querySelectorAll('.settings-tab-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.settingsTab === next);
-  });
-
-  setHidden('settings-tab-general', next !== 'general');
-  setHidden('settings-tab-vale', next !== 'vale');
-  setHidden('settings-tab-vocab', next !== 'vocab');
-
-  if (next === 'vale' || next === 'vocab') {
-    loadValeRulesAndVocab();
-  }
-}
+// ---------------------------------------------------------------------------
+// Vale Rules & Vocabulary (Layer 2 Workspace Overrides inside Settings Dialog)
+// ---------------------------------------------------------------------------
 
 export async function loadValeRulesAndVocab(scopeOverride = undefined) {
   const targetScope =
     scopeOverride === 'global' || scopeOverride === 'local'
       ? scopeOverride
-      : state.valeRulesData.scope === 'local'
-      ? 'local'
-      : 'global';
+      : state.valeRulesData.scope === 'global'
+        ? 'global'
+        : 'local';
   state.valeRulesData.scope = targetScope;
   renderValeRulesTab();
   renderVocabTab();
@@ -503,11 +467,15 @@ function updateValeStateFromResponse(res, requestedScope = undefined) {
 }
 
 export async function setValeSettingsScope(scope) {
-  const nextScope = scope === 'local' ? 'local' : 'global';
+  const nextScope = scope === 'global' ? 'global' : 'local';
   state.valeRulesData.scope = nextScope;
+  state.workspaceConfig.valeScope = nextScope;
   document.querySelectorAll('.vale-scope-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.valeScope === nextScope);
+    const active = btn.dataset.valeScope === nextScope;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
+  await saveWorkspaceSettingsPatch({ valeScope: nextScope });
   await loadValeRulesAndVocab(nextScope);
 }
 
@@ -515,9 +483,9 @@ export async function setValeRuleEnabled(ruleId, enabled, scopeOverride = undefi
   const targetScope =
     scopeOverride === 'global' || scopeOverride === 'local'
       ? scopeOverride
-      : state.valeRulesData.scope === 'local'
-      ? 'local'
-      : 'global';
+      : state.valeRulesData.scope === 'global'
+        ? 'global'
+        : 'local';
   try {
     clearError();
     if (!enabled) {
@@ -538,6 +506,7 @@ export async function setValeRuleEnabled(ruleId, enabled, scopeOverride = undefi
     });
     updateValeStateFromResponse(res, targetScope);
     renderValeRulesTab();
+    flashSettingsSaved(targetScope === 'local' ? 'workspace' : 'plugin');
     await syncDocumentToDisk(
       'user',
       `${enabled ? 'Enabled' : 'Muted'} Vale rule ${ruleId} (${targetScope})`,
@@ -549,7 +518,7 @@ export async function setValeRuleEnabled(ruleId, enabled, scopeOverride = undefi
 }
 
 export async function resetValeRuleToGlobal(ruleId) {
-  const currentScope = state.valeRulesData.scope === 'local' ? 'local' : 'global';
+  const currentScope = state.valeRulesData.scope === 'global' ? 'global' : 'local';
   try {
     clearError();
     const res = await callMcpTool('app_vale_rules', {
@@ -561,6 +530,7 @@ export async function resetValeRuleToGlobal(ruleId) {
     });
     updateValeStateFromResponse(res, currentScope);
     renderValeRulesTab();
+    flashSettingsSaved('workspace');
     await syncDocumentToDisk('user', `Reset project override for Vale rule ${ruleId}`, {
       forceRender: true,
     });
@@ -575,9 +545,9 @@ export async function addTermToValeVocab(term, scopeOverride = undefined) {
   const targetScope =
     scopeOverride === 'global' || scopeOverride === 'local'
       ? scopeOverride
-      : state.valeRulesData.scope === 'local'
-      ? 'local'
-      : 'global';
+      : state.valeRulesData.scope === 'global'
+        ? 'global'
+        : 'local';
   try {
     clearError();
     const lowerClean = clean.toLowerCase();
@@ -600,6 +570,8 @@ export async function addTermToValeVocab(term, scopeOverride = undefined) {
     });
     updateValeStateFromResponse(res, targetScope);
     renderVocabTab();
+    flashSettingsSaved(targetScope === 'local' ? 'workspace' : 'plugin');
+    showStudioToast(`Added "${clean}" to vocabulary`);
     await syncDocumentToDisk('user', `Added "${clean}" to ${targetScope} vocabulary`, { forceRender: true });
   } catch (err) {
     showError(`Failed to add "${clean}" to vocabulary: ${err.message}`);
@@ -609,7 +581,7 @@ export async function addTermToValeVocab(term, scopeOverride = undefined) {
 export async function removeTermFromValeVocab(term, scopeOverride = undefined) {
   const clean = (term || '').trim();
   if (!clean) return;
-  const uiScope = state.valeRulesData.scope === 'local' ? 'local' : 'global';
+  const uiScope = state.valeRulesData.scope === 'global' ? 'global' : 'local';
   const targetScope =
     scopeOverride === 'global' || scopeOverride === 'local' ? scopeOverride : uiScope;
   try {
@@ -623,6 +595,7 @@ export async function removeTermFromValeVocab(term, scopeOverride = undefined) {
     });
     updateValeStateFromResponse(res, uiScope);
     renderVocabTab();
+    flashSettingsSaved(targetScope === 'local' ? 'workspace' : 'plugin');
     await syncDocumentToDisk('user', `Removed "${clean}" from ${targetScope} vocabulary`, { forceRender: true });
   } catch (err) {
     showError(`Failed to remove "${clean}" from vocabulary: ${err.message}`);
@@ -635,18 +608,21 @@ export function renderValeRulesTab() {
   const filterBtn = document.getElementById('vale-filter-active-btn');
   if (!listEl) return;
 
-  const activeScope = state.valeRulesData.scope === 'local' ? 'local' : 'global';
+  const activeScope = state.valeRulesData.scope === 'global' ? 'global' : 'local';
   document.querySelectorAll('.vale-scope-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.valeScope === activeScope);
+    const active = btn.dataset.valeScope === activeScope;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
 
   if (pathBadge) {
-    const scopePrefix = activeScope === 'local' ? 'Project Config' : 'Global Config';
+    const scopePrefix = activeScope === 'local' ? 'Project' : 'Global';
     pathBadge.textContent = state.valeRulesData.configPath
       ? `${scopePrefix}: ${state.valeRulesData.configPath}`
       : '';
   }
   if (filterBtn) {
+    filterBtn.setAttribute('aria-pressed', state.valeRulesData.onlyActiveInDoc ? 'true' : 'false');
     filterBtn.classList.toggle('active', state.valeRulesData.onlyActiveInDoc);
   }
 
@@ -677,7 +653,7 @@ export function renderValeRulesTab() {
 
   listEl.innerHTML = '';
   if (filtered.length === 0) {
-    listEl.innerHTML = `<div style="font-size:11px;color:var(--text-muted);padding:8px 4px;">No matching Vale rules found.</div>`;
+    listEl.innerHTML = `<div class="settings-empty-msg">No matching Vale rules found.</div>`;
     return;
   }
 
@@ -695,32 +671,32 @@ export function renderValeRulesTab() {
 
     let sourceBadgeHtml = '';
     if (hasLocalOverride) {
-      sourceBadgeHtml = `<span class="cmd-row-badge" style="color:var(--accent);">Project override</span>`;
+      sourceBadgeHtml = `<span class="cmd-row-badge is-accent">Project</span>`;
     } else if (hasGlobalOverride) {
       sourceBadgeHtml = `<span class="cmd-row-badge">Global</span>`;
     }
 
     const resetBtnHtml =
       activeScope === 'local' && hasLocalOverride
-        ? `<button class="btn-secondary" type="button" data-action="reset-rule" title="Remove local override and inherit from Global" style="padding:2px 6px;font-size:9.5px;">Reset</button>`
+        ? `<button class="settings-link-btn" type="button" data-action="reset-rule">Reset</button>`
         : '';
 
     const row = document.createElement('div');
     row.className = 'vale-rule-row';
     row.innerHTML = `
       <div class="vale-rule-info">
-        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:5px;">
+        <div class="vale-rule-title-row">
           <span class="vale-rule-id">${escapeHtml(ruleId)}</span>
           ${sourceBadgeHtml}
-          ${docHits > 0 ? `<span class="cmd-row-badge" style="color:var(--col-vale);">${docHits} in doc</span>` : ''}
+          ${docHits > 0 ? `<span class="cmd-row-badge">${docHits} in doc</span>` : ''}
         </div>
         ${r.description ? `<span class="vale-rule-desc">${escapeHtml(r.description)}</span>` : ''}
       </div>
-      <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+      <div class="vale-rule-controls">
         ${resetBtnHtml}
-        <div class="segmented-control" role="group">
-          <button class="seg-btn ${enabled ? 'active' : ''}" type="button" data-enable="true">On</button>
-          <button class="seg-btn ${!enabled ? 'active' : ''}" type="button" data-enable="false">Off</button>
+        <div class="seg-control" role="group">
+          <button class="seg-btn ${enabled ? 'active' : ''}" aria-pressed="${enabled}" type="button" data-enable="true">On</button>
+          <button class="seg-btn ${!enabled ? 'active' : ''}" aria-pressed="${!enabled}" type="button" data-enable="false">Off</button>
         </div>
       </div>
     `;
@@ -748,19 +724,7 @@ export function renderVocabTab() {
   if (!listEl) return;
   listEl.innerHTML = '';
 
-  const activeScope = state.valeRulesData.scope === 'local' ? 'local' : 'global';
-  document.querySelectorAll('.vale-scope-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.valeScope === activeScope);
-  });
-
-  const vocabInput = document.getElementById('vocab-new-term-input');
-  if (vocabInput) {
-    vocabInput.placeholder =
-      activeScope === 'local'
-        ? 'Add term to project vocabulary (e.g. Sidecar, Blowfish)…'
-        : 'Add term to shared global vocabulary (e.g. Ebitengine, Genkit)…';
-  }
-
+  const activeScope = state.valeRulesData.scope === 'global' ? 'global' : 'local';
   const globalTerms = Array.isArray(state.valeRulesData.globalVocabTerms)
     ? state.valeRulesData.globalVocabTerms
     : state.valeRulesData.vocabTerms || [];
@@ -786,7 +750,7 @@ export function renderVocabTab() {
   }
 
   if (items.length === 0) {
-    listEl.innerHTML = `<div style="font-size:11px;color:var(--text-muted);padding:6px 2px;">No custom vocabulary terms in accept.txt yet.</div>`;
+    listEl.innerHTML = `<div class="settings-empty-msg">No custom vocabulary terms yet.</div>`;
     return;
   }
 
@@ -796,8 +760,8 @@ export function renderVocabTab() {
     const badgeLabel = termScope === 'local' ? 'Project' : 'Global';
     pill.innerHTML = `
       <span>${escapeHtml(term)}</span>
-      <span class="cmd-row-badge" style="font-size:8.5px;padding:1px 4px;">${badgeLabel}</span>
-      <button class="vocab-remove-btn" type="button" title="Remove ${escapeHtml(term)} from ${badgeLabel} vocabulary">×</button>
+      <span class="cmd-row-badge">${badgeLabel}</span>
+      <button class="vocab-remove-btn" type="button" aria-label="Remove ${escapeHtml(term)}">${ICONS.close(11)}</button>
     `;
     pill.querySelector('button').addEventListener('click', () => {
       removeTermFromValeVocab(term, termScope);
@@ -806,28 +770,41 @@ export function renderVocabTab() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Zone 2 Telemetry, Inline Drawers & Native <dialog> Settings
+// ---------------------------------------------------------------------------
+
 export function updateHeaderTelemetry() {
   const m = state.metrics || {};
-  const setVal = (id, val) => {
+  const isHeatmapActive = Boolean(state.activeLenses?.has('heatmap'));
+  const slopActive = Boolean(state.activeLenses?.has('slop'));
+  const valeActive = Boolean(state.activeLenses?.has('vale'));
+  const fogActive = Boolean(state.activeLenses?.has('fog'));
+
+  const setLensState = (id, pressed, tip, kbd) => {
     const el = document.getElementById(id);
-    if (el) el.textContent = val !== null && val !== undefined ? String(val) : '—';
+    if (!el) return;
+    el.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+    el.classList.toggle('active', pressed);
+    setElementTooltip(el, tip, kbd, 'bottom');
   };
 
-  const isHeatmapActive = Boolean(state.activeLenses?.has('heatmap'));
+  setLensState('lens-btn-heatmap', isHeatmapActive, `Heatmap Lens (${isHeatmapActive ? 'On' : 'Off'})`, 'H');
 
-  setVal('metric-slop', m.slop);
-  setVal('metric-vale', m.vale);
-  setVal('metric-fog', m.fog);
-  setVal('metric-seo', m.seo !== null && m.seo !== undefined ? `${m.seo}%` : '—');
-  setVal('metric-heatmap', isHeatmapActive ? 'ON' : 'OFF');
+  const slopLabel = m.slop !== null && m.slop !== undefined ? `AI Slop Lens · ${m.slop}/100` : 'AI Slop Lens';
+  setLensState('lens-btn-slop', slopActive, slopLabel, 'S');
+  setHidden('dot-lens-slop', !(typeof m.slop === 'number' && m.slop >= 25));
 
-  const elHeatmap = document.getElementById('lens-btn-heatmap');
-  const elHeatmapIcon = document.getElementById('heatmap-toggle-icon');
-  if (elHeatmapIcon) elHeatmapIcon.textContent = isHeatmapActive ? '🔥' : '🧊';
-  if (elHeatmap) {
-    elHeatmap.classList.toggle('active', isHeatmapActive);
-    elHeatmap.setAttribute('data-tooltip', 'Heatmap');
-  }
+  const valeLabel = m.vale !== null && m.vale !== undefined ? `Vale Grammar Lens · ${m.vale}` : 'Vale Grammar Lens';
+  setLensState('lens-btn-vale', valeActive, valeLabel, 'V');
+  setHidden('dot-lens-vale', !(typeof m.vale === 'number' && m.vale > 0));
+
+  const fogLabel = m.fog !== null && m.fog !== undefined ? `Gunning Fog Lens · ${m.fog}` : 'Gunning Fog Lens';
+  setLensState('lens-btn-fog', fogActive, fogLabel, 'F');
+  setHidden('dot-lens-fog', !(typeof m.fog === 'number' && m.fog > 16));
+
+  const seoLabel = m.seo !== null && m.seo !== undefined ? `SEO & GEO Audit · ${m.seo}%` : 'SEO & GEO Audit';
+  setLensState('btn-seo-geo', state.seoPopoverOpen, seoLabel, 'G');
 
   const wordBadge = document.getElementById('word-count-badge');
   if (wordBadge) wordBadge.textContent = `${m.words || 0} words`;
@@ -840,7 +817,7 @@ export function updateHeaderTelemetry() {
   const revLabel = document.getElementById('review-count-label');
   const flash = state.reviewDispatchConfirmation;
   if (!isReaderMode && flash && flash.count > 0) {
-    if (revLabel) revLabel.textContent = `${flash.count}…`;
+    if (revLabel) revLabel.textContent = `${flash.count}`;
     if (revBtn) {
       revBtn.disabled = true;
       revBtn.classList.add('is-dispatched');
@@ -855,39 +832,9 @@ export function updateHeaderTelemetry() {
     setHidden('btn-send-review-agent', isReaderMode || totalReviews === 0);
   }
 
-  const canMessage = hasMessageCapability();
-  const chatRevBtn = document.getElementById('btn-send-review-chat');
-  const chatRevLabel = document.getElementById('review-chat-count-label');
-  const chatFlash = state.reviewChatDispatchConfirmation;
-  if (canMessage && !isReaderMode && chatFlash && chatFlash.count > 0) {
-    if (chatRevLabel) chatRevLabel.textContent = `✓ ${chatFlash.count}`;
-    if (chatRevBtn) {
-      chatRevBtn.disabled = true;
-      chatRevBtn.classList.add('is-dispatched');
-    }
-    setHidden('btn-send-review-chat', false);
-  } else {
-    if (chatRevLabel) chatRevLabel.textContent = `${totalReviews}`;
-    if (chatRevBtn) {
-      chatRevBtn.disabled = totalReviews === 0;
-      chatRevBtn.classList.remove('is-dispatched');
-    }
-    setHidden('btn-send-review-chat', !canMessage || isReaderMode || totalReviews === 0);
-  }
-
-  document.querySelectorAll('.lens-chip').forEach((btn) => {
-    const lens = btn.dataset.lens;
-    if (lens === 'seo') {
-      btn.classList.toggle('active', state.seoPopoverOpen);
-    } else if (lens === 'heatmap') {
-      btn.classList.toggle('active', isHeatmapActive);
-    } else {
-      btn.classList.toggle('active', Boolean(state.activeLenses?.has(lens)));
-    }
-  });
-
   renderSeoAndGeoPopover();
   updateUndoRedoButtons();
+  renderAgentDock();
 }
 
 export function closeAllPopovers() {
@@ -896,150 +843,229 @@ export function closeAllPopovers() {
   state.cmdSkill = 'draft';
   state.cmdReviewId = null;
   state.seoPopoverOpen = false;
-  state.settingsPopoverOpen = false;
-  setHidden('cmd-palette', true);
-  setHidden('panel-seo', true);
-  setHidden('panel-settings', true);
+  setHidden('local-ai-bar', true);
+  setHidden('seo-inline-drawer', true);
   closeFileBrowserPopover();
-  document.getElementById('btn-send-chat-top')?.classList.remove('active');
-  document.getElementById('btn-send-review-agent')?.classList.remove('active');
-  document.getElementById('btn-seo-geo')?.classList.remove('active');
-  document.getElementById('btn-settings')?.classList.remove('active');
+  const seoBtn = document.getElementById('btn-seo-geo');
+  if (seoBtn) {
+    seoBtn.classList.remove('active');
+    seoBtn.setAttribute('aria-pressed', 'false');
+  }
+  const aiBtn = document.getElementById('btn-local-ai-rewrite');
+  if (aiBtn) {
+    aiBtn.classList.remove('active');
+    aiBtn.setAttribute('aria-pressed', 'false');
+  }
 }
 
 export function toggleSeoPopover() {
   const next = !state.seoPopoverOpen;
   closeAllPopovers();
   state.seoPopoverOpen = next;
-  setHidden('panel-seo', !next);
-  document.getElementById('btn-seo-geo')?.classList.toggle('active', next);
+  setHidden('seo-inline-drawer', !next);
+  const seoBtn = document.getElementById('btn-seo-geo');
+  if (seoBtn) {
+    seoBtn.classList.toggle('active', next);
+    seoBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
+  }
   if (next) renderSeoAndGeoPopover();
 }
 
-export function toggleSettingsPopover(forceOpen = undefined, initialTab = undefined) {
-  const next = typeof forceOpen === 'boolean' ? forceOpen : !state.settingsPopoverOpen;
-  closeAllPopovers();
-  state.settingsPopoverOpen = next;
-  setHidden('panel-settings', !next);
-  document.getElementById('btn-settings')?.classList.toggle('active', next);
-  if (next) {
-    if (initialTab) {
-      switchSettingsTab(initialTab);
-    } else {
-      switchSettingsTab(state.settingsActiveTab || 'general');
-    }
-    renderSettingsPopover();
-  }
-}
-
-export function renderSettingsPopover() {
-  const s = state.aiSettings || {};
+export async function refreshSettingsState() {
   const badge = document.getElementById('settings-status-badge');
   if (badge) {
-    badge.textContent = s.configured ? '✓ AI Enabled' : 'Not Configured';
-    badge.style.color = s.configured ? 'var(--col-good)' : 'var(--col-warn)';
+    badge.textContent = 'Checking…';
+    delete badge.dataset.status;
   }
-
-  document.querySelectorAll('.settings-auth-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.authMode === s.authMode);
-  });
-
-  setHidden('settings-vertex-section', s.authMode !== 'vertex');
-  setHidden('settings-apikey-section', s.authMode !== 'apikey');
-
-  const projInput = document.getElementById('settings-project-input');
-  if (projInput && document.activeElement !== projInput) {
-    projInput.value = s.project || '';
-  }
-
-  const locInput = document.getElementById('settings-location-input');
-  if (locInput && document.activeElement !== locInput) {
-    locInput.value = s.location || 'global';
-  }
-
-  const adcStatus = document.getElementById('settings-adc-status');
-  if (adcStatus) {
-    if (s.adcAvailable) {
-      adcStatus.textContent = `✓ ADC detected (${s.adcPath || '~/.config/gcloud/application_default_credentials.json'})`;
-      adcStatus.style.color = 'var(--col-good)';
-    } else {
-      adcStatus.textContent = '⚠ ADC file not found. Run "gcloud auth application-default login" or switch to Gemini API Key.';
-      adcStatus.style.color = 'var(--col-warn)';
-    }
-  }
-
-  const maskEl = document.getElementById('settings-apikey-mask');
-  if (maskEl) maskEl.textContent = s.hasApiKey ? `Saved (${s.apiKeyMask})` : '';
-
-  const keyInput = document.getElementById('settings-apikey-input');
-  if (keyInput) {
-    keyInput.placeholder = s.hasApiKey
-      ? `Saved (${s.apiKeyMask}) — enter new key to replace…`
-      : 'Enter GEMINI_API_KEY…';
-  }
-  setHidden('btn-clear-apikey', !s.hasApiKey);
-
-  const modelInput = document.getElementById('settings-model-input');
-  if (modelInput && document.activeElement !== modelInput) {
-    modelInput.value = s.model || 'gemini-4-hydrogen';
-  }
-
-  const activeThinking = (s.thinkingLevel || 'LOW').toUpperCase();
-  document.querySelectorAll('.settings-thinking-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.thinkingLevel === activeThinking);
-  });
-}
-
-export async function loadStudioAiSettings() {
   try {
     const res = await callMcpTool('app_get_state', {});
     if (res?.aiSettings) {
       state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
     }
-    renderSettingsPopover();
-    return res;
+    if (res?.workspaceConfig) {
+      state.workspaceConfig = { ...state.workspaceConfig, ...res.workspaceConfig };
+    }
+    if (res?.workspaceDir && !state.workspacePath) {
+      state.workspacePath = res.workspaceDir;
+    }
   } catch (err) {
-    showError(`Failed to load AI settings: ${err.message}`);
-    return null;
+    showError(err.message);
+  }
+  renderSettingsPopover();
+}
+
+export function toggleSettingsPopover(forceOpen = undefined) {
+  const dialog = document.getElementById('settings-dialog');
+  if (!dialog) return;
+  const isOpen = dialog.open;
+  const next = typeof forceOpen === 'boolean' ? forceOpen : !isOpen;
+  if (next) {
+    closeAllPopovers();
+    state.settingsPopoverOpen = true;
+    renderSettingsPopover();
+    refreshSettingsState();
+    loadValeRulesAndVocab(state.workspaceConfig?.valeScope || state.valeRulesData.scope || 'local');
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+  } else {
+    state.settingsPopoverOpen = false;
+    if (dialog.open) {
+      dialog.close();
+    }
   }
 }
 
-export async function saveStudioAiSettings(clearApiKey = false) {
-  const authMode = state.aiSettings.authMode === 'apikey' ? 'apikey' : 'vertex';
-  const project = (document.getElementById('settings-project-input')?.value || '').trim();
-  const location = (document.getElementById('settings-location-input')?.value || '').trim() || 'global';
-  const model = (document.getElementById('settings-model-input')?.value || '').trim() || 'gemini-4-hydrogen';
-  const thinkingLevel = (state.aiSettings.thinkingLevel || 'LOW').toUpperCase();
-  const apiKeyInput = document.getElementById('settings-apikey-input');
-  const apiKey = (apiKeyInput?.value || '').trim();
+function getWorkspaceDisplayName() {
+  if (state.workspacePath) {
+    return pathBasename(state.workspacePath) || state.workspacePath;
+  }
+  return 'default';
+}
 
+export function flashSettingsSaved(scope = 'plugin') {
+  const statusEl = document.getElementById('settings-save-status-text');
+  if (!statusEl) return;
+  if (scope === 'workspace') {
+    statusEl.textContent = `Saved for ${getWorkspaceDisplayName()}`;
+  } else {
+    statusEl.textContent = 'All changes saved';
+  }
+}
+
+export function renderSettingsPopover() {
+  const s = state.aiSettings || {};
+  const ws = state.workspaceConfig || {};
+
+  // Layer 1: Read-Only AI Connection
+  const badge = document.getElementById('settings-status-badge');
+  if (badge) {
+    badge.textContent = s.configured ? 'Connected' : 'Not connected';
+    badge.dataset.status = s.configured ? 'ok' : 'warn';
+  }
+
+  const providerEl = document.getElementById('settings-ro-provider');
+  if (providerEl) {
+    providerEl.textContent = s.providerLabel || (s.configured ? s.authMode : 'Not connected');
+  }
+
+  const defaultModelEl = document.getElementById('settings-ro-default-model');
+  if (defaultModelEl) {
+    defaultModelEl.textContent = s.defaultModel || 'gemini-4-hydrogen';
+  }
+
+  const projRow = document.getElementById('settings-ro-project-row');
+  const projEl = document.getElementById('settings-ro-project');
+  if (projRow && projEl) {
+    if (s.project) {
+      projEl.textContent = `${s.project} (${s.location || 'global'})`;
+      setHidden(projRow, false);
+    } else {
+      setHidden(projRow, true);
+    }
+  }
+
+  const remEl = document.getElementById('settings-ro-remediation');
+  if (remEl) {
+    if (!s.configured && s.remediation) {
+      remEl.textContent = s.remediation;
+      setHidden(remEl, false);
+    } else {
+      setHidden(remEl, true);
+    }
+  }
+
+  // Layer 2: Workspace Overrides
+  const wsNameEl = document.getElementById('settings-workspace-name');
+  if (wsNameEl) {
+    wsNameEl.textContent = getWorkspaceDisplayName();
+  }
+
+  const overrideVal = String(ws.modelOverride || s.modelOverride || '').trim();
+  const modelInput = document.getElementById('settings-model-input');
+  if (modelInput && document.activeElement !== modelInput) {
+    modelInput.value = overrideVal;
+    modelInput.placeholder = `Use default (${s.defaultModel || 'gemini-4-hydrogen'})`;
+  }
+  const inheritBadge = document.getElementById('settings-model-inherit-badge');
+  const resetBtn = document.getElementById('btn-reset-model-override');
+  if (inheritBadge) setHidden(inheritBadge, Boolean(overrideVal));
+  if (resetBtn) setHidden(resetBtn, !overrideVal);
+
+  const activeThinking = (ws.thinkingLevel || s.thinkingLevel || 'LOW').toUpperCase();
+  document.querySelectorAll('.settings-thinking-btn').forEach((btn) => {
+    const active = btn.dataset.thinkingLevel === activeThinking;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+
+  const activeDocType = ws.docType || state.docType || 'auto';
+  document.querySelectorAll('.settings-seo-profile-btn').forEach((btn) => {
+    const active = btn.dataset.wsDocType === activeDocType;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+
+  const kwInput = document.getElementById('settings-keyword-input');
+  if (kwInput && document.activeElement !== kwInput) {
+    kwInput.value = ws.keyword ?? state.keyword ?? '';
+  }
+
+  // Layer 3: Appearance & Handoff
+  const themePref = !state.userToggledTheme ? 'host' : state.themeMode === 'dark' ? 'dark' : 'light';
+  document.querySelectorAll('.settings-theme-btn').forEach((btn) => {
+    const active = btn.dataset.themePref === themePref;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+
+  const includeLinesChk = document.getElementById('settings-include-lines-check');
+  if (includeLinesChk) {
+    includeLinesChk.checked = state.includeLineRanges !== false;
+  }
+}
+
+export async function saveWorkspaceSettingsPatch(workspacePatch = {}) {
   try {
     clearError();
     const res = await callMcpTool('app_save_settings', {
-      saveAi: true,
-      authMode,
-      project,
-      location,
-      model,
-      thinkingLevel,
-      apiKey,
-      clearApiKey,
+      workspaceDir: state.workspacePath || '',
+      workspace: workspacePatch,
     });
-    if (apiKeyInput) apiKeyInput.value = '';
     if (res?.aiSettings) {
       state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
     }
+    if (res?.workspaceConfig) {
+      state.workspaceConfig = { ...state.workspaceConfig, ...res.workspaceConfig };
+    }
     renderSettingsPopover();
-    setSyncStatus('synced', state.aiSettings.configured ? 'Settings Saved' : 'Settings Updated');
+    flashSettingsSaved('workspace');
+    setSyncStatus('synced', `Saved for ${getWorkspaceDisplayName()}`);
+    if (state.pendingTournamentBlockId && state.aiSettings.configured) {
+      const pendingId = state.pendingTournamentBlockId;
+      state.pendingTournamentBlockId = null;
+      launchVariantTournamentForBlock(pendingId);
+    }
+  } catch (err) {
+    showError(err.message);
+  }
+}
 
-    if (!clearApiKey && state.aiSettings.configured) {
-      closeAllPopovers();
-      if (state.pendingTournamentBlockId) {
-        const pendingId = state.pendingTournamentBlockId;
-        state.pendingTournamentBlockId = null;
-        launchVariantTournamentForBlock(pendingId);
+export async function saveUiSettingsPatch(uiPatch = {}) {
+  try {
+    clearError();
+    const res = await callMcpTool('app_save_settings', {
+      workspaceDir: state.workspacePath || '',
+      ui: uiPatch,
+    });
+    if (res?.uiState) {
+      if (typeof res.uiState.includeLineRanges === 'boolean') {
+        state.includeLineRanges = res.uiState.includeLineRanges;
       }
     }
+    renderSettingsPopover();
+    renderAgentDock();
+    flashSettingsSaved('plugin');
   } catch (err) {
     showError(err.message);
   }

@@ -31,22 +31,36 @@ const maxRecentFiles = 10
 
 // UIState stores persistent side-pane preferences and last opened paths in PLUGIN_DATA.
 type UIState struct {
-	LastFile      string   `json:"lastFile"`
-	LastWorkspace string   `json:"lastWorkspace"`
-	RecentFiles   []string `json:"recentFiles"`
-	StudioMode    string   `json:"studioMode"`
-	ActiveLenses  []string `json:"activeLenses"`
-	DocType       string   `json:"docType"`
-	Keyword       string   `json:"keyword"`
-	ThemeMode     string   `json:"themeMode"`
+	LastFile          string   `json:"lastFile"`
+	LastWorkspace     string   `json:"lastWorkspace"`
+	RecentFiles       []string `json:"recentFiles"`
+	StudioMode        string   `json:"studioMode"`
+	ActiveLenses      []string `json:"activeLenses"`
+	DocType           string   `json:"docType"`
+	Keyword           string   `json:"keyword"`
+	ThemeMode         string   `json:"themeMode"`
+	IncludeLineRanges *bool    `json:"includeLineRanges,omitempty"`
 }
 
-// AISettings stores server-side Gemini/Vertex AI credentials and model preferences.
+// WorkspaceConfig stores Layer 2 per-workspace overrides under PLUGIN_DATA/studio-state/workspaces/.
+type WorkspaceConfig struct {
+	WorkspaceDir  string `json:"workspaceDir,omitempty"`
+	ModelOverride string `json:"modelOverride,omitempty"`
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+	ValeScope     string `json:"valeScope,omitempty"`
+	DocType       string `json:"docType,omitempty"`
+	Keyword       string `json:"keyword,omitempty"`
+}
+
+// AISettings represents effective Layer 1 (host env/ADC) + Layer 2 (workspace model override) AI config.
+// Auth credentials are never persisted from the MCP App iframe.
 type AISettings struct {
 	AuthMode      string `json:"authMode"`
-	APIKey        string `json:"apiKey,omitempty"`
+	APIKey        string `json:"-"`
 	Project       string `json:"project"`
 	Location      string `json:"location"`
+	DefaultModel  string `json:"defaultModel"`
+	ModelOverride string `json:"modelOverride,omitempty"`
 	Model         string `json:"model"`
 	ThinkingLevel string `json:"thinkingLevel"`
 }
@@ -87,8 +101,22 @@ func (s *Store) uiStatePath() string {
 	return filepath.Join(s.stateDir(), "ui-state.json")
 }
 
-func (s *Store) aiSettingsPath() string {
-	return filepath.Join(s.stateDir(), "ai-settings.json")
+func (s *Store) workspacesDir() string {
+	return filepath.Join(s.stateDir(), "workspaces")
+}
+
+func (s *Store) workspaceConfigPath(workspaceDir string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(workspaceDir))
+	sum := sha256.Sum256([]byte(cleaned))
+	return filepath.Join(s.workspacesDir(), hex.EncodeToString(sum[:16])+".json")
+}
+
+func defaultWorkspaceConfig(workspaceDir string) WorkspaceConfig {
+	return WorkspaceConfig{
+		WorkspaceDir: strings.TrimSpace(workspaceDir),
+		ValeScope:    "local",
+		DocType:      "auto",
+	}
 }
 
 func (s *Store) baselinesDir() string {
@@ -101,11 +129,13 @@ func (s *Store) baselineFilePath(canonicalPath string) string {
 }
 
 func defaultUIState() UIState {
+	t := true
 	return UIState{
-		StudioMode:   "reader",
-		ActiveLenses: []string{"heatmap", "slop", "vale"},
-		DocType:      "auto",
-		RecentFiles:  []string{},
+		StudioMode:        "reader",
+		ActiveLenses:      []string{"heatmap", "slop", "vale"},
+		DocType:           "auto",
+		RecentFiles:       []string{},
+		IncludeLineRanges: &t,
 	}
 }
 
@@ -140,6 +170,10 @@ func (s *Store) loadUIStateLocked() (UIState, error) {
 	}
 	if st.RecentFiles == nil {
 		st.RecentFiles = []string{}
+	}
+	if st.IncludeLineRanges == nil {
+		t := true
+		st.IncludeLineRanges = &t
 	}
 	return st, nil
 }
@@ -193,72 +227,95 @@ func (s *Store) RecordOpenedFile(canonicalPath, workspaceDir string) (UIState, e
 	return st, nil
 }
 
-// LoadAISettings reads ai-settings.json merged with environment defaults.
-func (s *Store) LoadAISettings() (AISettings, error) {
+// LoadWorkspaceConfig reads Layer 2 per-workspace overrides for workspaceDir.
+func (s *Store) LoadWorkspaceConfig(workspaceDir string) (WorkspaceConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadWorkspaceConfigLocked(workspaceDir)
+}
 
-	var stored map[string]any
-	data, err := os.ReadFile(s.aiSettingsPath())
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return AISettings{}, fmt.Errorf("failed to parse AI settings (%s): %w", s.aiSettingsPath(), err)
-		}
-	} else {
-		if err := json.Unmarshal(data, &stored); err != nil {
-			return AISettings{}, fmt.Errorf("failed to parse AI settings (%s): %w", s.aiSettingsPath(), err)
-		}
+func (s *Store) loadWorkspaceConfigLocked(workspaceDir string) (WorkspaceConfig, error) {
+	def := defaultWorkspaceConfig(workspaceDir)
+	ws := strings.TrimSpace(workspaceDir)
+	if ws == "" {
+		return def, nil
 	}
+	data, err := os.ReadFile(s.workspaceConfigPath(ws))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return def, nil
+		}
+		return def, fmt.Errorf("failed to read workspace config (%s): %w", s.workspaceConfigPath(ws), err)
+	}
+	var cfg WorkspaceConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return def, fmt.Errorf("failed to parse workspace config (%s): %w", s.workspaceConfigPath(ws), err)
+	}
+	cfg.WorkspaceDir = ws
+	if cfg.ValeScope != "local" && cfg.ValeScope != "global" {
+		cfg.ValeScope = def.ValeScope
+	}
+	if cfg.DocType != "auto" && cfg.DocType != "doc" && cfg.DocType != "page" {
+		cfg.DocType = def.DocType
+	}
+	return cfg, nil
+}
+
+// SaveWorkspaceConfig writes Layer 2 per-workspace overrides atomically with 0600 permissions.
+func (s *Store) SaveWorkspaceConfig(workspaceDir string, cfg WorkspaceConfig) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws := strings.TrimSpace(workspaceDir)
+	if ws == "" {
+		return fmt.Errorf("workspace directory cannot be empty")
+	}
+	cfg.WorkspaceDir = ws
+	if err := os.MkdirAll(s.workspacesDir(), 0700); err != nil {
+		return err
+	}
+	return writeJSONFile0600(s.workspaceConfigPath(ws), cfg)
+}
+
+// LoadAISettings reads Layer 1 host environment/ADC config without a workspace override.
+func (s *Store) LoadAISettings() (AISettings, error) {
+	return s.LoadAISettingsForWorkspace("")
+}
+
+// LoadAISettingsForWorkspace resolves Layer 1 host env/ADC auth + Layer 2 per-workspace model override.
+func (s *Store) LoadAISettingsForWorkspace(workspaceDir string) (AISettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	envAPIKey := firstNonEmpty(os.Getenv("GEMINI_API_KEY"), os.Getenv("GOOGLE_API_KEY"))
 	envProject := firstNonEmpty(os.Getenv("GOOGLE_CLOUD_PROJECT"), os.Getenv("GCP_PROJECT"))
-	envLocation := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION"))
-	envModel := strings.TrimSpace(os.Getenv("SPEEDGRAPHER_GEMINI_MODEL"))
-	envThinking := strings.TrimSpace(os.Getenv("SPEEDGRAPHER_THINKING_LEVEL"))
+	envLocation := firstNonEmpty(os.Getenv("GOOGLE_CLOUD_LOCATION"), defaultVertexLocation)
+	envModel := firstNonEmpty(os.Getenv("SPEEDGRAPHER_GEMINI_MODEL"), defaultGeminiModel)
+	envThinking := normalizeThinkingLevel(firstNonEmpty(os.Getenv("SPEEDGRAPHER_THINKING_LEVEL"), defaultThinkingLevel))
+	useEnterprise := strings.EqualFold(strings.TrimSpace(os.Getenv("GOOGLE_GENAI_USE_ENTERPRISE")), "true") ||
+		strings.TrimSpace(os.Getenv("GOOGLE_GENAI_USE_ENTERPRISE")) == "1" ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("GOOGLE_GENAI_USE_VERTEXAI")), "true") ||
+		strings.TrimSpace(os.Getenv("GOOGLE_GENAI_USE_VERTEXAI")) == "1"
 
-	apiKey := envAPIKey
-	if stored != nil {
-		if v, ok := stored["apiKey"].(string); ok {
-			apiKey = strings.TrimSpace(v)
-		}
+	authMode := "vertex"
+	if !useEnterprise && envAPIKey != "" && envProject == "" {
+		authMode = "apikey"
 	}
-	project := envProject
-	if stored != nil {
-		if v, ok := stored["project"].(string); ok && strings.TrimSpace(v) != "" {
-			project = strings.TrimSpace(v)
-		}
-	}
-	location := firstNonEmpty(getStringField(stored, "location"), envLocation, defaultVertexLocation)
-	model := firstNonEmpty(getStringField(stored, "model"), envModel, defaultGeminiModel)
-	thinkingLevel := normalizeThinkingLevel(firstNonEmpty(getStringField(stored, "thinkingLevel"), envThinking, defaultThinkingLevel))
 
-	authMode := getStringField(stored, "authMode")
-	if authMode != "apikey" && authMode != "vertex" {
-		if apiKey != "" && project == "" {
-			authMode = "apikey"
-		} else {
-			authMode = "vertex"
-		}
-	}
+	wsCfg, _ := s.loadWorkspaceConfigLocked(workspaceDir)
+	modelOverride := strings.TrimSpace(wsCfg.ModelOverride)
+	effectiveModel := firstNonEmpty(modelOverride, envModel, defaultGeminiModel)
+	effectiveThinking := normalizeThinkingLevel(firstNonEmpty(wsCfg.ThinkingLevel, envThinking, defaultThinkingLevel))
 
 	return AISettings{
 		AuthMode:      authMode,
-		APIKey:        apiKey,
-		Project:       project,
-		Location:      location,
-		Model:         model,
-		ThinkingLevel: thinkingLevel,
+		APIKey:        envAPIKey,
+		Project:       envProject,
+		Location:      envLocation,
+		DefaultModel:  envModel,
+		ModelOverride: modelOverride,
+		Model:         effectiveModel,
+		ThinkingLevel: effectiveThinking,
 	}, nil
-}
-
-// SaveAISettings writes ai-settings.json with 0600 permissions.
-func (s *Store) SaveAISettings(next AISettings) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := os.MkdirAll(s.stateDir(), 0700); err != nil {
-		return err
-	}
-	return writeJSONFile0600(s.aiSettingsPath(), next)
 }
 
 // ReadBaseline returns the last known baseline content for canonicalPath, if any.

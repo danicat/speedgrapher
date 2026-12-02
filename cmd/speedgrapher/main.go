@@ -267,7 +267,7 @@ func runMCPServerWithOptions(ctx context.Context, opts mcpServerOptions, customT
 		return err
 	}
 
-	var transport mcp.Transport = &mcp.StdioTransport{}
+	var transport mcp.Transport = &mcp.StdioTransport{MaxLineLength: -1}
 	if len(customTransport) > 0 && customTransport[0] != nil {
 		transport = customTransport[0]
 	}

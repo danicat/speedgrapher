@@ -823,6 +823,11 @@ func Register(server *mcp.Server, cfg ...Config) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "slop",
 		Description: "Calculates an AI 'slop score' (0-100) using 4 weighted metrics. Calibrated for tech writing.",
+		Meta: mcp.Meta{
+			"ui": map[string]any{
+				"visibility": []string{"model"},
+			},
+		},
 	}, makeSlopHandler(c))
 }
 

@@ -9,7 +9,7 @@ metadata:
   category: writing
   tags: "readability, copyediting, editing, jargon, style, grammar, prose"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.14.0"
+  version: "0.15.0"
 ---
 
 # Readability: jargon mitigation, deslopification & copyediting
@@ -76,7 +76,7 @@ flowchart LR
     Step2 --> Step3["3. Trouble-Spot Surgery\nUnpack dense walls (`fog > 16`)\nand fix grammar errors"]
     Step3 --> Step4{"4. Final Smoke Alarm\nNo walls > 16, `slop` < 20,\ngrammar fixed, voice intact?"}
     Step4 -->|Real Issue| Step2
-    Step4 -->|Clear| Done["Deliver Clean Text +\nSpeedgrapher Pill"]
+    Step4 -->|Clear| Done["Deliver Clean Text +\nSpeedgrapher Side Pane"]
 ```
 
 ### Step 1: Voice Anchoring & Baseline Smoke Alarm (`fog`, `slop`, `vale`)

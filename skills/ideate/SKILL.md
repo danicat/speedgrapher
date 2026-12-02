@@ -9,7 +9,7 @@ metadata:
   category: writing
   tags: "brainstorming, interview, outline, blog, readme, documentation, writing"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.14.0"
+  version: "0.15.0"
 ---
 
 # Ideate: Socratic Discovery & Inverted-Pyramid Outlining

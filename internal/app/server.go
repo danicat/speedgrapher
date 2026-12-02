@@ -19,8 +19,11 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,9 +39,12 @@ const (
 	AppResourceURI = "ui://speedgrapher/app.html"
 	// AppResourceMIME is the required MIME type for MCP App HTML documents.
 	AppResourceMIME = "text/html;profile=mcp-app"
+	// ImageResourceURITemplate is the MCP ResourceTemplate serving local Markdown images as binary blobs.
+	ImageResourceURITemplate = "speedgrapher://image{?path,doc,ws}"
 
-	maxResourceBytes = 10 * 1024 * 1024 // 10 MiB
-	listRootsTimeout = 2 * time.Second
+	maxResourceBytes    = 10 * 1024 * 1024 // 10 MiB
+	maxInlineDataURLCap = 512 * 1024       // 512 KiB threshold for inline dataUrl fallback
+	listRootsTimeout    = 2 * time.Second
 )
 
 var appOnlyMeta = mcp.Meta{
@@ -95,6 +101,26 @@ func Register(server *mcp.Server, cfg Config) error {
 	return nil
 }
 
+func appResourceMeta() mcp.Meta {
+	return mcp.Meta{
+		"ui": map[string]any{
+			"prefersBorder": false,
+		},
+	}
+}
+
+func buildImageResourceURI(rawPath, docPath, workspaceDir string) string {
+	q := url.Values{}
+	q.Set("path", rawPath)
+	if docPath != "" {
+		q.Set("doc", docPath)
+	}
+	if workspaceDir != "" {
+		q.Set("ws", workspaceDir)
+	}
+	return "speedgrapher://image?" + q.Encode()
+}
+
 func (rt *runtimeApp) registerResource(server *mcp.Server) {
 	server.AddResource(&mcp.Resource{
 		URI:         AppResourceURI,
@@ -102,11 +128,7 @@ func (rt *runtimeApp) registerResource(server *mcp.Server) {
 		Title:       "Speedgrapher Markdown Studio",
 		Description: "Self-contained Speedgrapher side-pane Markdown editor and editorial diagnostics UI.",
 		MIMEType:    AppResourceMIME,
-		Meta: mcp.Meta{
-			"ui": map[string]any{
-				"prefersBorder": false,
-			},
-		},
+		Meta:        appResourceMeta(),
 	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		html, err := rt.loadAppHTML()
 		if err != nil {
@@ -129,6 +151,41 @@ func (rt *runtimeApp) registerResource(server *mcp.Server) {
 					URI:      req.Params.URI,
 					MIMEType: AppResourceMIME,
 					Text:     html,
+					Meta:     appResourceMeta(),
+				},
+			},
+		}, nil
+	})
+
+	server.AddResourceTemplate(&mcp.ResourceTemplate{
+		URITemplate: ImageResourceURITemplate,
+		Name:        "Speedgrapher Local Image",
+		Title:       "Local Markdown Image Asset",
+		Description: "Serves local Markdown and Hugo images as binary BlobResourceContents.",
+	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		parsed, err := url.Parse(req.Params.URI)
+		if err != nil {
+			return nil, fmt.Errorf("invalid image resource URI %q: %w", req.Params.URI, err)
+		}
+		q := parsed.Query()
+		rawPath := q.Get("path")
+		docPath := q.Get("doc")
+		wsPath := q.Get("ws")
+		if wsPath == "" {
+			uiState, _ := rt.store.LoadUIState()
+			wsPath = rt.resolveWorkspace("", nil, uiState)
+		}
+		_, rawBytes, mimeType, err := readLocalImageBytes(rawPath, docPath, wsPath)
+		if err != nil {
+			rt.logger.Warnf("image resource read failed for %q: %v", rawPath, err)
+			return nil, err
+		}
+		return &mcp.ReadResourceResult{
+			Contents: []*mcp.ResourceContents{
+				{
+					URI:      req.Params.URI,
+					MIMEType: mimeType,
+					Blob:     rawBytes,
 				},
 			},
 		}, nil
@@ -153,6 +210,22 @@ func okTextResult(text string) *mcp.CallToolResult {
 	}
 }
 
+func emitProgress(ctx context.Context, req *mcp.CallToolRequest, progress, total float64, message string) {
+	if req == nil || req.Session == nil || req.Params == nil {
+		return
+	}
+	token := req.Params.GetProgressToken()
+	if token == nil {
+		return
+	}
+	_ = req.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{
+		ProgressToken: token,
+		Progress:      progress,
+		Total:         total,
+		Message:       message,
+	})
+}
+
 func (rt *runtimeApp) registerTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:  "open_speedgrapher",
@@ -162,7 +235,9 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) {
 		Meta: mcp.Meta{
 			"ui": map[string]any{
 				"resourceUri": AppResourceURI,
+				"visibility":  []string{"model", "app"},
 			},
+			"ui/resourceUri": AppResourceURI,
 			"com.google.antigravity/ui": map[string]any{
 				"entrypoints": []map[string]any{
 					{"type": "aux_pane", "title": "Speedgrapher"},
@@ -218,12 +293,6 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) {
 		Description: "App-only tool: audits unsaved in-memory Markdown text.",
 		Meta:        appOnlyMeta,
 	}, rt.handleAppAuditText)
-
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "app_review_comments",
-		Description: "App-only tool: lists, adds, updates, or resolves inline <!-- review: ... --> comments fresh from disk.",
-		Meta:        appOnlyMeta,
-	}, rt.handleAppReviewComments)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "app_vale_rules",
@@ -429,11 +498,12 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(ctx context.Context, req *mcp.CallT
 
 // AppStateResult is returned by app_get_state.
 type AppStateResult struct {
-	UIState      UIState           `json:"uiState"`
-	AISettings   AISettingsSummary `json:"aiSettings"`
-	WorkspaceDir string            `json:"workspaceDir"`
-	HomeDir      string            `json:"homeDir"`
-	Roots        []string          `json:"roots,omitempty"`
+	UIState         UIState           `json:"uiState"`
+	WorkspaceConfig WorkspaceConfig   `json:"workspaceConfig"`
+	AISettings      AISettingsSummary `json:"aiSettings"`
+	WorkspaceDir    string            `json:"workspaceDir"`
+	HomeDir         string            `json:"homeDir"`
+	Roots           []string          `json:"roots,omitempty"`
 }
 
 func (rt *runtimeApp) handleAppGetState(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, AppStateResult, error) {
@@ -442,69 +512,148 @@ func (rt *runtimeApp) handleAppGetState(ctx context.Context, req *mcp.CallToolRe
 		rt.logger.Errorf("app_get_state failed loading UI state: %v", err)
 		return nil, AppStateResult{}, err
 	}
-	aiSettings, err := rt.store.LoadAISettings()
+	roots := rt.queryClientRoots(ctx, req)
+	workspaceDir := rt.resolveWorkspace("", roots, uiState)
+	wsCfg, err := rt.store.LoadWorkspaceConfig(workspaceDir)
+	if err != nil {
+		rt.logger.Warnf("app_get_state failed loading workspace config: %v", err)
+		wsCfg = defaultWorkspaceConfig(workspaceDir)
+	}
+	aiSettings, err := rt.store.LoadAISettingsForWorkspace(workspaceDir)
 	if err != nil {
 		rt.logger.Errorf("app_get_state failed loading AI settings: %v", err)
 		return nil, AppStateResult{}, err
 	}
-	roots := rt.queryClientRoots(ctx, req)
-	workspaceDir := rt.resolveWorkspace("", roots, uiState)
 	homeDir, _ := os.UserHomeDir()
 
 	return okTextResult("ok"), AppStateResult{
-		UIState:      uiState,
-		AISettings:   FormatSummary(aiSettings),
-		WorkspaceDir: workspaceDir,
-		HomeDir:      homeDir,
-		Roots:        roots,
+		UIState:         uiState,
+		WorkspaceConfig: wsCfg,
+		AISettings:      FormatSummary(aiSettings),
+		WorkspaceDir:    workspaceDir,
+		HomeDir:         homeDir,
+		Roots:           roots,
 	}, nil
 }
 
-// UIStatePatch allows partial updates to persisted UI preferences.
+// UIStatePatch allows partial updates to persisted Layer 3 UI preferences.
 type UIStatePatch struct {
-	LastFile      *string  `json:"lastFile,omitempty"`
-	LastWorkspace *string  `json:"lastWorkspace,omitempty"`
-	StudioMode    *string  `json:"studioMode,omitempty"`
-	ActiveLenses  []string `json:"activeLenses,omitempty"`
-	DocType       *string  `json:"docType,omitempty"`
-	Keyword       *string  `json:"keyword,omitempty"`
-	ThemeMode     *string  `json:"themeMode,omitempty"`
+	LastFile          *string  `json:"lastFile,omitempty"`
+	LastWorkspace     *string  `json:"lastWorkspace,omitempty"`
+	StudioMode        *string  `json:"studioMode,omitempty"`
+	ActiveLenses      []string `json:"activeLenses,omitempty"`
+	DocType           *string  `json:"docType,omitempty"`
+	Keyword           *string  `json:"keyword,omitempty"`
+	ThemeMode         *string  `json:"themeMode,omitempty"`
+	IncludeLineRanges *bool    `json:"includeLineRanges,omitempty"`
 }
 
-// SaveAppSettingsParams combines AI settings and UI preference updates.
+// WorkspaceConfigPatch allows partial updates to Layer 2 per-workspace overrides.
+type WorkspaceConfigPatch struct {
+	ModelOverride *string `json:"modelOverride,omitempty"`
+	ThinkingLevel *string `json:"thinkingLevel,omitempty"`
+	ValeScope     *string `json:"valeScope,omitempty"`
+	DocType       *string `json:"docType,omitempty"`
+	Keyword       *string `json:"keyword,omitempty"`
+}
+
+// SaveAppSettingsParams combines Layer 2 workspace overrides and Layer 3 UI preference updates.
 type SaveAppSettingsParams struct {
 	SaveSettingsParams
-	SaveAI bool          `json:"saveAi,omitempty"`
-	UI     *UIStatePatch `json:"ui,omitempty"`
+	WorkspaceDir string                `json:"workspaceDir,omitempty"`
+	SaveAI       bool                  `json:"saveAi,omitempty"`
+	Workspace    *WorkspaceConfigPatch `json:"workspace,omitempty"`
+	UI           *UIStatePatch         `json:"ui,omitempty"`
 }
 
-// SaveAppSettingsResult returns updated AI summary and UI state.
+// SaveAppSettingsResult returns updated AI summary, workspace config, and UI state.
 type SaveAppSettingsResult struct {
-	AISettings AISettingsSummary `json:"aiSettings"`
-	UIState    UIState           `json:"uiState"`
+	AISettings      AISettingsSummary `json:"aiSettings"`
+	WorkspaceConfig WorkspaceConfig   `json:"workspaceConfig"`
+	UIState         UIState           `json:"uiState"`
 }
 
-func (rt *runtimeApp) handleAppSaveSettings(_ context.Context, _ *mcp.CallToolRequest, in SaveAppSettingsParams) (*mcp.CallToolResult, SaveAppSettingsResult, error) {
-	var aiSummary AISettingsSummary
-	if in.SaveAI || in.AuthMode != "" || in.Project != "" || in.Location != "" || in.Model != "" || in.ThinkingLevel != "" || in.APIKey != "" || in.ClearAPIKey {
-		s, err := rt.ai.SaveSettings(in.SaveSettingsParams)
-		if err != nil {
-			rt.logger.Errorf("app_save_settings AI error: %v", err)
-			return nil, SaveAppSettingsResult{}, err
-		}
-		aiSummary = s
-	} else {
-		cur, err := rt.store.LoadAISettings()
-		if err != nil {
-			return nil, SaveAppSettingsResult{}, err
-		}
-		aiSummary = FormatSummary(cur)
-	}
-
+func (rt *runtimeApp) handleAppSaveSettings(ctx context.Context, req *mcp.CallToolRequest, in SaveAppSettingsParams) (*mcp.CallToolResult, SaveAppSettingsResult, error) {
 	uiState, err := rt.store.LoadUIState()
 	if err != nil {
 		return nil, SaveAppSettingsResult{}, err
 	}
+	roots := rt.queryClientRoots(ctx, req)
+	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
+
+	// Strictly reject any credential writes from the untrusted MCP App iframe (3-Layer Config Boundary).
+	if in.APIKey != "" || in.ClearAPIKey || in.AuthMode != "" || in.Project != "" || in.Location != "" {
+		return nil, SaveAppSettingsResult{}, fmt.Errorf("authentication credentials belong in mcp_config.json env or shell ADC and cannot be modified from the UI")
+	}
+
+	wsCfg, err := rt.store.LoadWorkspaceConfig(ws)
+	if err != nil {
+		wsCfg = defaultWorkspaceConfig(ws)
+	}
+	wsChanged := false
+	if in.Workspace != nil {
+		if in.Workspace.ModelOverride != nil {
+			ov := strings.TrimSpace(*in.Workspace.ModelOverride)
+			if ov != "" && !geminiModelIDRe.MatchString(ov) {
+				return nil, SaveAppSettingsResult{}, fmt.Errorf("invalid Gemini model identifier %q", ov)
+			}
+			wsCfg.ModelOverride = ov
+			wsChanged = true
+		}
+		if in.Workspace.ThinkingLevel != nil {
+			tl := strings.TrimSpace(*in.Workspace.ThinkingLevel)
+			if tl == "" {
+				wsCfg.ThinkingLevel = ""
+			} else {
+				wsCfg.ThinkingLevel = normalizeThinkingLevel(tl)
+			}
+			wsChanged = true
+		}
+		if in.Workspace.ValeScope != nil {
+			vs := strings.ToLower(strings.TrimSpace(*in.Workspace.ValeScope))
+			if vs == "project" || vs == "local" {
+				wsCfg.ValeScope = "local"
+				wsChanged = true
+			} else if vs == "global" {
+				wsCfg.ValeScope = "global"
+				wsChanged = true
+			}
+		}
+		if in.Workspace.DocType != nil {
+			dt := strings.ToLower(strings.TrimSpace(*in.Workspace.DocType))
+			if dt == "auto" || dt == "doc" || dt == "page" {
+				wsCfg.DocType = dt
+				wsChanged = true
+			}
+		}
+		if in.Workspace.Keyword != nil {
+			wsCfg.Keyword = strings.TrimSpace(*in.Workspace.Keyword)
+			wsChanged = true
+		}
+	}
+	if in.Model != "" || in.ModelOverride != "" || in.ResetModelOverride || in.ThinkingLevel != "" {
+		if in.ResetModelOverride {
+			wsCfg.ModelOverride = ""
+			wsChanged = true
+		} else if ov := firstNonEmpty(in.ModelOverride, in.Model); ov != "" {
+			if !geminiModelIDRe.MatchString(ov) {
+				return nil, SaveAppSettingsResult{}, fmt.Errorf("invalid Gemini model identifier %q", ov)
+			}
+			wsCfg.ModelOverride = ov
+			wsChanged = true
+		}
+		if in.ThinkingLevel != "" {
+			wsCfg.ThinkingLevel = normalizeThinkingLevel(in.ThinkingLevel)
+			wsChanged = true
+		}
+	}
+	if wsChanged && ws != "" {
+		if err := rt.store.SaveWorkspaceConfig(ws, wsCfg); err != nil {
+			rt.logger.Errorf("app_save_settings workspace config error: %v", err)
+			return nil, SaveAppSettingsResult{}, err
+		}
+	}
+
 	if in.UI != nil {
 		if in.UI.LastFile != nil {
 			uiState.LastFile = strings.TrimSpace(*in.UI.LastFile)
@@ -536,15 +685,25 @@ func (rt *runtimeApp) handleAppSaveSettings(_ context.Context, _ *mcp.CallToolRe
 				uiState.ThemeMode = tm
 			}
 		}
+		if in.UI.IncludeLineRanges != nil {
+			v := *in.UI.IncludeLineRanges
+			uiState.IncludeLineRanges = &v
+		}
 		if err := rt.store.SaveUIState(uiState); err != nil {
 			rt.logger.Errorf("app_save_settings UI error: %v", err)
 			return nil, SaveAppSettingsResult{}, err
 		}
 	}
 
+	curAI, err := rt.store.LoadAISettingsForWorkspace(ws)
+	if err != nil {
+		return nil, SaveAppSettingsResult{}, err
+	}
+
 	return okTextResult("ok"), SaveAppSettingsResult{
-		AISettings: aiSummary,
-		UIState:    uiState,
+		AISettings:      FormatSummary(curAI),
+		WorkspaceConfig: wsCfg,
+		UIState:         uiState,
 	}, nil
 }
 
@@ -597,10 +756,14 @@ type DocResult struct {
 	Metrics         *audit.PillMetrics `json:"metrics"`
 }
 
-func (rt *runtimeApp) runAuditForDoc(ctx context.Context, canonicalPath, content, keyword, docType string) (*audit.Result, *audit.PillMetrics, error) {
+func (rt *runtimeApp) runAuditForDoc(ctx context.Context, canonicalPath, content, keyword, docType, workspaceDir string) (*audit.Result, *audit.PillMetrics, error) {
 	effectiveDocType := strings.TrimSpace(docType)
 	if effectiveDocType == "" {
 		effectiveDocType = "auto"
+	}
+	auditWS := strings.TrimSpace(workspaceDir)
+	if canonicalPath != "" && auditWS != "" && !isPathInsideRoot(canonicalPath, auditWS) {
+		auditWS = filepath.Dir(canonicalPath)
 	}
 	res, err := audit.Run(ctx, audit.Params{
 		Path:    canonicalPath,
@@ -608,7 +771,8 @@ func (rt *runtimeApp) runAuditForDoc(ctx context.Context, canonicalPath, content
 		Keyword: strings.TrimSpace(keyword),
 		DocType: effectiveDocType,
 	}, audit.Config{
-		ValeBinPath: rt.cfg.ValeBinPath,
+		WorkspaceDir: auditWS,
+		ValeBinPath:  rt.cfg.ValeBinPath,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -661,7 +825,7 @@ func (rt *runtimeApp) handleAppOpenDoc(ctx context.Context, req *mcp.CallToolReq
 
 	docType := firstNonEmpty(strings.TrimSpace(in.DocType), "auto")
 	keyword := strings.TrimSpace(in.Keyword)
-	auditRes, metrics, err := rt.runAuditForDoc(ctx, canonicalPath, content, keyword, docType)
+	auditRes, metrics, err := rt.runAuditForDoc(ctx, canonicalPath, content, keyword, docType, ws)
 	if err != nil {
 		rt.logger.Errorf("app_open_doc audit error for %q: %v", canonicalPath, err)
 		return nil, DocResult{}, err
@@ -733,7 +897,7 @@ func (rt *runtimeApp) handleAppCreateDoc(ctx context.Context, req *mcp.CallToolR
 
 	docType := firstNonEmpty(strings.TrimSpace(in.DocType), "auto")
 	keyword := strings.TrimSpace(in.Keyword)
-	auditRes, metrics, err := rt.runAuditForDoc(ctx, canonicalPath, in.Content, keyword, docType)
+	auditRes, metrics, err := rt.runAuditForDoc(ctx, canonicalPath, in.Content, keyword, docType, ws)
 	if err != nil {
 		rt.logger.Errorf("app_create_doc audit error for %q: %v", canonicalPath, err)
 		return nil, DocResult{}, err
@@ -806,7 +970,7 @@ func (rt *runtimeApp) handleAppSyncDoc(ctx context.Context, req *mcp.CallToolReq
 						expectedNorm = strings.ReplaceAll(*in.ExpectedContent, "\r\n", "\n")
 					}
 					if diskText != normIncoming && (in.ExpectedContent == nil || diskText != expectedNorm) {
-						auditRes, metrics, aErr := rt.runAuditForDoc(ctx, canonicalPath, string(diskBytes), keyword, docType)
+						auditRes, metrics, aErr := rt.runAuditForDoc(ctx, canonicalPath, string(diskBytes), keyword, docType, ws)
 						if aErr != nil {
 							return nil, DocResult{}, aErr
 						}
@@ -849,7 +1013,7 @@ func (rt *runtimeApp) handleAppSyncDoc(ctx context.Context, req *mcp.CallToolReq
 		return nil, DocResult{}, fmt.Errorf("failed to stat %q: %w", canonicalPath, err)
 	}
 
-	auditRes, metrics, err := rt.runAuditForDoc(ctx, canonicalPath, in.Content, keyword, docType)
+	auditRes, metrics, err := rt.runAuditForDoc(ctx, canonicalPath, in.Content, keyword, docType, ws)
 	if err != nil {
 		rt.logger.Errorf("app_sync_doc audit error for %q: %v", canonicalPath, err)
 		return nil, DocResult{}, err
@@ -901,12 +1065,12 @@ func (rt *runtimeApp) handleAppPollDoc(ctx context.Context, req *mcp.CallToolReq
 	roots := rt.queryClientRoots(ctx, req)
 	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
 
-	canonicalPath, err := normalizeTargetPath(in.Path, "", ws)
+	canonicalPath, err := resolveMarkdownEntryPath(in.Path, "", ws)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && isAllowedMarkdownExt(in.Path) {
+			return okTextResult("ok"), PollDocResult{Changed: false, Path: strings.TrimSpace(in.Path)}, nil
+		}
 		return nil, PollDocResult{}, err
-	}
-	if canon, cErr := filepath.EvalSymlinks(canonicalPath); cErr == nil {
-		canonicalPath = canon
 	}
 	st, err := os.Stat(canonicalPath)
 	if err != nil {
@@ -953,7 +1117,7 @@ func (rt *runtimeApp) handleAppPollDoc(ctx context.Context, req *mcp.CallToolReq
 
 	docType := firstNonEmpty(strings.TrimSpace(in.DocType), "auto")
 	keyword := strings.TrimSpace(in.Keyword)
-	auditRes, metrics, err := rt.runAuditForDoc(ctx, canonicalPath, diskContent, keyword, docType)
+	auditRes, metrics, err := rt.runAuditForDoc(ctx, canonicalPath, diskContent, keyword, docType, ws)
 	if err != nil {
 		return nil, PollDocResult{}, err
 	}
@@ -988,87 +1152,77 @@ type AuditTextResult struct {
 	Metrics *audit.PillMetrics `json:"metrics"`
 }
 
-func (rt *runtimeApp) handleAppAuditText(ctx context.Context, _ *mcp.CallToolRequest, in AuditTextParams) (*mcp.CallToolResult, AuditTextResult, error) {
+func startProgressHeartbeat(ctx context.Context, req *mcp.CallToolRequest, message string) func() {
+	if req == nil || req.Session == nil || req.Params == nil || req.Params.GetProgressToken() == nil {
+		return func() {}
+	}
+	emitProgress(ctx, req, 10, 100, message)
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		pct := 25.0
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if pct < 90 {
+					pct += 10
+				}
+				emitProgress(ctx, req, pct, 100, message)
+			}
+		}
+	}()
+	return func() {
+		close(done)
+	}
+}
+
+func (rt *runtimeApp) handleAppAuditText(ctx context.Context, req *mcp.CallToolRequest, in AuditTextParams) (*mcp.CallToolResult, AuditTextResult, error) {
 	if in.Text == "" && strings.TrimSpace(in.Path) == "" {
 		return nil, AuditTextResult{}, fmt.Errorf("audit requires either \"text\" or a valid file \"path\"")
 	}
 	if len(in.Text) > MaxDocBytes {
 		return nil, AuditTextResult{}, fmt.Errorf("text (%d bytes) exceeds %d-byte limit", len(in.Text), MaxDocBytes)
 	}
-	auditText := in.Text
-	if in.Path == "" && auditText == "" {
-		auditText = "\n"
-	}
-	auditRes, metrics, err := rt.runAuditForDoc(ctx, in.Path, auditText, in.Keyword, in.DocType)
-	if err != nil {
-		rt.logger.Errorf("app_audit_text failed: %v", err)
-		return nil, AuditTextResult{}, err
-	}
-	return okTextResult("ok"), AuditTextResult{Audit: auditRes, Metrics: metrics}, nil
-}
-
-// AppReviewCommentsParams specifies inputs for app_review_comments.
-type AppReviewCommentsParams struct {
-	ReviewCommentActionParams
-	WorkspaceDir string `json:"workspaceDir,omitempty"`
-	DocType      string `json:"docType,omitempty"`
-	Keyword      string `json:"keyword,omitempty"`
-}
-
-// AppReviewCommentsResult is returned by app_review_comments.
-type AppReviewCommentsResult struct {
-	Path     string             `json:"path"`
-	Content  string             `json:"content"`
-	MtimeMs  float64            `json:"mtimeMs"`
-	Size     int64              `json:"size"`
-	Comments []ReviewComment    `json:"comments"`
-	Audit    *audit.Result      `json:"audit"`
-	Metrics  *audit.PillMetrics `json:"metrics"`
-}
-
-func (rt *runtimeApp) handleAppReviewComments(ctx context.Context, req *mcp.CallToolRequest, in AppReviewCommentsParams) (*mcp.CallToolResult, AppReviewCommentsResult, error) {
-	if strings.TrimSpace(in.Path) == "" {
-		return nil, AppReviewCommentsResult{}, fmt.Errorf("missing required \"path\" parameter")
-	}
 	uiState, _ := rt.store.LoadUIState()
 	roots := rt.queryClientRoots(ctx, req)
 	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
 
-	canonicalPath, err := resolveMarkdownEntryPath(in.Path, "", ws)
-	if err != nil {
-		return nil, AppReviewCommentsResult{}, err
-	}
-
-	updatedContent, comments, err := applyReviewCommentMutation(canonicalPath, in.ReviewCommentActionParams)
-	if err != nil {
-		rt.logger.Errorf("app_review_comments failed on %q: %v", canonicalPath, err)
-		return nil, AppReviewCommentsResult{}, err
-	}
-
-	if strings.ToLower(strings.TrimSpace(in.Action)) != "list" {
-		if wErr := rt.store.WriteBaseline(canonicalPath, updatedContent); wErr != nil {
-			rt.logger.Warnf("baseline write error for %q: %v", canonicalPath, wErr)
+	canonicalPath := ""
+	if strings.TrimSpace(in.Path) != "" {
+		resolved, err := resolveMarkdownEntryPath(in.Path, "", ws)
+		if err != nil {
+			return nil, AuditTextResult{}, err
 		}
+		st, err := os.Stat(resolved)
+		if err != nil {
+			return nil, AuditTextResult{}, fmt.Errorf("failed to stat %q: %w", resolved, err)
+		}
+		if st.Size() > MaxDocBytes {
+			return nil, AuditTextResult{}, fmt.Errorf("document %q is %d bytes, exceeding the %d-byte limit", filepath.Base(resolved), st.Size(), MaxDocBytes)
+		}
+		canonicalPath = resolved
 	}
 
-	st, err := os.Stat(canonicalPath)
-	if err != nil {
-		return nil, AppReviewCommentsResult{}, fmt.Errorf("failed to stat %q: %w", canonicalPath, err)
-	}
-	auditRes, metrics, err := rt.runAuditForDoc(ctx, canonicalPath, updatedContent, in.Keyword, in.DocType)
-	if err != nil {
-		return nil, AppReviewCommentsResult{}, err
+	auditText := in.Text
+	if canonicalPath == "" && auditText == "" {
+		auditText = "\n"
 	}
 
-	return okTextResult("ok"), AppReviewCommentsResult{
-		Path:     canonicalPath,
-		Content:  updatedContent,
-		MtimeMs:  float64(st.ModTime().UnixNano()) / 1e6,
-		Size:     st.Size(),
-		Comments: comments,
-		Audit:    auditRes,
-		Metrics:  metrics,
-	}, nil
+	stopProgress := startProgressHeartbeat(ctx, req, "Auditing prose (fog, slop, vale, seo)…")
+	defer stopProgress()
+
+	auditRes, metrics, err := rt.runAuditForDoc(ctx, canonicalPath, auditText, in.Keyword, in.DocType, ws)
+	if err != nil {
+		rt.logger.Errorf("app_audit_text failed: %v", err)
+		return nil, AuditTextResult{}, err
+	}
+	emitProgress(ctx, req, 100, 100, "Audit complete")
+	return okTextResult("ok"), AuditTextResult{Audit: auditRes, Metrics: metrics}, nil
 }
 
 // AppValeRulesParams wraps vale.ValeRuleActionParams with optional workspaceDir.
@@ -1095,16 +1249,18 @@ func (rt *runtimeApp) handleAppValeRules(ctx context.Context, req *mcp.CallToolR
 
 // ReadImageParams specifies inputs for app_read_image.
 type ReadImageParams struct {
-	Path         string `json:"path"`
-	DocPath      string `json:"docPath,omitempty"`
-	WorkspaceDir string `json:"workspaceDir,omitempty"`
+	Path           string `json:"path"`
+	DocPath        string `json:"docPath,omitempty"`
+	WorkspaceDir   string `json:"workspaceDir,omitempty"`
+	IncludeDataURL bool   `json:"includeDataUrl,omitempty"`
 }
 
 // ReadImageResult is returned by app_read_image.
 type ReadImageResult struct {
-	DataURL  string `json:"dataUrl"`
-	MimeType string `json:"mimeType"`
-	Size     int64  `json:"size"`
+	ResourceURI string `json:"resourceUri"`
+	DataURL     string `json:"dataUrl,omitempty"`
+	MimeType    string `json:"mimeType"`
+	Size        int64  `json:"size"`
 }
 
 func (rt *runtimeApp) handleAppReadImage(ctx context.Context, req *mcp.CallToolRequest, in ReadImageParams) (*mcp.CallToolResult, ReadImageResult, error) {
@@ -1112,32 +1268,55 @@ func (rt *runtimeApp) handleAppReadImage(ctx context.Context, req *mcp.CallToolR
 	roots := rt.queryClientRoots(ctx, req)
 	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
 
-	dataURL, mimeType, size, err := readImageAsDataURL(in.Path, in.DocPath, ws)
+	_, rawBytes, mimeType, err := readLocalImageBytes(in.Path, in.DocPath, ws)
 	if err != nil {
 		rt.logger.Warnf("app_read_image failed for %q: %v", in.Path, err)
 		return nil, ReadImageResult{}, err
 	}
-	return okTextResult("ok"), ReadImageResult{
-		DataURL:  dataURL,
-		MimeType: mimeType,
-		Size:     size,
-	}, nil
+	resURI := buildImageResourceURI(in.Path, in.DocPath, ws)
+	size := int64(len(rawBytes))
+	out := ReadImageResult{
+		ResourceURI: resURI,
+		MimeType:    mimeType,
+		Size:        size,
+	}
+	// Prefer MCP ResourceTemplate BlobResourceContents for large images; return dataUrl only on explicit fallback or small assets.
+	if in.IncludeDataURL || size <= maxInlineDataURLCap {
+		out.DataURL = fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(rawBytes))
+	}
+	return okTextResult("ok"), out, nil
 }
 
-func (rt *runtimeApp) handleAppAIRewrite(ctx context.Context, _ *mcp.CallToolRequest, in RewriteParams) (*mcp.CallToolResult, *RewriteResult, error) {
+func (rt *runtimeApp) handleAppAIRewrite(ctx context.Context, req *mcp.CallToolRequest, in RewriteParams) (*mcp.CallToolResult, *RewriteResult, error) {
+	stopProgress := startProgressHeartbeat(ctx, req, "Generating AI rewrite…")
+	defer stopProgress()
+
+	uiState, _ := rt.store.LoadUIState()
+	roots := rt.queryClientRoots(ctx, req)
+	in.WorkspaceDir = rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
+
 	res, err := rt.ai.Rewrite(ctx, in)
 	if err != nil {
 		rt.logger.Errorf("app_ai_rewrite failed: %v", err)
 		return nil, nil, err
 	}
+	emitProgress(ctx, req, 100, 100, "Rewrite ready")
 	return okTextResult("ok"), res, nil
 }
 
-func (rt *runtimeApp) handleAppTournament(ctx context.Context, _ *mcp.CallToolRequest, in TournamentParams) (*mcp.CallToolResult, *TournamentResult, error) {
+func (rt *runtimeApp) handleAppTournament(ctx context.Context, req *mcp.CallToolRequest, in TournamentParams) (*mcp.CallToolResult, *TournamentResult, error) {
+	stopProgress := startProgressHeartbeat(ctx, req, "Generating 3-Angle Variant Tournament…")
+	defer stopProgress()
+
+	uiState, _ := rt.store.LoadUIState()
+	roots := rt.queryClientRoots(ctx, req)
+	in.WorkspaceDir = rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
+
 	res, err := rt.ai.Tournament(ctx, in)
 	if err != nil {
 		rt.logger.Errorf("app_tournament failed: %v", err)
 		return nil, nil, err
 	}
+	emitProgress(ctx, req, 100, 100, "Tournament ready")
 	return okTextResult("ok"), res, nil
 }

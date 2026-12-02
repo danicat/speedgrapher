@@ -47,6 +47,11 @@ func Register(server *mcp.Server, cfg ...Config) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "seo",
 		Description: "Performs technical SEO and Generative Engine Optimization (GEO) audits on URLs, HTML, Markdown articles, or Hugo Markdown drafts. Verifies title tags, dual-purpose metadata (summary vs. description), H1 headings, heading hierarchy, image alt text, links, content length, quotability, and canonical URLs.",
+		Meta: mcp.Meta{
+			"ui": map[string]any{
+				"visibility": []string{"model"},
+			},
+		},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, input SEOParams) (*mcp.CallToolResult, *SEOResult, error) {
 		return Handler(ctx, req, input, c)
 	})

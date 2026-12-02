@@ -26,7 +26,8 @@ import {
   clearError,
   hasMessageCapability,
 } from './state.js';
-import { callMcpTool, openExternalLink } from './api.js';
+import { callMcpTool, openExternalLink, openWorkspaceFileInHost } from './api.js';
+import { destroyWysiwygEditor, flushWysiwygToBlocks, refreshWysiwygOverlays } from './editor.js';
 import {
   parseDocumentIntoBlocks,
   serializeBlocksToMarkdown,
@@ -42,6 +43,8 @@ import { closeAllPopovers, hideLensPopover, updateHeaderTelemetry } from './popo
 import { closeCommentPopover } from './comments.js';
 import { setStudioMode, renderEmptyState, renderCanvas, enterBlockEditMode } from './canvas.js';
 import { reconcileExternalDiskUpdate } from './ai.js';
+import { renderAgentDock } from './agent-dock.js';
+import { ICONS } from './icons.js';
 
 export function scheduleSaveUiPreferences() {
   if (runtime.prefsDebounceTimer) {
@@ -56,6 +59,7 @@ export function scheduleSaveUiPreferences() {
 export async function persistUiPreferencesNow() {
   try {
     await callMcpTool('app_save_settings', {
+      workspaceDir: state.workspacePath || '',
       ui: {
         lastFile: state.filePath || '',
         lastWorkspace: state.workspacePath || '',
@@ -64,6 +68,7 @@ export async function persistUiPreferencesNow() {
         docType: state.docType,
         keyword: state.keyword,
         themeMode: state.userToggledTheme ? state.themeMode : '',
+        includeLineRanges: state.includeLineRanges !== false,
       },
     });
   } catch {
@@ -72,14 +77,11 @@ export async function persistUiPreferencesNow() {
 }
 
 export function updateFilePickerLabel() {
-  const newBtn = document.getElementById('btn-new-file');
-  const openBtn = document.getElementById('btn-open-file');
   const saveBtn = document.getElementById('btn-save-file');
   const saveAsBtn = document.getElementById('btn-save-as-file');
   const filePill = document.getElementById('active-file-pill');
   const labelEl = document.getElementById('active-file-label');
   const closeBtn = document.getElementById('btn-close-file');
-  const sendChatTopBtn = document.getElementById('btn-send-chat-top');
   const isUnsavedDraft = !state.filePath && state.blocks.length > 0;
   const hasDoc = Boolean(state.filePath || state.blocks.length > 0);
 
@@ -89,40 +91,32 @@ export function updateFilePickerLabel() {
     } else if (isUnsavedDraft) {
       labelEl.textContent = 'Untitled';
     } else {
-      labelEl.textContent = '';
+      labelEl.textContent = 'Open file…';
     }
   }
 
   if (filePill) {
-    setHidden(filePill, !hasDoc);
     filePill.classList.toggle('is-unsaved-draft', isUnsavedDraft);
     filePill.setAttribute(
-      'data-tooltip',
-      state.filePath ? state.filePath : 'Untitled (unsaved file)'
+      'data-tip',
+      state.filePath ? state.filePath : isUnsavedDraft ? 'Untitled (unsaved draft)' : 'Open or create Markdown file'
     );
   }
-
-  if (newBtn) newBtn.setAttribute('data-tooltip', 'New File (⌘N)');
-  if (openBtn) openBtn.setAttribute('data-tooltip', 'Open File… (⌘O)');
 
   if (saveBtn) {
     saveBtn.disabled = !hasDoc;
     saveBtn.classList.toggle('is-unsaved-draft', isUnsavedDraft);
-    saveBtn.setAttribute('data-tooltip', 'Save (⌘S)');
   }
 
   if (saveAsBtn) {
     saveAsBtn.disabled = !hasDoc;
-    saveAsBtn.setAttribute('data-tooltip', 'Save As… (⇧⌘S)');
   }
 
   if (closeBtn) {
     setHidden(closeBtn, !hasDoc);
   }
 
-  if (sendChatTopBtn) {
-    setHidden(sendChatTopBtn, !hasDoc || !hasMessageCapability());
-  }
+  renderAgentDock();
 }
 
 export function startNewFile() {
@@ -186,14 +180,12 @@ export function closeFileBrowserPopover() {
   fileBrowserState.open = false;
   fileBrowserState.creatingNewFile = false;
   fileBrowserState.saveDraftMode = false;
-  setHidden('file-browser-popover', true);
+  setHidden('file-browser-drawer', true);
   setHidden('fb-new-file-bar', true);
-  for (const id of ['btn-open-file', 'btn-save-file', 'btn-save-as-file']) {
-    const btn = document.getElementById(id);
-    if (btn) {
-      btn.setAttribute('aria-expanded', 'false');
-      btn.classList.remove('active');
-    }
+  const pill = document.getElementById('active-file-pill');
+  if (pill) {
+    pill.setAttribute('aria-expanded', 'false');
+    pill.classList.remove('active');
   }
 }
 
@@ -338,12 +330,12 @@ export async function toggleFileBrowserPopover(forceOpen = undefined) {
   fileBrowserState.filterText = '';
   fileBrowserState.selectedIndex = 0;
 
-  setHidden('file-browser-popover', false);
+  setHidden('file-browser-drawer', false);
   setHidden('fb-new-file-bar', true);
-  const openBtn = document.getElementById('btn-open-file');
-  if (openBtn) {
-    openBtn.setAttribute('aria-expanded', 'true');
-    openBtn.classList.add('active');
+  const pill = document.getElementById('active-file-pill');
+  if (pill) {
+    pill.setAttribute('aria-expanded', 'true');
+    pill.classList.add('active');
   }
 
   const inputEl = document.getElementById('fb-filter-input');
@@ -468,8 +460,8 @@ export function renderFileBrowserPopover() {
       btn.setAttribute('role', 'option');
       btn.setAttribute('aria-selected', idx === fileBrowserState.selectedIndex ? 'true' : 'false');
 
-      const icon = entry.type === 'dir' ? '📁' : '📄';
-      const badge = entry.type === 'dir' ? 'Folder ↵' : isCurrentDoc ? 'Active' : '.md';
+      const icon = entry.type === 'dir' ? ICONS.folder(14) : ICONS.fileDoc(14);
+      const badge = entry.type === 'dir' ? 'Folder' : isCurrentDoc ? 'Active' : '.md';
 
       btn.innerHTML = `
         <span class="fb-entry-main">
@@ -500,7 +492,7 @@ export function renderFileBrowserPopover() {
       createRowBtn.className = 'fb-entry-item fb-entry-create';
       createRowBtn.innerHTML = `
         <span class="fb-entry-main">
-          <span class="fb-entry-icon" aria-hidden="true">${isUnsavedDraft ? '💾' : '＋'}</span>
+          <span class="fb-entry-icon" aria-hidden="true">${isUnsavedDraft ? ICONS.save(14) : ICONS.filePlus(14)}</span>
           <span class="fb-entry-name">${isUnsavedDraft ? 'Save draft as' : 'Create'} <strong>${escapeHtml(candidateName)}</strong></span>
         </span>
         <span class="fb-entry-badge">${isUnsavedDraft ? 'Save .md' : 'New .md'}</span>
@@ -539,6 +531,7 @@ export function closeCurrentDocument() {
     clearTimeout(runtime.syncDebounceTimer);
     runtime.syncDebounceTimer = null;
   }
+  destroyWysiwygEditor();
   state.filePath = '';
   state.mtimeMs = 0;
   state.fileSize = 0;
@@ -603,11 +596,49 @@ export function updateDocNavButtons() {
   fwdBtn.setAttribute('data-tooltip', 'Forward');
 }
 
+function isLikelyNonMarkdownFileLink(target) {
+  const clean = String(target || '').split(/[?#]/)[0].trim();
+  if (!clean || clean.startsWith('{{')) return false;
+  const base = clean.split(/[\\/]/).pop() || '';
+  const dotIdx = base.lastIndexOf('.');
+  if (dotIdx <= 0 || dotIdx === base.length - 1) return false;
+  const ext = base.slice(dotIdx).toLowerCase();
+  return ext !== '.md' && ext !== '.markdown';
+}
+
+function resolveLocalPathForHostOpen(target) {
+  let clean = String(target || '').split(/[?#]/)[0].trim();
+  if (clean.startsWith('file://')) return clean;
+  if (clean.startsWith('/')) return clean;
+  const baseDir = state.filePath ? pathDirname(state.filePath) : state.workspacePath || '';
+  if (!baseDir) return clean;
+  const parts = `${baseDir}/${clean}`.replace(/\\/g, '/').split('/');
+  const resolved = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      resolved.pop();
+    } else {
+      resolved.push(part);
+    }
+  }
+  return `/${resolved.join('/')}`;
+}
+
 export async function navigateToLinkedDocument(rawTargetPath, anchor = '') {
   const cleanTarget = String(rawTargetPath || '').trim();
   if (!cleanTarget) {
     if (anchor) scrollToDocumentAnchor(anchor);
     return;
+  }
+
+  if (isLikelyNonMarkdownFileLink(cleanTarget)) {
+    const resolved = resolveLocalPathForHostOpen(cleanTarget);
+    const openedInHost = await openWorkspaceFileInHost(resolved);
+    if (openedInHost) {
+      setSyncStatus('synced', `Opened ${pathBasename(resolved)} in IDE`);
+      return;
+    }
   }
 
   const prevFilePath = state.filePath;
@@ -685,7 +716,7 @@ export function handleMarkdownLinkClick(e, linkEl) {
     return;
   }
 
-  if (/^(https?:\/\/|mailto:)/i.test(rawHref)) {
+  if (/^https?:\/\//i.test(rawHref)) {
     e.stopPropagation();
     if (state.hostCapabilities?.openLinks) {
       e.preventDefault();
@@ -694,26 +725,16 @@ export function handleMarkdownLinkClick(e, linkEl) {
     return;
   }
 
+  if (/^mailto:/i.test(rawHref)) {
+    e.stopPropagation();
+    return;
+  }
+
   e.preventDefault();
   e.stopPropagation();
 
   if (rawHref.startsWith('#')) {
     scrollToDocumentAnchor(rawHref.slice(1));
-    return;
-  }
-
-  if (/^sidecar:\/\/speedgrapher\/panel/i.test(rawHref)) {
-    const qIdx = rawHref.indexOf('?');
-    if (qIdx >= 0) {
-      const qs = new URLSearchParams(rawHref.slice(qIdx + 1).split('#')[0]);
-      const fileParam = qs.get('file');
-      const hashPart = rawHref.includes('#') ? rawHref.split('#').slice(1).join('#') : '';
-      if (fileParam) {
-        navigateToLinkedDocument(fileParam, hashPart);
-        return;
-      }
-    }
-    setSyncStatus('synced', 'Speedgrapher Active');
     return;
   }
 
@@ -768,7 +789,7 @@ function applyOpenedDocumentResponse(res, options = {}) {
   if (hasBaselineDiff) {
     reconcileExternalDiskUpdate(res.content, res.audit, res.metrics, {
       fromDisk: true,
-      source: '✨ Proposed Agent Edit',
+      source: 'Proposed Agent Edit',
     });
     if (!state.blocks.some((b) => Boolean(b.diff))) {
       syncDocumentToDisk('user', 'Normalized baseline');
@@ -776,7 +797,7 @@ function applyOpenedDocumentResponse(res, options = {}) {
   } else {
     setSyncStatus('synced', 'Synced');
     updateHeaderTelemetry();
-    renderCanvas();
+    renderCanvas({ forceReload: true, preserveSelection: false });
   }
 
   const canvasScroll = document.getElementById('canvas-scroll');
@@ -845,6 +866,9 @@ export async function syncDocumentToDisk(source = 'user', label = 'Edited prose'
   runtime.isSyncing = true;
   setSyncStatus('saving', state.filePath ? 'Syncing…' : 'Auditing…');
   try {
+    if (state.studioMode === 'editor') {
+      flushWysiwygToBlocks();
+    }
     recomputeBlockLineNumbers();
     const markdown = serializeBlocksToMarkdown(state.blocks);
 
@@ -862,7 +886,9 @@ export async function syncDocumentToDisk(source = 'user', label = 'Edited prose'
         state.spans = buildAmbientSpansFromAudit(res.audit);
         setSyncStatus('synced', 'Audited');
         updateHeaderTelemetry();
-        if (!state.activeBlockId) {
+        if (state.studioMode === 'editor') {
+          refreshWysiwygOverlays();
+        } else if (!state.activeBlockId) {
           renderCanvas();
         }
       }
@@ -888,7 +914,7 @@ export async function syncDocumentToDisk(source = 'user', label = 'Edited prose'
       state.lastDiskContent = res.content;
       reconcileExternalDiskUpdate(res.content, res.audit, res.metrics, {
         fromDisk: true,
-        source: '✨ Concurrent External Edit',
+        source: 'Concurrent External Edit',
       });
       return;
     }
@@ -908,7 +934,9 @@ export async function syncDocumentToDisk(source = 'user', label = 'Edited prose'
         hasPendingDiffs ? 'Review proposed edit' : 'Saved & Audited'
       );
       updateHeaderTelemetry();
-      if (!state.activeBlockId) {
+      if (state.studioMode === 'editor') {
+        refreshWysiwygOverlays();
+      } else if (!state.activeBlockId) {
         renderCanvas();
       }
     }
@@ -972,7 +1000,7 @@ export async function pollDiskNow() {
       if (state.blocks.length > 0) {
         reconcileExternalDiskUpdate(res.content, res.audit, res.metrics, {
           fromDisk: true,
-          source: '✨ Proposed Agent Edit',
+          source: 'Proposed Agent Edit',
         });
         if (hadBaselineMismatch && !state.blocks.some((b) => Boolean(b.diff))) {
           await syncDocumentToDisk('user', 'Normalized baseline');
@@ -992,7 +1020,7 @@ export async function pollDiskNow() {
         recordHistorySnapshot('Synced external disk update');
         setSyncStatus('synced', 'Synced from disk');
         updateHeaderTelemetry();
-        renderCanvas();
+        renderCanvas({ forceReload: true });
       }
     }
   } catch (err) {
@@ -1007,4 +1035,27 @@ export function startLiveDiskPolling() {
   runtime.pollIntervalId = setInterval(() => {
     pollDiskNow();
   }, 1500);
+}
+
+export function stopLiveDiskPolling() {
+  if (runtime.pollIntervalId) {
+    clearInterval(runtime.pollIntervalId);
+    runtime.pollIntervalId = null;
+  }
+}
+
+export async function flushPendingSyncAndStopPolling() {
+  stopLiveDiskPolling();
+  if (runtime.prefsDebounceTimer) {
+    clearTimeout(runtime.prefsDebounceTimer);
+    runtime.prefsDebounceTimer = null;
+    await persistUiPreferencesNow().catch(() => {});
+  }
+  if (runtime.syncDebounceTimer) {
+    clearTimeout(runtime.syncDebounceTimer);
+    runtime.syncDebounceTimer = null;
+    if (state.filePath && state.blocks.length > 0) {
+      await syncDocumentToDisk('user', 'Flushed on teardown', { immediate: true }).catch(() => {});
+    }
+  }
 }

@@ -1,6 +1,6 @@
 {
   "name": "speedgrapher-mcp-app",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,7 +8,15 @@
     "build": "vite build"
   },
   "dependencies": {
-    "@modelcontextprotocol/ext-apps": "^1.0.0"
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@tiptap/core": "^3.35.1",
+    "@tiptap/extension-link": "^3.35.1",
+    "@tiptap/extension-placeholder": "^3.35.1",
+    "@tiptap/extension-table": "^3.35.1",
+    "@tiptap/extension-task-item": "^3.35.1",
+    "@tiptap/extension-task-list": "^3.35.1",
+    "@tiptap/pm": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1"
   },
   "devDependencies": {
     "vite": "^6.2.0",

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { state, setHidden, escapeHtml, hasMessageCapability } from './state.js';
+import { state, setHidden, escapeHtml, hasMessageCapability, formatTimestampForHost } from './state.js';
 import {
   recomputeBlockLineNumbers,
   getTotalReviewComments,
@@ -20,39 +20,19 @@ import {
 } from './markdown.js';
 import { updateHeaderTelemetry } from './popovers.js';
 import { renderCanvas } from './canvas.js';
-import {
-  sendContextToMainChat,
-  sendAnnotatedReviewFileToChat,
-  openReviewResolutionPrompt,
-} from './ai.js';
+import { openReviewResolutionPrompt } from './ai.js';
 import { syncDocumentToDisk } from './sync.js';
-
-export function positionCommentPopoverNear(anchorEl) {
-  const pop = document.getElementById('comment-popover');
-  if (!pop) return;
-  if (!anchorEl || typeof anchorEl.getBoundingClientRect !== 'function') {
-    pop.style.top = '72px';
-    pop.style.left = `${Math.max(12, Math.round((window.innerWidth - pop.offsetWidth) / 2))}px`;
-    return;
-  }
-  const rect = anchorEl.getBoundingClientRect();
-  let top = rect.bottom + 8;
-  if (top + pop.offsetHeight > window.innerHeight - 12) {
-    top = Math.max(12, rect.top - pop.offsetHeight - 8);
-  }
-  const left = Math.min(window.innerWidth - pop.offsetWidth - 12, Math.max(12, rect.right - pop.offsetWidth));
-  pop.style.top = `${Math.max(12, top)}px`;
-  pop.style.left = `${left}px`;
-}
+import { renderAgentDock, stagePassageToAgentDock } from './agent-dock.js';
+import { ICONS } from './icons.js';
 
 export function closeCommentPopover() {
   state.activeCommentBlockId = null;
   state.editingCommentId = null;
   state.pendingCommentQuote = '';
-  setHidden('comment-popover', true);
+  setHidden('comment-inline-bar', true);
 }
 
-export function openCommentPopoverForBlock(blockId, anchorEl = null, quoteText = '', editReviewId = null) {
+export function openCommentPopoverForBlock(blockId, _anchorEl = null, quoteText = '', editReviewId = null) {
   const block = state.blocks.find((b) => b.id === blockId);
   if (!block) return;
 
@@ -60,49 +40,47 @@ export function openCommentPopoverForBlock(blockId, anchorEl = null, quoteText =
   state.editingCommentId = editReviewId;
   state.pendingCommentQuote = quoteText || '';
 
-  renderCommentPopover(block, anchorEl);
+  renderCommentPopover(block);
 }
 
-export function renderCommentPopover(block, anchorEl = null) {
-  const pop = document.getElementById('comment-popover');
+export function renderCommentPopover(block) {
+  const bar = document.getElementById('comment-inline-bar');
   const titleEl = document.getElementById('comment-popover-title');
   const bodyEl = document.getElementById('comment-popover-body');
-  if (!pop || !titleEl || !bodyEl || !block) return;
+  if (!bar || !titleEl || !bodyEl || !block) return;
 
   if (!Array.isArray(block.reviews)) block.reviews = [];
   const reviews = block.reviews;
-  const canChat = hasMessageCapability();
+  const canDock = hasMessageCapability() || Boolean(state.hostCapabilities?.updateModelContext);
 
   titleEl.textContent =
     reviews.length > 0
       ? `Paragraph Comments · L${block.startLine} (${reviews.length})`
-      : `Add Paragraph Comment · L${block.startLine}`;
+      : `Add Review Note · L${block.startLine}`;
 
   bodyEl.innerHTML = '';
 
   for (const rev of reviews) {
     const item = document.createElement('div');
     item.className = 'comment-popover-item';
-    const chatBtnHtml = canChat
-      ? `<button class="btn-secondary btn-chat-icon" type="button" data-action="send-existing-chat" title="Discuss passage & note in chat" style="padding:2px 6px;font-size:10px;">
-            <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-          </button>`
+    const stageBtnHtml = canDock
+      ? `<button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="stage-existing-dock" data-tip="Stage to Agent Dock" data-axis="bottom">${ICONS.attach(12)}<span>Dock</span></button>`
       : '';
     item.innerHTML = `
       <div class="comment-popover-item-head">
-        <span>💬 Comment${rev.ts ? ` · ${escapeHtml(rev.ts)}` : ''}</span>
-        <div style="display:flex;gap:4px;">
-          ${chatBtnHtml}
-          <button class="btn-secondary" type="button" data-action="resolve-ai-single" title="Resolve this comment with AI (prompt + diff)" style="padding:2px 6px;font-size:10px;">✨ AI</button>
-          <button class="btn-primary" type="button" data-action="save-existing" style="padding:2px 7px;font-size:10px;">Save</button>
-          <button class="btn-success" type="button" data-action="resolve-existing" style="padding:2px 7px;font-size:10px;">Resolve</button>
+        <span class="comment-head-meta">${ICONS.comment(12)}<span>Note${rev.ts ? ` · ${escapeHtml(formatTimestampForHost(rev.ts))}` : ''}</span></span>
+        <div class="comment-head-actions">
+          ${stageBtnHtml}
+          <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="resolve-ai-single" data-tip="Resolve with local Gemini" data-axis="bottom">${ICONS.aiWand(12)}<span>Local AI</span></button>
+          <button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="save-existing">Save</button>
+          <button class="m3-btn m3-btn-primary btn-compact" type="button" data-action="resolve-existing">Resolve</button>
         </div>
       </div>
       ${
         rev.quote
-          ? `<div class="review-quote-pill" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+          ? `<div class="review-quote-pill">
               <span>“${escapeHtml(rev.quote)}”</span>
-              <button class="block-mini-icon" type="button" data-action="clear-existing-quote" title="Remove quote" style="width:18px;height:18px;">×</button>
+              <button class="studio-icon-btn" type="button" data-action="clear-existing-quote" aria-label="Remove quote">${ICONS.close(12)}</button>
             </div>`
           : ''
       }
@@ -117,16 +95,18 @@ export function renderCommentPopover(block, anchorEl = null) {
       if (!nextText) return;
       recordHistorySnapshot(`Before updating comment on L${block.startLine}`);
       rev.text = nextText;
-      rev.ts = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      rev.ts = new Date().toISOString();
       recomputeBlockLineNumbers();
       recordHistorySnapshot(`Updated comment on L${block.startLine}`);
       updateHeaderTelemetry();
       renderCommentPopover(block);
       renderCanvas();
+      renderAgentDock();
       syncDocumentToDisk('user', `Updated review comment on L${block.startLine}`, { immediate: true, forceRender: true });
     };
 
     ta.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
         saveExisting();
@@ -139,15 +119,15 @@ export function renderCommentPopover(block, anchorEl = null) {
     item.querySelector('[data-action="clear-existing-quote"]')?.addEventListener('click', (e) => {
       e.stopPropagation();
       rev.quote = '';
+      recomputeBlockLineNumbers();
       renderCommentPopover(block);
       renderCanvas();
-      syncDocumentToDisk('user', `Cleared quote on L${block.startLine}`, { immediate: true, forceRender: true });
+      syncDocumentToDisk('user', `Removed quote from comment on L${block.startLine}`, { immediate: true, forceRender: true });
     });
 
-    item.querySelector('[data-action="send-existing-chat"]')?.addEventListener('click', (e) => {
+    item.querySelector('[data-action="stage-existing-dock"]')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      const noteText = ta.value.trim() || rev.text || '';
-      sendContextToMainChat(block, noteText, rev.quote || '');
+      stagePassageToAgentDock(block, rev.quote || '', true);
       closeCommentPopover();
     });
 
@@ -178,6 +158,7 @@ export function renderCommentPopover(block, anchorEl = null) {
         renderCommentPopover(block);
       }
       renderCanvas();
+      renderAgentDock();
       syncDocumentToDisk('user', `Resolved review comment on L${block.startLine}`, { immediate: true, forceRender: true });
     });
 
@@ -186,33 +167,19 @@ export function renderCommentPopover(block, anchorEl = null) {
 
   const composer = document.createElement('div');
   composer.className = 'comment-popover-composer';
-  const composerChatBtn = canChat
-    ? `<button class="btn-secondary btn-chat-icon" type="button" data-action="send-comment-chat" title="Send passage & note to chat (⇧⌘Enter)">
-          <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-          <span>Chat</span>
-        </button>`
-    : '';
   composer.innerHTML = `
     ${
-      reviews.length > 0
-        ? `<div style="font-size:10.5px;font-weight:600;color:var(--text-muted);padding-top:2px;">Add Another Comment</div>`
-        : ''
-    }
-    ${
       state.pendingCommentQuote
-        ? `<div class="review-quote-pill" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        ? `<div class="review-quote-pill">
             <span>Quoting: “${escapeHtml(state.pendingCommentQuote)}”</span>
-            <button class="block-mini-icon" type="button" data-action="clear-new-quote" title="Clear quote" style="width:18px;height:18px;">×</button>
+            <button class="studio-icon-btn" type="button" data-action="clear-new-quote" aria-label="Clear quote">${ICONS.close(12)}</button>
           </div>`
         : ''
     }
-    <textarea id="comment-popover-new-input" class="review-comment-input" rows="2" placeholder="Add a note (saved on disk${canChat ? ', or send to chat' : ''})…"></textarea>
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-      <button class="btn-secondary" type="button" data-action="close-pop">Close</button>
-      <div style="display:flex;align-items:center;gap:6px;">
-        ${composerChatBtn}
-        <button class="btn-primary" type="button" data-action="add-new-comment" title="Save comment to Markdown file (⌘Enter)">Add Comment</button>
-      </div>
+    <textarea id="comment-popover-new-input" class="review-comment-input" rows="2" placeholder="Write a persistent <!-- review --> note saved on disk…"></textarea>
+    <div class="comment-composer-footer">
+      <button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="close-pop">Close</button>
+      <button class="m3-btn m3-btn-primary btn-compact" type="button" data-action="add-new-comment">Add Note</button>
     </div>
   `;
 
@@ -224,23 +191,14 @@ export function renderCommentPopover(block, anchorEl = null) {
     renderCommentPopover(block);
   });
 
-  const sendTypedCommentToChat = () => {
-    const text = newTa.value.trim();
-    const quote = state.pendingCommentQuote || '';
-    state.pendingCommentQuote = '';
-    sendContextToMainChat(block, text, quote);
-    closeCommentPopover();
-  };
-
   const addNewComment = () => {
     const text = newTa.value.trim();
     if (!text) return;
     recordHistorySnapshot(`Before adding comment on L${block.startLine}`);
-    const nowIso = new Date().toISOString().slice(0, 16).replace('T', ' ');
     block.reviews.push({
       id: `rev-${Date.now().toString(36)}`,
       quote: state.pendingCommentQuote || '',
-      ts: nowIso,
+      ts: new Date().toISOString(),
       text,
     });
     state.pendingCommentQuote = '';
@@ -249,25 +207,19 @@ export function renderCommentPopover(block, anchorEl = null) {
     updateHeaderTelemetry();
     closeCommentPopover();
     renderCanvas();
+    renderAgentDock();
     syncDocumentToDisk('user', `Added review comment on L${block.startLine}`, { immediate: true, forceRender: true });
   };
 
   newTa.addEventListener('keydown', (e) => {
-    if (canChat && (e.metaKey || e.ctrlKey) && e.shiftKey && e.key === 'Enter') {
-      e.preventDefault();
-      sendTypedCommentToChat();
-    } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    if (e.isComposing || e.keyCode === 229) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
       addNewComment();
     } else if (e.key === 'Escape') {
       e.preventDefault();
       closeCommentPopover();
     }
-  });
-
-  composer.querySelector('[data-action="send-comment-chat"]')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    sendTypedCommentToChat();
   });
 
   composer.querySelector('[data-action="add-new-comment"]').addEventListener('click', (e) => {
@@ -283,25 +235,11 @@ export function renderCommentPopover(block, anchorEl = null) {
   const totalDocReviews = getTotalReviewComments();
   if (totalDocReviews > 0) {
     const batchBar = document.createElement('div');
-    batchBar.style.cssText =
-      'display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:8px;margin-top:6px;border-top:1px solid var(--border-col);';
-    const batchChatBtn = canChat
-      ? `<button class="btn-secondary btn-chat-icon" type="button" data-action="pop-send-chat" title="Send all file comments to main chat" style="padding:3px 8px;font-size:10.5px;">
-          <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-          <span>${totalDocReviews}</span>
-        </button>`
-      : '';
+    batchBar.className = 'comment-batch-bar';
     batchBar.innerHTML = `
-      <span style="font-size:10.5px;color:var(--text-muted);">${totalDocReviews} comment${totalDocReviews === 1 ? '' : 's'} in file</span>
-      <div style="display:flex;align-items:center;gap:6px;">
-        ${batchChatBtn}
-        <button class="btn-primary" type="button" data-action="pop-resolve-ai" title="Resolve comments with AI (prompt + individual diffs)" style="padding:3px 8px;font-size:10.5px;">✨ Resolve (${totalDocReviews})</button>
-      </div>
+      <span class="comment-batch-count">${totalDocReviews} review note${totalDocReviews === 1 ? '' : 's'} in file</span>
+      <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="pop-resolve-ai">${ICONS.aiWand(12)}<span>Resolve with Local AI (${totalDocReviews})</span></button>
     `;
-    batchBar.querySelector('[data-action="pop-send-chat"]')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      sendAnnotatedReviewFileToChat();
-    });
     batchBar.querySelector('[data-action="pop-resolve-ai"]').addEventListener('click', (e) => {
       e.stopPropagation();
       openReviewResolutionPrompt();
@@ -310,11 +248,7 @@ export function renderCommentPopover(block, anchorEl = null) {
   }
 
   bodyEl.appendChild(composer);
-
-  setHidden(pop, false);
-  if (anchorEl) {
-    positionCommentPopoverNear(anchorEl);
-  }
+  setHidden(bar, false);
 
   setTimeout(() => {
     if (state.editingCommentId) {
@@ -340,34 +274,32 @@ export function renderCommentPopover(block, anchorEl = null) {
 export function createReviewThreadCard(block) {
   const wrap = document.createElement('div');
   wrap.className = 'block-review-thread';
-  const canChat = hasMessageCapability();
+  const canDock = hasMessageCapability() || Boolean(state.hostCapabilities?.updateModelContext);
 
   const reviews = Array.isArray(block.reviews) ? block.reviews : [];
   for (const rev of reviews) {
     const item = document.createElement('div');
     item.className = 'review-comment-card';
-    const chatBtnHtml = canChat
-      ? `<button class="btn-secondary btn-chat-icon" type="button" data-action="chat-rev" title="Discuss passage & note in chat" style="padding: 2px 6px; font-size: 10px;">
-            <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-          </button>`
+    const stageBtnHtml = canDock
+      ? `<button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="stage-rev" data-tip="Stage to Agent Dock" data-axis="bottom">${ICONS.attach(12)}</button>`
       : '';
     item.innerHTML = `
       <div class="review-comment-head">
-        <span>💬 L${block.startLine}${rev.ts ? ` · ${escapeHtml(rev.ts)}` : ''}</span>
-        <div style="display: flex; gap: 4px;">
-          ${chatBtnHtml}
-          <button class="btn-secondary" type="button" data-action="ai-rev" title="Resolve this comment with AI (prompt + diff)" style="padding: 2px 6px; font-size: 10px;">✨ AI</button>
-          <button class="btn-secondary" type="button" data-action="edit-rev" style="padding: 2px 6px; font-size: 10px;">Edit</button>
-          <button class="btn-success" type="button" data-action="resolve-rev" style="padding: 2px 6px; font-size: 10px;">Resolve</button>
+        <span class="comment-head-meta">${ICONS.comment(12)}<span>L${block.startLine}${rev.ts ? ` · ${escapeHtml(formatTimestampForHost(rev.ts))}` : ''}</span></span>
+        <div class="comment-head-actions">
+          ${stageBtnHtml}
+          <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="ai-rev" data-tip="Resolve with local Gemini" data-axis="bottom">${ICONS.aiWand(12)}<span>AI</span></button>
+          <button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="edit-rev">Edit</button>
+          <button class="m3-btn m3-btn-primary btn-compact" type="button" data-action="resolve-rev">Resolve</button>
         </div>
       </div>
       ${rev.quote ? `<div class="review-quote-pill">“${escapeHtml(rev.quote)}”</div>` : ''}
       <div class="review-comment-body">${escapeHtml(rev.text)}</div>
     `;
 
-    item.querySelector('[data-action="chat-rev"]')?.addEventListener('click', (e) => {
+    item.querySelector('[data-action="stage-rev"]')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      sendContextToMainChat(block, rev.text || '', rev.quote || '');
+      stagePassageToAgentDock(block, rev.quote || '', true);
     });
 
     item.querySelector('[data-action="ai-rev"]')?.addEventListener('click', (e) => {
@@ -388,6 +320,7 @@ export function createReviewThreadCard(block) {
       recordHistorySnapshot(`Resolved comment on L${block.startLine}`);
       updateHeaderTelemetry();
       renderCanvas();
+      renderAgentDock();
       syncDocumentToDisk('user', `Resolved review comment on L${block.startLine}`, { immediate: true, forceRender: true });
     });
 

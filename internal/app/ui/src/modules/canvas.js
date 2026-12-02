@@ -78,6 +78,18 @@ import {
   openDocument,
   scheduleSaveUiPreferences,
 } from './sync.js';
+import {
+  mountOrUpdateWysiwygEditor,
+  refreshWysiwygOverlays,
+  applySpanFixInWysiwyg,
+  undoInWysiwyg,
+  redoInWysiwyg,
+  flushWysiwygToBlocks,
+  closeEditorPopovers,
+  isWysiwygActive,
+} from './editor.js';
+import { setDockSelection, stagePassageToAgentDock } from './agent-dock.js';
+import { ICONS } from './icons.js';
 
 export function setStudioMode(mode, options = {}) {
   const validModes = ['reader', 'editor', 'reviewer', 'raw'];
@@ -96,8 +108,12 @@ export function setStudioMode(mode, options = {}) {
     }
   }
 
-  if (prev === 'editor' && next !== 'editor' && state.activeBlockId) {
-    exitBlockEditMode(state.activeBlockId);
+  if (prev === 'editor' && next !== 'editor') {
+    flushWysiwygToBlocks();
+    closeEditorPopovers();
+    if (state.activeBlockId) {
+      exitBlockEditMode(state.activeBlockId);
+    }
   }
 
   state.studioMode = next;
@@ -107,20 +123,26 @@ export function setStudioMode(mode, options = {}) {
     shell.setAttribute('data-studio-mode', next);
   }
 
-  document.getElementById('mode-btn-reader')?.classList.toggle('active', next === 'reader');
-  document.getElementById('mode-btn-editor')?.classList.toggle('active', next === 'editor');
-  document.getElementById('mode-btn-reviewer')?.classList.toggle('active', next === 'reviewer');
-  document.getElementById('mode-btn-raw')?.classList.toggle('active', next === 'raw');
+  for (const m of validModes) {
+    const btn = document.getElementById(`mode-btn-${m}`);
+    if (btn) {
+      btn.classList.toggle('active', next === m);
+      btn.setAttribute('aria-pressed', next === m ? 'true' : 'false');
+    }
+  }
 
+  const showStrip = next !== 'reader';
   const showLenses = next === 'editor' || next === 'reviewer';
   const showUndoRedo = next === 'editor' || next === 'reviewer' || next === 'raw';
   const hasDoc = Boolean(state.filePath || state.blocks.length > 0);
 
+  // Zone 2 collapses completely (0px) in Reader mode!
+  setHidden('zone-strip', !showStrip);
   setHidden('editor-lens-cluster', !showLenses);
+  setHidden('editor-format-toolbar', !(next === 'editor' && hasDoc));
   setHidden('btn-seo-geo', !showLenses);
   setHidden('btn-undo', !showUndoRedo);
   setHidden('btn-redo', !showUndoRedo);
-  setHidden('btn-send-chat-top', !hasDoc || !hasMessageCapability());
 
   const modeLabels = {
     reader: 'Reader Mode',
@@ -135,7 +157,7 @@ export function setStudioMode(mode, options = {}) {
 
   if (next === 'reader' || next === 'raw') {
     hideLensPopover();
-    if (state.seoPopoverOpen || (state.cmdOpen && state.cmdMode !== 'chat')) {
+    if (state.seoPopoverOpen || state.cmdOpen) {
       closeAllPopovers();
     }
   }
@@ -144,7 +166,7 @@ export function setStudioMode(mode, options = {}) {
   }
 
   updateHeaderTelemetry();
-  renderCanvas();
+  renderCanvas({ forceReload: next === 'editor', preserveSelection: false });
 
   if (!options.skipPersist) {
     scheduleSaveUiPreferences();
@@ -183,6 +205,10 @@ function restoreHistorySnapshot(snap, actionLabel) {
 
 export function performUndo() {
   if (state.studioMode === 'reader') return;
+  if (state.studioMode === 'editor') {
+    undoInWysiwyg();
+    return;
+  }
   flushPendingHistorySnapshot('Typing');
   if (runtime.undoStack.length <= 1) return;
   const current = runtime.undoStack.pop();
@@ -193,6 +219,10 @@ export function performUndo() {
 
 export function performRedo() {
   if (state.studioMode === 'reader') return;
+  if (state.studioMode === 'editor') {
+    redoInWysiwyg();
+    return;
+  }
   flushPendingHistorySnapshot('Typing');
   if (runtime.redoStack.length === 0) return;
   const next = runtime.redoStack.pop();
@@ -253,8 +283,9 @@ export function setHighlightedBlock(blockId) {
   });
 }
 
-export function renderCanvas() {
+export function renderCanvas(options = {}) {
   const canvasEl = document.getElementById('block-canvas');
+  const wysiwygWrapEl = document.getElementById('wysiwyg-editor-wrap');
   const rawWrapEl = document.getElementById('raw-editor-wrap');
   const rawTextareaEl = document.getElementById('raw-markdown-editor');
   if (!canvasEl) return;
@@ -269,6 +300,8 @@ export function renderCanvas() {
   if (!state.filePath && state.blocks.length === 0) {
     setHidden('canvas-empty', false);
     setHidden('block-canvas', true);
+    if (wysiwygWrapEl) setHidden(wysiwygWrapEl, true);
+    setHidden('editor-format-toolbar', true);
     if (rawWrapEl) setHidden(rawWrapEl, true);
     setHidden('sheet-footer', true);
     renderEmptyState();
@@ -278,6 +311,8 @@ export function renderCanvas() {
   if (state.studioMode === 'raw') {
     setHidden('canvas-empty', true);
     setHidden('block-canvas', true);
+    if (wysiwygWrapEl) setHidden(wysiwygWrapEl, true);
+    setHidden('editor-format-toolbar', true);
     if (rawWrapEl) setHidden(rawWrapEl, false);
     setHidden('sheet-footer', false);
 
@@ -293,6 +328,23 @@ export function renderCanvas() {
     return;
   }
 
+  if (state.studioMode === 'editor') {
+    setHidden('canvas-empty', true);
+    setHidden('block-canvas', true);
+    if (rawWrapEl) setHidden(rawWrapEl, true);
+    if (wysiwygWrapEl) setHidden(wysiwygWrapEl, false);
+    setHidden('editor-format-toolbar', false);
+    setHidden('sheet-footer', false);
+
+    mountOrUpdateWysiwygEditor({
+      forceReload: Boolean(options?.forceReload),
+      preserveSelection: options?.preserveSelection !== false,
+    });
+    return;
+  }
+
+  if (wysiwygWrapEl) setHidden(wysiwygWrapEl, true);
+  setHidden('editor-format-toolbar', true);
   if (rawWrapEl) setHidden(rawWrapEl, true);
 
   const isReader = state.studioMode === 'reader';
@@ -373,9 +425,9 @@ export function renderCanvas() {
         ? `<button class="block-heatmap-pill" type="button" data-action="block-diag" data-health="${diag.health}" data-tooltip="Diagnostics" data-tooltip-pos="top">${formatDiagPillLabel(diag)}</button>`
         : '';
 
-      const sendChatBtnHtml = canMessage
-        ? `<button class="block-mini-icon" type="button" data-action="send-chat" data-tooltip="Send to chat" data-tooltip-pos="top">
-            ${chatDispatchIconSvg}
+      const sendChatBtnHtml = canMessage || state.hostCapabilities?.updateModelContext
+        ? `<button class="block-mini-icon" type="button" data-action="send-chat" aria-label="Stage paragraph to Agent Dock" data-tip="Stage to Agent Dock" data-axis="top">
+            ${ICONS.attach(13)}
           </button>`
         : '';
 
@@ -388,18 +440,18 @@ export function renderCanvas() {
           <div class="block-header-right">
             ${commentTriggerHtml}
             ${sendChatBtnHtml}
-            <button class="block-mini-icon" type="button" data-action="cmd" data-tooltip="AI rewrite" data-tooltip-pos="top">
-              ${aiSparkleIconSvg}
+            <button class="block-mini-icon" type="button" data-action="cmd" aria-label="Local AI rewrite" data-tip="Local AI Rewrite" data-axis="top">
+              ${ICONS.aiWand(13)}
             </button>
           </div>
         `;
       } else {
         const doneBtnHtml = isEditing
-          ? `<button class="block-done-btn" type="button" data-action="done-edit" data-tooltip="Done (Esc)" data-tooltip-pos="top">Done</button>`
+          ? `<button class="block-done-btn" type="button" data-action="done-edit" data-tip="Done" data-kbd="Esc" data-axis="top">Done</button>`
           : '';
         hoverPill.innerHTML = `
           <div class="block-header-left">
-            <button class="block-mini-icon block-drag-handle" type="button" draggable="${isEditing ? 'false' : 'true'}" data-action="drag-handle" aria-label="Reorder" data-tooltip="Reorder" data-tooltip-pos="top">
+            <button class="block-mini-icon block-drag-handle" type="button" draggable="${isEditing ? 'false' : 'true'}" data-action="drag-handle" aria-label="Reorder" data-tip="Reorder" data-axis="top">
               ${dragGripIconSvg}
             </button>
             <span class="block-tag-label">L${block.startLine}</span>
@@ -409,11 +461,11 @@ export function renderCanvas() {
             ${doneBtnHtml}
             ${commentTriggerHtml}
             ${sendChatBtnHtml}
-            <button class="block-mini-icon" type="button" data-action="cmd" data-tooltip="AI rewrite" data-tooltip-pos="top">
-              ${aiSparkleIconSvg}
+            <button class="block-mini-icon" type="button" data-action="cmd" aria-label="Local AI rewrite" data-tip="Local AI Rewrite" data-axis="top">
+              ${ICONS.aiWand(13)}
             </button>
-            <button class="block-mini-icon" type="button" data-action="tourney" data-tooltip="3 Angles" data-tooltip-pos="left">
-              ${tourneyIconSvg}
+            <button class="block-mini-icon" type="button" data-action="tourney" aria-label="Local AI 3 Angles" data-tip="Local AI: 3 Angles" data-axis="top">
+              ${ICONS.tourney(13)}
             </button>
           </div>
         `;
@@ -432,7 +484,7 @@ export function renderCanvas() {
       hoverPill.querySelector('[data-action="send-chat"]')?.addEventListener('click', (e) => {
         e.stopPropagation();
         const selText = window.getSelection()?.toString().trim() || '';
-        openSendToChatPopover(block.id, selText);
+        stagePassageToAgentDock(block, selText, true);
       });
       hoverPill.querySelector('[data-action="block-diag"]')?.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1078,6 +1130,26 @@ function applyBlockDiffReject(block) {
   return true;
 }
 
+export function createBusyBannerElement(block) {
+  const busyBanner = document.createElement('div');
+  busyBanner.className = 'block-busy-banner';
+  busyBanner.innerHTML = `
+    <div class="block-busy-banner-main">
+      <span class="busy-spinner"></span>
+      <span>${escapeHtml(block.busyLabel)}</span>
+    </div>
+    <button class="btn-secondary block-busy-cancel-btn" type="button" data-action="cancel-ai" title="Cancel in-flight AI request">✕ Cancel</button>
+  `;
+  busyBanner.querySelector('[data-action="cancel-ai"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    cancelBlockAiRequest(block.id, () => {
+      updateHeaderTelemetry();
+      renderCanvas();
+    });
+  });
+  return busyBanner;
+}
+
 export function createInlineDiffCard(block, diffObj) {
   const card = document.createElement('div');
   card.className = 'block-diff-card';
@@ -1090,7 +1162,7 @@ export function createInlineDiffCard(block, diffObj) {
       : '';
   card.innerHTML = `
     <div class="diff-card-header">
-      <span class="diff-source-badge">${escapeHtml(diffObj.source || '✨ AI Proposal')}</span>
+      <span class="diff-source-badge">${escapeHtml(diffObj.source || 'Local AI Proposal')}</span>
       <div class="diff-actions">
         <button class="btn-success" type="button" data-action="accept">${escapeHtml(diffObj.acceptLabel || 'Accept')}</button>
         <button class="btn-secondary" type="button" data-action="reject">${escapeHtml(diffObj.rejectLabel || 'Reject')}</button>
@@ -1107,7 +1179,7 @@ export function createInlineDiffCard(block, diffObj) {
     recomputeBlockLineNumbers();
     recordHistorySnapshot(`Accepted edit on ${block.id}`);
     updateHeaderTelemetry();
-    renderCanvas();
+    renderCanvas({ forceReload: true });
     syncDocumentToDisk('fix', `Accepted edit on ${block.id}`, { immediate: true, forceRender: true });
   });
 
@@ -1118,7 +1190,7 @@ export function createInlineDiffCard(block, diffObj) {
     recomputeBlockLineNumbers();
     recordHistorySnapshot(`Rejected edit on ${block.id}`);
     updateHeaderTelemetry();
-    renderCanvas();
+    renderCanvas({ forceReload: true });
     if (diffObj.fromDisk !== false) {
       syncDocumentToDisk('user', `Rejected edit on ${block.id}`, { immediate: true, forceRender: true });
     } else {
@@ -1138,7 +1210,7 @@ export function createInlineDiffCard(block, diffObj) {
       recomputeBlockLineNumbers();
       recordHistorySnapshot('Accepted all edits');
       updateHeaderTelemetry();
-      renderCanvas();
+      renderCanvas({ forceReload: true });
       syncDocumentToDisk('fix', 'Accepted all edits', { immediate: true, forceRender: true });
     });
   }
@@ -1156,7 +1228,7 @@ export function createInlineDiffCard(block, diffObj) {
       recomputeBlockLineNumbers();
       recordHistorySnapshot('Rejected all edits');
       updateHeaderTelemetry();
-      renderCanvas();
+      renderCanvas({ forceReload: true });
       if (anyFromDisk) {
         syncDocumentToDisk('user', 'Rejected all edits', { immediate: true, forceRender: true });
       } else {
@@ -1177,9 +1249,9 @@ export function createTournamentCard(block) {
   const header = document.createElement('div');
   header.className = 'tourney-card-header';
   header.innerHTML = `
-    <span class="diff-source-badge" title="Click sentences from any angle to combine them into a composite paragraph">✨ 3 Angles${escapeHtml(modelBadge)}</span>
+    <span class="diff-source-badge" data-tip="Click sentences from any angle to combine into a composite paragraph" data-axis="top">Local AI · 3 Angles${escapeHtml(modelBadge)}</span>
     <div class="diff-actions">
-      <button class="btn-secondary" type="button" data-action="regenerate-tourney" title="Generate 3 fresh variant angles">↻</button>
+      <button class="btn-secondary" type="button" data-action="regenerate-tourney" aria-label="Generate 3 fresh angles" data-tip="Regenerate 3 angles" data-axis="top">↻</button>
       <button class="btn-success" type="button" data-action="accept-composite">Accept</button>
       <button class="btn-secondary" type="button" data-action="cancel-tourney">Cancel</button>
     </div>
@@ -1269,7 +1341,7 @@ export function createTournamentCard(block) {
     recomputeBlockLineNumbers();
     recordHistorySnapshot(`Accepted Variant Tournament on ${block.id}`);
     updateHeaderTelemetry();
-    renderCanvas();
+    renderCanvas({ forceReload: true });
     syncDocumentToDisk('fix', `Accepted Variant Tournament on ${block.id}`, { immediate: true, forceRender: true });
   });
 
@@ -1283,6 +1355,17 @@ export function createTournamentCard(block) {
 }
 
 export function applySpanInstantReplacement(span) {
+  if (isWysiwygActive()) {
+    const applied = applySpanFixInWysiwyg(span);
+    if (applied) {
+      state.spans = state.spans.filter((s) => s.id !== span.id);
+      updateHeaderTelemetry();
+      refreshWysiwygOverlays();
+      syncDocumentToDisk('fix', `Applied fix (${span.rule})`, { immediate: true });
+      return;
+    }
+  }
+
   const block = state.blocks.find((b) => b.id === span.blockId);
   if (!block) {
     showError(`Cannot apply fix (${span.rule}): target block ${span.blockId} not found in memory.`);

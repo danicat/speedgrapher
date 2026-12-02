@@ -52,6 +52,8 @@ import {
 import { closeCommentPopover } from './comments.js';
 import { renderCanvas, exitBlockEditMode } from './canvas.js';
 import { syncDocumentToDisk } from './sync.js';
+import { buildSpeedgrapherEnvelope } from './wire.js';
+import { stagePassageToAgentDock } from './agent-dock.js';
 
 export function openReviewResolutionPrompt(blockId = null, reviewId = null) {
   const input = document.getElementById('cmd-input');
@@ -59,8 +61,6 @@ export function openReviewResolutionPrompt(blockId = null, reviewId = null) {
   const titleLabel = document.getElementById('cmd-title-label');
   const submitBtn = document.getElementById('btn-cmd-submit');
   const previewEl = document.getElementById('cmd-context-preview');
-  const iconAi = document.getElementById('cmd-title-icon-ai');
-  const iconChat = document.getElementById('cmd-title-icon-chat');
   if (!input) return;
 
   const targetBlocks = state.blocks.filter((b) => {
@@ -82,9 +82,11 @@ export function openReviewResolutionPrompt(blockId = null, reviewId = null) {
   state.cmdReviewId = reviewId || null;
   state.cmdSelectedText = '';
 
-  document.getElementById('btn-send-review-agent')?.classList.add('active');
-  setHidden(iconAi, false);
-  setHidden(iconChat, true);
+  const aiBtn = document.getElementById('btn-local-ai-rewrite');
+  if (aiBtn) {
+    aiBtn.classList.add('active');
+    aiBtn.setAttribute('aria-pressed', 'true');
+  }
 
   let totalTargetReviews = 0;
   const reviewItemsHtml = [];
@@ -94,40 +96,39 @@ export function openReviewResolutionPrompt(blockId = null, reviewId = null) {
       totalTargetReviews++;
       const quoteChip = r.quote ? ` (<code>"${escapeHtml(r.quote.length > 28 ? `${r.quote.slice(0, 28)}…` : r.quote)}"</code>)` : '';
       reviewItemsHtml.push(
-        `<li><strong>L${b.startLine}–${b.endLine}</strong>${quoteChip}: ${escapeHtml(r.text)}</li>`
+        `<li><strong>L${b.startLine}-${b.endLine}</strong>${quoteChip}: ${escapeHtml(r.text)}</li>`
       );
     }
   }
 
   if (titleLabel) {
-    titleLabel.textContent = 'Resolve Comments with AI';
+    titleLabel.textContent = 'Local AI · Resolve Notes';
   }
   if (submitBtn) {
-    submitBtn.textContent = targetBlocks.length > 1 ? `✨ Resolve (${targetBlocks.length})` : '✨ Resolve';
-    submitBtn.setAttribute('data-tooltip', 'Resolve comments with AI');
+    submitBtn.textContent = targetBlocks.length > 1 ? `Resolve (${targetBlocks.length})` : 'Resolve';
   }
   if (scopeBadge) {
     scopeBadge.textContent =
       targetBlocks.length === 1
-        ? `L${targetBlocks[0].startLine}–${targetBlocks[0].endLine} (${totalTargetReviews})`
-        : `${totalTargetReviews} comment${totalTargetReviews === 1 ? '' : 's'} · ${targetBlocks.length} blocks`;
+        ? `L${targetBlocks[0].startLine}-${targetBlocks[0].endLine} (${totalTargetReviews})`
+        : `${totalTargetReviews} note${totalTargetReviews === 1 ? '' : 's'} · ${targetBlocks.length} blocks`;
   }
 
   if (previewEl) {
     setHidden(previewEl, false);
     previewEl.innerHTML = `
       <div class="cmd-context-preview-head">
-        <span>Comments to Resolve (${totalTargetReviews})</span>
-        <span>Proposes per-block rewrites (Accept / Reject)</span>
+        <span>Notes to Resolve (${totalTargetReviews})</span>
+        <span>Stages local Accept / Reject diffs</span>
       </div>
       <ul class="cmd-context-findings">${reviewItemsHtml.slice(0, 6).join('')}${
-        reviewItemsHtml.length > 6 ? `<li>…and ${reviewItemsHtml.length - 6} more comment(s)</li>` : ''
+        reviewItemsHtml.length > 6 ? `<li>…and ${reviewItemsHtml.length - 6} more note(s)</li>` : ''
       }</ul>
     `;
   }
 
-  setHidden('cmd-palette', false);
-  input.placeholder = 'Describe how to resolve these comments…';
+  setHidden('local-ai-bar', false);
+  input.placeholder = 'Describe how local Gemini should resolve these notes…';
   input.value = 'Address each reviewer comment while preserving technical accuracy and author voice.';
   setTimeout(() => {
     input.focus();
@@ -173,9 +174,10 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
   if (targetBlocksInfo.length === 0) return;
 
   if (!state.aiSettings?.configured) {
-    toggleSettingsPopover(true, 'general');
+    toggleSettingsPopover(true);
     showError(
-      'Configure Vertex AI Project ID or Gemini API Key in Settings (⚙️) to resolve review comments with AI.'
+      state.aiSettings?.remediation ||
+        'Local AI is not configured. Set GOOGLE_CLOUD_PROJECT + ADC or GEMINI_API_KEY in mcp_config.json env.'
     );
     return;
   }
@@ -226,6 +228,7 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
     const res = await callMcpTool(
       'app_ai_rewrite',
       {
+        workspaceDir: state.workspacePath || '',
         fullDocument: fullDocumentWithComments,
         skill: 'readability',
         instruction: effectiveInstruction,
@@ -239,7 +242,13 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
           reviews: t.reviews,
         })),
       },
-      { timeoutMs: AI_API_TIMEOUT_MS, signal: controller.signal }
+      {
+        timeoutMs: AI_API_TIMEOUT_MS,
+        signal: controller.signal,
+        onProgress: (p) => {
+          if (p?.message) setSyncStatus('agent', p.message);
+        },
+      }
     );
 
     const proposals = Array.isArray(res.proposals) ? res.proposals : [];
@@ -258,7 +267,7 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
           newReviews: info.remainingReviews,
           oldReviews: info.allReviews,
           fromDisk: false,
-          source: `✨ AI (${res.model || modelLabel})${prop.summary ? ` · ${prop.summary}` : ''}`,
+          source: `Local AI (${res.model || modelLabel})${prop.summary ? ` · ${prop.summary}` : ''}`,
           acceptLabel: 'Accept',
           rejectLabel: 'Reject',
         };
@@ -332,27 +341,26 @@ export async function sendAnnotatedReviewFileToChat() {
   try {
     await syncDocumentToDisk('user', 'Synced review comments before sending to chat', { immediate: true });
 
-    const reviewSummaryLines = [];
-    let idx = 1;
+    const reviewItems = [];
     for (const b of state.blocks) {
       if (!Array.isArray(b.reviews) || b.reviews.length === 0) continue;
       for (const r of b.reviews) {
-        const quoteNote = r.quote ? ` (quoting \`"${r.quote}"\`)` : '';
-        reviewSummaryLines.push(
-          `${idx++}. **Lines ${b.startLine}–${b.endLine}**${quoteNote}: ${r.text}`
-        );
+        reviewItems.push({
+          startLine: b.startLine || 1,
+          endLine: b.endLine || b.startLine || 1,
+          quote: r.quote || '',
+          text: r.text || '',
+        });
       }
     }
 
-    const fileBase = pathBasename(state.filePath) || state.filePath;
-    const prompt = [
-      `Please resolve the **${total}** inline \`<!-- review: ... -->\` comment${total === 1 ? '' : 's'} in [\`${fileBase}\`](file://${state.filePath}) (\`${state.filePath}\`):`,
-      reviewSummaryLines.join('\n'),
-      `### Instructions:`,
-      `1. Read \`${state.filePath}\` on disk and locate every \`<!-- review: ... -->\` and \`<!-- review(...): ... -->\` block.`,
-      `2. Rewrite or update the preceding paragraph/block to address each reviewer comment while preserving surrounding context, technical accuracy, and author voice.`,
-      `3. Delete the resolved \`<!-- review... -->\` HTML comment tags from \`${state.filePath}\` on disk.`,
-    ].join('\n\n');
+    const prompt = buildSpeedgrapherEnvelope({
+      filePath: state.filePath,
+      note: 'Resolve these inline review notes on disk while preserving technical accuracy and author voice, then remove the resolved review comment tags.',
+      includeLineRanges: state.includeLineRanges !== false,
+      includeReviewNotes: true,
+      reviewItems,
+    });
 
     await sendMessageToChat(prompt);
 
@@ -395,7 +403,7 @@ export async function launchVariantTournamentForBlock(blockId) {
 
   if (!state.aiSettings?.configured) {
     state.pendingTournamentBlockId = initialBlock.id;
-    toggleSettingsPopover(true, 'general');
+    toggleSettingsPopover(true);
     return;
   }
 
@@ -424,12 +432,24 @@ export async function launchVariantTournamentForBlock(blockId) {
     const res = await callMcpTool(
       'app_tournament',
       {
+        workspaceDir: state.workspacePath || '',
         passage: initialBlock.raw,
         blockType: initialBlock.type,
         keyword: state.keyword || '',
         surroundingContext,
       },
-      { timeoutMs: AI_API_TIMEOUT_MS, signal: controller.signal }
+      {
+        timeoutMs: AI_API_TIMEOUT_MS,
+        signal: controller.signal,
+        onProgress: (p) => {
+          const live = getLiveBlock();
+          if (live && p?.message) {
+            live.busyLabel = p.message;
+            setSyncStatus('agent', p.message);
+            renderCanvas();
+          }
+        },
+      }
     );
 
     const liveBlock = getLiveBlock();
@@ -612,7 +632,7 @@ export function renderCommandPaletteContextPreview(block, selectedText = '') {
     </div>
     ${
       selectedText
-        ? `<div style="font-family:var(--font-mono);font-size:10px;color:var(--accent);">Focused selection: "${escapeHtml(
+        ? `<div style="font-family:var(--sg-font-mono);font-size:10px;color:var(--accent);">Focused selection: "${escapeHtml(
             selectedText.length > 60 ? `${selectedText.slice(0, 60)}…` : selectedText
           )}"</div>`
         : ''
@@ -626,8 +646,6 @@ export function openCommandPaletteForBlock(blockId = null, selectedText = '', in
   const scopeBadge = document.getElementById('cmd-scope-badge');
   const titleLabel = document.getElementById('cmd-title-label');
   const submitBtn = document.getElementById('btn-cmd-submit');
-  const iconAi = document.getElementById('cmd-title-icon-ai');
-  const iconChat = document.getElementById('cmd-title-icon-chat');
   if (!input) return;
 
   const targetBlock = state.blocks.find((b) => b.id === (blockId || state.activeBlockId)) || null;
@@ -638,28 +656,31 @@ export function openCommandPaletteForBlock(blockId = null, selectedText = '', in
   state.cmdReviewId = null;
   state.cmdBlockId = targetBlock ? targetBlock.id : null;
   state.cmdSelectedText = selectedText || '';
-  setHidden(iconAi, false);
-  setHidden(iconChat, true);
 
-  if (titleLabel) titleLabel.textContent = 'AI Rewrite';
+  const aiBtn = document.getElementById('btn-local-ai-rewrite');
+  if (aiBtn) {
+    aiBtn.classList.add('active');
+    aiBtn.setAttribute('aria-pressed', 'true');
+  }
+
+  if (titleLabel) titleLabel.textContent = 'Local AI Rewrite';
   if (submitBtn) {
-    submitBtn.textContent = '✨ Rewrite';
-    submitBtn.setAttribute('data-tooltip', 'Rewrite with AI');
+    submitBtn.textContent = 'Rewrite';
   }
 
   if (scopeBadge) {
     if (state.cmdSelectedText) {
-      scopeBadge.textContent = `Selection (${countWordsInText(state.cmdSelectedText)}w) · L${targetBlock?.startLine ?? 1}–${targetBlock?.endLine ?? 1}`;
+      scopeBadge.textContent = `Selection (${countWordsInText(state.cmdSelectedText)}w) · L${targetBlock?.startLine ?? 1}-${targetBlock?.endLine ?? 1}`;
     } else if (targetBlock) {
-      scopeBadge.textContent = `${targetBlock.type} · L${targetBlock.startLine}–${targetBlock.endLine}`;
+      scopeBadge.textContent = `${targetBlock.type} · L${targetBlock.startLine}-${targetBlock.endLine}`;
     } else {
       scopeBadge.textContent = `Full Doc (${state.metrics.words}w)`;
     }
   }
 
   renderCommandPaletteContextPreview(targetBlock, state.cmdSelectedText);
-  setHidden('cmd-palette', false);
-  input.placeholder = 'Describe how to rewrite this passage…';
+  setHidden('local-ai-bar', false);
+  input.placeholder = 'Describe how local Gemini should rewrite this passage…';
   input.value = initialPrompt || '';
   setTimeout(() => {
     input.focus();
@@ -668,84 +689,8 @@ export function openCommandPaletteForBlock(blockId = null, selectedText = '', in
 }
 
 export function openSendToChatPopover(blockId = null, selectedText = '') {
-  if (!hasMessageCapability()) {
-    showError('Chat dispatch is unavailable on this surface.');
-    return;
-  }
-  const input = document.getElementById('cmd-input');
-  const scopeBadge = document.getElementById('cmd-scope-badge');
-  const titleLabel = document.getElementById('cmd-title-label');
-  const submitBtn = document.getElementById('btn-cmd-submit');
-  const previewEl = document.getElementById('cmd-context-preview');
-  const iconAi = document.getElementById('cmd-title-icon-ai');
-  const iconChat = document.getElementById('cmd-title-icon-chat');
-  if (!input) return;
-
   const targetBlock = blockId ? state.blocks.find((b) => b.id === blockId) || null : null;
-  const cleanSelection = (selectedText || '').trim();
-
-  closeCommentPopover();
-  closeAllPopovers();
-  state.cmdOpen = true;
-  state.cmdMode = 'chat';
-  state.cmdSkill = 'draft';
-  state.cmdReviewId = null;
-  state.cmdBlockId = targetBlock ? targetBlock.id : null;
-  state.cmdSelectedText = cleanSelection;
-
-  if (!targetBlock) {
-    document.getElementById('btn-send-chat-top')?.classList.add('active');
-  }
-  setHidden(iconAi, true);
-  setHidden(iconChat, false);
-
-  if (titleLabel) titleLabel.textContent = 'Send to Chat';
-  if (submitBtn) {
-    submitBtn.textContent = 'Send to Chat';
-    submitBtn.setAttribute('data-tooltip', 'Send to main chat');
-  }
-
-  if (scopeBadge) {
-    if (cleanSelection) {
-      scopeBadge.textContent = targetBlock
-        ? `Selection (${countWordsInText(cleanSelection)}w) · L${targetBlock.startLine}–${targetBlock.endLine}`
-        : `Selection (${countWordsInText(cleanSelection)}w)`;
-    } else if (targetBlock) {
-      scopeBadge.textContent = `Paragraph · L${targetBlock.startLine}–${targetBlock.endLine} (${countWordsInText(targetBlock.raw)}w)`;
-    } else {
-      scopeBadge.textContent = `Full Doc (${state.metrics.words}w)`;
-    }
-  }
-
-  if (previewEl) {
-    setHidden(previewEl, false);
-    const fullDocMd =
-      state.studioMode === 'raw'
-        ? document.getElementById('raw-markdown-editor')?.value || ''
-        : serializeBlocksToMarkdown(state.blocks);
-    const previewSource = cleanSelection || (targetBlock ? targetBlock.raw : fullDocMd);
-    const snippet = previewSource.length > 260 ? `${previewSource.slice(0, 260)}…` : previewSource;
-    const headLabel = cleanSelection
-      ? 'Selected Text to Send'
-      : targetBlock
-      ? `Paragraph · L${targetBlock.startLine}–${targetBlock.endLine}`
-      : `Full Document · ${state.filePath ? pathBasename(state.filePath) : 'Unsaved Draft'}`;
-
-    previewEl.innerHTML = `
-      <div class="cmd-context-preview-head">
-        <span>${escapeHtml(headLabel)}</span>
-        <span>${countWordsInText(previewSource)} words</span>
-      </div>
-      <div style="font-family:var(--font-mono);font-size:11px;white-space:pre-wrap;color:var(--fg);line-height:1.45;">${escapeHtml(
-        snippet || '(empty)'
-      )}</div>
-    `;
-  }
-
-  setHidden('cmd-palette', false);
-  input.placeholder = 'Add an optional comment or instruction (or press Enter to send as-is)…';
-  input.value = '';
-  setTimeout(() => input.focus(), 10);
+  stagePassageToAgentDock(targetBlock, selectedText, true);
 }
 
 export function dispatchContextualSpanFixToAgent(span) {
@@ -765,9 +710,10 @@ export function dispatchContextualSpanFixToAgent(span) {
 
 export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction) {
   if (!state.aiSettings?.configured) {
-    toggleSettingsPopover(true, 'general');
+    toggleSettingsPopover(true);
     showError(
-      'Configure Vertex AI Project ID or Gemini API Key in Settings (⚙️) to run AI rewrites.'
+      state.aiSettings?.remediation ||
+        'Local AI is not configured. Set GOOGLE_CLOUD_PROJECT + ADC or GEMINI_API_KEY in mcp_config.json env.'
     );
     return;
   }
@@ -796,8 +742,8 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
     }
 
     initialBlock.busy = true;
-    initialBlock.busyLabel = `AI (${modelLabel}) rewriting paragraph…`;
-    setSyncStatus('agent', `${modelLabel} rewriting L${initialBlock.startLine}–${initialBlock.endLine}…`);
+    initialBlock.busyLabel = `Local AI (${modelLabel}) rewriting paragraph…`;
+    setSyncStatus('agent', `${modelLabel} rewriting L${initialBlock.startLine}-${initialBlock.endLine}…`);
     renderCanvas();
 
     const controller = registerBlockAbortController(targetBlockId);
@@ -808,6 +754,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
       const res = await callMcpTool(
         'app_ai_rewrite',
         {
+          workspaceDir: state.workspacePath || '',
           fullDocument,
           skill: skillName || 'draft',
           instruction: effectiveInstruction,
@@ -823,7 +770,18 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
             },
           ],
         },
-        { timeoutMs: AI_API_TIMEOUT_MS, signal: controller.signal }
+        {
+          timeoutMs: AI_API_TIMEOUT_MS,
+          signal: controller.signal,
+          onProgress: (p) => {
+            const live = getLiveBlock();
+            if (live && p?.message) {
+              live.busyLabel = p.message;
+              setSyncStatus('agent', p.message);
+              renderCanvas();
+            }
+          },
+        }
       );
 
       const liveBlock = getLiveBlock();
@@ -843,7 +801,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
         newReviews: liveBlock.reviews || [],
         oldReviews: liveBlock.reviews || [],
         fromDisk: false,
-        source: `✨ AI (${res.model || modelLabel})${prop.summary ? ` · ${prop.summary}` : ''}`,
+        source: `Local AI (${res.model || modelLabel})${prop.summary ? ` · ${prop.summary}` : ''}`,
         acceptLabel: 'Accept',
         rejectLabel: 'Reject',
       };
@@ -882,7 +840,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
     b.busy = true;
   }
   if (state.blocks[0]) {
-    state.blocks[0].busyLabel = `AI (${modelLabel}) staging document diffs…`;
+    state.blocks[0].busyLabel = `Local AI (${modelLabel}) staging document diffs…`;
   }
   renderCanvas();
 
@@ -897,13 +855,20 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
     const res = await callMcpTool(
       'app_ai_rewrite',
       {
+        workspaceDir: state.workspacePath || '',
         fullDocument,
         skill: skillName || 'publish',
         instruction: effectiveInstruction,
         telemetryContext,
         targetBlocks: [],
       },
-      { timeoutMs: AI_API_TIMEOUT_MS, signal: docController.signal }
+      {
+        timeoutMs: AI_API_TIMEOUT_MS,
+        signal: docController.signal,
+        onProgress: (p) => {
+          if (p?.message) setSyncStatus('agent', p.message);
+        },
+      }
     );
 
     for (const b of state.blocks) {
@@ -917,7 +882,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
 
     reconcileExternalDiskUpdate(res.fullMarkdown, null, null, {
       fromDisk: false,
-      source: `✨ AI Proposal (${res.model || modelLabel})${res.summary ? ` · ${res.summary}` : ''}`,
+      source: `Local AI Proposal (${res.model || modelLabel})${res.summary ? ` · ${res.summary}` : ''}`,
     });
   } catch (err) {
     for (const b of state.blocks) {
@@ -947,38 +912,33 @@ export async function sendContextToMainChat(block, instruction = '', quote = '')
     return;
   }
 
-  const fileLabel = state.filePath ? `\`${state.filePath}\`` : 'unsaved draft in Speedgrapher';
   const effectiveQuote = (quote || state.cmdSelectedText || '').trim();
   const cleanInstruction = (instruction || '').trim();
   state.cmdSelectedText = '';
 
-  let contentSection = '';
-  if (effectiveQuote && block) {
-    contentSection = [
-      `### Selected Excerpt (${fileLabel} · Lines ${block.startLine}–${block.endLine}):`,
-      `\`\`\`markdown\n${effectiveQuote}\n\`\`\``,
-      `### Full Paragraph (${fileLabel} · Lines ${block.startLine}–${block.endLine}):`,
-      `\`\`\`markdown\n${block.raw}\n\`\`\``,
-    ].join('\n');
-  } else if (effectiveQuote) {
-    contentSection = `### Selected Text (${fileLabel}):\n\`\`\`markdown\n${effectiveQuote}\n\`\`\``;
-  } else if (block) {
-    contentSection = `### Passage (${fileLabel} · Lines ${block.startLine}–${block.endLine}):\n\`\`\`markdown\n${block.raw}\n\`\`\``;
-  } else {
-    const fullDocMd =
-      state.studioMode === 'raw'
-        ? document.getElementById('raw-markdown-editor')?.value || ''
-        : serializeBlocksToMarkdown(state.blocks);
-    contentSection = `### Document (${fileLabel}):\n\`\`\`markdown\n${fullDocMd}\n\`\`\``;
-  }
+  const selection =
+    effectiveQuote || block
+      ? {
+          startLine: block?.startLine || 1,
+          endLine: block?.endLine || block?.startLine || 1,
+          quote: effectiveQuote,
+          excerpt: block?.raw || '',
+        }
+      : null;
 
-  const prompt = [cleanInstruction || '', contentSection].filter(Boolean).join('\n\n');
+  const prompt = buildSpeedgrapherEnvelope({
+    filePath: state.filePath || '',
+    note: cleanInstruction,
+    includeLineRanges: state.includeLineRanges !== false,
+    includeSelection: Boolean(selection),
+    selection,
+  });
 
   try {
-    setSyncStatus('agent', 'Sent to chat');
+    setSyncStatus('agent', 'Sent to coding agent');
     await sendMessageToChat(prompt);
   } catch (err) {
-    showError(`Failed to send to main chat: ${err.message}`);
+    showError(`Failed to send to coding agent: ${err.message}`);
   }
 }
 
@@ -1203,7 +1163,7 @@ function alignGapBlocksDP(oldSlice, newSlice, fromDisk, sourceLabel) {
 export function reconcileExternalDiskUpdate(newDiskMarkdown, proposedAudit, proposedMetrics, options = {}) {
   const newDiskBlocks = parseDocumentIntoBlocks(newDiskMarkdown);
   const fromDisk = options.fromDisk !== undefined ? Boolean(options.fromDisk) : true;
-  const sourceLabel = options.source || '✨ Proposed Agent Edit';
+  const sourceLabel = options.source || 'Proposed Agent Edit';
 
   if (fromDisk) {
     const baselineBlocks = [];
@@ -1326,5 +1286,5 @@ export function reconcileExternalDiskUpdate(newDiskMarkdown, proposedAudit, prop
     hasPendingDiffs ? 'Review proposed edit' : 'Synced from disk'
   );
   updateHeaderTelemetry();
-  renderCanvas();
+  renderCanvas({ forceReload: true });
 }

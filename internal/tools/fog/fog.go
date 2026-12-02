@@ -49,6 +49,11 @@ func Register(server *mcp.Server, cfg ...Config) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "fog",
 		Description: "Calculates the Gunning Fog Index to estimate the readability of an English text. Lower scores indicate easier reading.",
+		Meta: mcp.Meta{
+			"ui": map[string]any{
+				"visibility": []string{"model"},
+			},
+		},
 	}, makeFogHandler(c))
 }
 
