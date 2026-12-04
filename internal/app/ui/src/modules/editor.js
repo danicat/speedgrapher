@@ -2231,7 +2231,7 @@ function snapshotPristineBlocks(pmDoc, sourceBlocks) {
   });
 }
 
-function syncPMDocToStateBlocks(pmDoc) {
+function syncPMDocToStateBlocks(pmDoc, { emitEdit = true } = {}) {
   const prevById = new Map(state.blocks.map((b) => [b.id, b]));
   const fmBlock = state.blocks.find((b) => b.type === 'frontmatter');
   const nextBlocks = [];
@@ -2278,7 +2278,9 @@ function syncPMDocToStateBlocks(pmDoc) {
     return blk && isSpanSliceValidForBlock(blk.raw, s.startOffset ?? s.start ?? 0, s.endOffset ?? s.end ?? 0, s.match || s.matchedText);
   });
 
-  editorCallbacks.onDocumentEdited?.();
+  if (emitEdit) {
+    editorCallbacks.onDocumentEdited?.();
+  }
 }
 
 export function refreshWysiwygOverlays() {
@@ -2350,7 +2352,7 @@ export function focusWysiwygEditor() {
 
 export function flushWysiwygToBlocks() {
   if (editorInstance && !editorInstance.isDestroyed && state.studioMode === 'editor') {
-    syncPMDocToStateBlocks(editorInstance.state.doc);
+    syncPMDocToStateBlocks(editorInstance.state.doc, { emitEdit: false });
   }
 }
 

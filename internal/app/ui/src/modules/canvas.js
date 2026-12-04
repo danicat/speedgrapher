@@ -139,7 +139,12 @@ export function setStudioMode(mode, options = {}) {
   // Zone 2 collapses completely (0px) in Reader mode!
   setHidden('zone-strip', !showStrip);
   setHidden('editor-lens-cluster', !showLenses);
-  setHidden('editor-format-toolbar', !(next === 'editor' && hasDoc));
+  const showFormatToolbar = next === 'editor' && hasDoc;
+  setHidden('editor-format-toolbar', !showFormatToolbar);
+  if (!showFormatToolbar) {
+    setHidden('editor-link-popover', true);
+    setHidden('editor-image-popover', true);
+  }
   setHidden('btn-seo-geo', !showLenses);
   setHidden('btn-undo', !showUndoRedo);
   setHidden('btn-redo', !showUndoRedo);
@@ -302,6 +307,8 @@ export function renderCanvas(options = {}) {
     setHidden('block-canvas', true);
     if (wysiwygWrapEl) setHidden(wysiwygWrapEl, true);
     setHidden('editor-format-toolbar', true);
+    setHidden('editor-link-popover', true);
+    setHidden('editor-image-popover', true);
     if (rawWrapEl) setHidden(rawWrapEl, true);
     setHidden('sheet-footer', true);
     renderEmptyState();

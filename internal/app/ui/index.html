@@ -388,6 +388,133 @@
         <div id="comment-popover-body" class="comment-popover-body"></div>
       </section>
 
+      <!-- Docked Formatting Bar & Inline Link/Image Sub-Bars (Editor Mode Only, flush under Zone 2) -->
+      <div id="editor-format-toolbar" class="editor-format-toolbar hidden" hidden role="toolbar" focusgroup="toolbar wrap" aria-label="Text formatting" aria-controls="wysiwyg-editor-host">
+        <div class="fmt-group" role="group" aria-label="Text style">
+          <select id="fmt-block-type" class="fmt-select" aria-label="Block style">
+            <option value="paragraph">Normal</option>
+            <option value="h1">Heading 1</option>
+            <option value="h2">Heading 2</option>
+            <option value="h3">Heading 3</option>
+            <option value="h4">Heading 4</option>
+          </select>
+        </div>
+
+        <span class="fmt-sep" role="separator" aria-orientation="vertical"></span>
+
+        <div class="fmt-group" role="group" aria-label="Inline formatting">
+          <button id="fmt-btn-bold" class="fmt-btn" type="button" aria-pressed="false" aria-label="Bold (⌘B)" data-tip="Bold" data-kbd="⌘B" data-axis="bottom"><strong>B</strong></button>
+          <button id="fmt-btn-italic" class="fmt-btn" type="button" aria-pressed="false" aria-label="Italic (⌘I)" data-tip="Italic" data-kbd="⌘I" data-axis="bottom"><em>I</em></button>
+          <button id="fmt-btn-strike" class="fmt-btn" type="button" aria-pressed="false" aria-label="Strikethrough" data-tip="Strikethrough" data-axis="bottom"><s>S</s></button>
+          <button id="fmt-btn-code" class="fmt-btn" type="button" aria-pressed="false" aria-label="Inline code (⌘E)" data-tip="Inline code" data-kbd="⌘E" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          </button>
+        </div>
+
+        <span class="fmt-sep" role="separator" aria-orientation="vertical"></span>
+
+        <div class="fmt-group" role="group" aria-label="Lists and blocks">
+          <button id="fmt-btn-bullet-list" class="fmt-btn" type="button" aria-pressed="false" aria-label="Bulleted list" data-tip="Bulleted list" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+          </button>
+          <button id="fmt-btn-ordered-list" class="fmt-btn" type="button" aria-pressed="false" aria-label="Numbered list" data-tip="Numbered list" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></svg>
+          </button>
+          <button id="fmt-btn-task-list" class="fmt-btn" type="button" aria-pressed="false" aria-label="Checklist" data-tip="Checklist" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          </button>
+          <button id="fmt-btn-blockquote" class="fmt-btn" type="button" aria-pressed="false" aria-label="Quote" data-tip="Blockquote" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/></svg>
+          </button>
+          <button id="fmt-btn-callout" class="fmt-btn" type="button" aria-pressed="false" aria-label="Callout alert" data-tip="Callout alert" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          </button>
+        </div>
+
+        <span class="fmt-sep" role="separator" aria-orientation="vertical"></span>
+
+        <div class="fmt-group" role="group" aria-label="Insert">
+          <button id="fmt-btn-link" class="fmt-btn" type="button" aria-label="Insert link or Hugo ref (⌘K)" data-tip="Link or Hugo ref" data-kbd="⌘K" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          </button>
+          <button id="fmt-btn-image" class="fmt-btn" type="button" aria-label="Insert local image or Hugo figure" data-tip="Local image / Hugo figure" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          </button>
+          <button id="fmt-btn-code-block" class="fmt-btn" type="button" aria-label="Insert code block" data-tip="Code block" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="9 10 7 12 9 14"/><polyline points="15 10 17 12 15 14"/></svg>
+          </button>
+          <button id="fmt-btn-table" class="fmt-btn" type="button" aria-label="Insert table" data-tip="Insert 3×3 table" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+          </button>
+          <button id="fmt-btn-hr" class="fmt-btn" type="button" aria-label="Insert horizontal divider" data-tip="Divider" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"/></svg>
+          </button>
+        </div>
+
+        <div id="fmt-table-actions" class="fmt-group fmt-table-group hidden" hidden role="group" aria-label="Table editing">
+          <span class="fmt-sep" role="separator" aria-orientation="vertical"></span>
+          <button id="fmt-btn-tbl-add-row" class="fmt-btn fmt-btn-text" type="button" data-tip="Add row below" data-axis="bottom">+Row</button>
+          <button id="fmt-btn-tbl-add-col" class="fmt-btn fmt-btn-text" type="button" data-tip="Add column right" data-axis="bottom">+Col</button>
+          <button id="fmt-btn-tbl-del-row" class="fmt-btn fmt-btn-text" type="button" data-tip="Delete row" data-axis="bottom">−Row</button>
+          <button id="fmt-btn-tbl-del-col" class="fmt-btn fmt-btn-text" type="button" data-tip="Delete column" data-axis="bottom">−Col</button>
+          <button id="fmt-btn-tbl-del" class="fmt-btn fmt-btn-text" type="button" data-tip="Delete table" data-axis="bottom">Del</button>
+        </div>
+
+        <div class="fmt-group fmt-right-group" role="group" aria-label="Active paragraph actions">
+          <button id="fmt-btn-block-diag" class="block-heatmap-pill fmt-diag-pill hidden" hidden type="button" data-tip="Inspect paragraph health" data-axis="bottom">Fog —</button>
+          <button id="fmt-btn-comment" class="fmt-btn" type="button" aria-label="Add review comment" data-tip="Add review note" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/></svg>
+          </button>
+          <button id="fmt-btn-tourney" class="fmt-btn" type="button" aria-label="3-Angle Variant Tournament" data-tip="Local AI: 3 Angles" data-axis="bottom">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v11"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M18 8.5a8.5 8.5 0 0 1-9.5 8.5"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Inline Link / Hugo ref Editor Bar (Zero Popup) -->
+      <div id="editor-link-popover" class="inline-editor-subbar hidden" hidden role="region" aria-label="Edit link or Hugo ref">
+        <div class="subbar-grid">
+          <input id="link-pop-text" class="text-input" type="text" placeholder="Link text" autocomplete="off" />
+          <select id="link-pop-kind" class="text-input" aria-label="Link type">
+            <option value="url">URL / local file</option>
+            <option value="ref">Hugo ref</option>
+            <option value="relref">Hugo relref</option>
+          </select>
+          <input id="link-pop-url" class="text-input" type="text" placeholder="https://… or ./other.md" spellcheck="false" autocomplete="off" />
+          <div id="link-pop-lang-row" class="hidden" hidden>
+            <input id="link-pop-lang" class="text-input" type="text" placeholder="Hugo lang (optional)" spellcheck="false" autocomplete="off" />
+          </div>
+        </div>
+        <div class="subbar-actions">
+          <button id="btn-link-pop-open" class="m3-btn m3-btn-outlined hidden" hidden type="button">Open</button>
+          <button id="btn-link-pop-remove" class="m3-btn m3-btn-outlined hidden" hidden type="button">Remove</button>
+          <button id="btn-link-pop-cancel" class="m3-btn m3-btn-outlined" type="button">Cancel</button>
+          <button id="btn-link-pop-apply" class="m3-btn m3-btn-primary" type="button">Apply</button>
+        </div>
+      </div>
+
+      <!-- Inline Local Image / Hugo figure Editor Bar (Zero Popup) -->
+      <div id="editor-image-popover" class="inline-editor-subbar hidden" hidden role="region" aria-label="Edit local image">
+        <div class="subbar-grid">
+          <input id="img-pop-src" class="text-input" type="text" placeholder="./diagram.png or /images/hero.png" spellcheck="false" autocomplete="off" />
+          <input id="img-pop-alt" class="text-input" type="text" placeholder="Alt text (accessibility &amp; SEO)" autocomplete="off" />
+          <div id="img-pop-syntax-row">
+            <select id="img-pop-syntax" class="text-input" aria-label="Image Markdown syntax">
+              <option value="markdown">Markdown ![alt](path)</option>
+              <option value="hugo-figure">Hugo figure shortcode</option>
+            </select>
+          </div>
+          <div id="img-pop-caption-row" class="hidden" hidden>
+            <input id="img-pop-caption" class="text-input" type="text" placeholder="Caption (Hugo figure)" autocomplete="off" />
+          </div>
+        </div>
+        <div class="subbar-actions">
+          <button id="btn-img-pop-delete" class="m3-btn m3-btn-outlined hidden" hidden type="button">Delete</button>
+          <button id="btn-img-pop-cancel" class="m3-btn m3-btn-outlined" type="button">Cancel</button>
+          <button id="btn-img-pop-apply" class="m3-btn m3-btn-primary" type="button">Apply</button>
+        </div>
+      </div>
+
       <!-- Scrollable Main Document Stage -->
       <main id="canvas-scroll" class="canvas-viewport">
         <!-- Empty State Card -->
@@ -415,133 +542,6 @@
 
         <!-- Continuous WYSIWYG Document Sheet (Editor Mode) -->
         <div id="wysiwyg-editor-wrap" class="document-sheet wysiwyg-editor-sheet hidden" hidden aria-label="WYSIWYG Markdown Editor">
-          <!-- Google Docs-Style Sticky Formatting Bar inside the WYSIWYG Document Sheet -->
-          <div id="editor-format-toolbar" class="editor-format-toolbar hidden" hidden role="toolbar" focusgroup="toolbar wrap" aria-label="Text formatting" aria-controls="wysiwyg-editor-host">
-            <div class="fmt-group" role="group" aria-label="Text style">
-              <select id="fmt-block-type" class="fmt-select" aria-label="Block style">
-                <option value="paragraph">Normal</option>
-                <option value="h1">Heading 1</option>
-                <option value="h2">Heading 2</option>
-                <option value="h3">Heading 3</option>
-                <option value="h4">Heading 4</option>
-              </select>
-            </div>
-
-            <span class="fmt-sep" role="separator" aria-orientation="vertical"></span>
-
-            <div class="fmt-group" role="group" aria-label="Inline formatting">
-              <button id="fmt-btn-bold" class="fmt-btn" type="button" aria-pressed="false" aria-label="Bold (⌘B)" data-tip="Bold" data-kbd="⌘B" data-axis="bottom"><strong>B</strong></button>
-              <button id="fmt-btn-italic" class="fmt-btn" type="button" aria-pressed="false" aria-label="Italic (⌘I)" data-tip="Italic" data-kbd="⌘I" data-axis="bottom"><em>I</em></button>
-              <button id="fmt-btn-strike" class="fmt-btn" type="button" aria-pressed="false" aria-label="Strikethrough" data-tip="Strikethrough" data-axis="bottom"><s>S</s></button>
-              <button id="fmt-btn-code" class="fmt-btn" type="button" aria-pressed="false" aria-label="Inline code (⌘E)" data-tip="Inline code" data-kbd="⌘E" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-              </button>
-            </div>
-
-            <span class="fmt-sep" role="separator" aria-orientation="vertical"></span>
-
-            <div class="fmt-group" role="group" aria-label="Lists and blocks">
-              <button id="fmt-btn-bullet-list" class="fmt-btn" type="button" aria-pressed="false" aria-label="Bulleted list" data-tip="Bulleted list" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-              </button>
-              <button id="fmt-btn-ordered-list" class="fmt-btn" type="button" aria-pressed="false" aria-label="Numbered list" data-tip="Numbered list" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></svg>
-              </button>
-              <button id="fmt-btn-task-list" class="fmt-btn" type="button" aria-pressed="false" aria-label="Checklist" data-tip="Checklist" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-              </button>
-              <button id="fmt-btn-blockquote" class="fmt-btn" type="button" aria-pressed="false" aria-label="Quote" data-tip="Blockquote" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/></svg>
-              </button>
-              <button id="fmt-btn-callout" class="fmt-btn" type="button" aria-pressed="false" aria-label="Callout alert" data-tip="Callout alert" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-              </button>
-            </div>
-
-            <span class="fmt-sep" role="separator" aria-orientation="vertical"></span>
-
-            <div class="fmt-group" role="group" aria-label="Insert">
-              <button id="fmt-btn-link" class="fmt-btn" type="button" aria-label="Insert link or Hugo ref (⌘K)" data-tip="Link or Hugo ref" data-kbd="⌘K" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-              </button>
-              <button id="fmt-btn-image" class="fmt-btn" type="button" aria-label="Insert local image or Hugo figure" data-tip="Local image / Hugo figure" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-              </button>
-              <button id="fmt-btn-code-block" class="fmt-btn" type="button" aria-label="Insert code block" data-tip="Code block" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="9 10 7 12 9 14"/><polyline points="15 10 17 12 15 14"/></svg>
-              </button>
-              <button id="fmt-btn-table" class="fmt-btn" type="button" aria-label="Insert table" data-tip="Insert 3×3 table" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
-              </button>
-              <button id="fmt-btn-hr" class="fmt-btn" type="button" aria-label="Insert horizontal divider" data-tip="Divider" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"/></svg>
-              </button>
-            </div>
-
-            <div id="fmt-table-actions" class="fmt-group fmt-table-group hidden" hidden role="group" aria-label="Table editing">
-              <span class="fmt-sep" role="separator" aria-orientation="vertical"></span>
-              <button id="fmt-btn-tbl-add-row" class="fmt-btn fmt-btn-text" type="button" data-tip="Add row below" data-axis="bottom">+Row</button>
-              <button id="fmt-btn-tbl-add-col" class="fmt-btn fmt-btn-text" type="button" data-tip="Add column right" data-axis="bottom">+Col</button>
-              <button id="fmt-btn-tbl-del-row" class="fmt-btn fmt-btn-text" type="button" data-tip="Delete row" data-axis="bottom">−Row</button>
-              <button id="fmt-btn-tbl-del-col" class="fmt-btn fmt-btn-text" type="button" data-tip="Delete column" data-axis="bottom">−Col</button>
-              <button id="fmt-btn-tbl-del" class="fmt-btn fmt-btn-text" type="button" data-tip="Delete table" data-axis="bottom">Del</button>
-            </div>
-
-            <div class="fmt-group fmt-right-group" role="group" aria-label="Active paragraph actions">
-              <button id="fmt-btn-block-diag" class="block-heatmap-pill fmt-diag-pill hidden" hidden type="button" data-tip="Inspect paragraph health" data-axis="bottom">Fog —</button>
-              <button id="fmt-btn-comment" class="fmt-btn" type="button" aria-label="Add review comment" data-tip="Add review note" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/></svg>
-              </button>
-              <button id="fmt-btn-tourney" class="fmt-btn" type="button" aria-label="3-Angle Variant Tournament" data-tip="Local AI: 3 Angles" data-axis="bottom">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v11"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M18 8.5a8.5 8.5 0 0 1-9.5 8.5"/></svg>
-              </button>
-            </div>
-          </div>
-
-          <!-- Inline Link / Hugo ref Editor Bar (Zero Popup) -->
-          <div id="editor-link-popover" class="inline-editor-subbar hidden" hidden role="region" aria-label="Edit link or Hugo ref">
-            <div class="subbar-grid">
-              <input id="link-pop-text" class="text-input" type="text" placeholder="Link text" autocomplete="off" />
-              <select id="link-pop-kind" class="text-input" aria-label="Link type">
-                <option value="url">URL / local file</option>
-                <option value="ref">Hugo ref</option>
-                <option value="relref">Hugo relref</option>
-              </select>
-              <input id="link-pop-url" class="text-input" type="text" placeholder="https://… or ./other.md" spellcheck="false" autocomplete="off" />
-              <div id="link-pop-lang-row" class="hidden" hidden>
-                <input id="link-pop-lang" class="text-input" type="text" placeholder="Hugo lang (optional)" spellcheck="false" autocomplete="off" />
-              </div>
-            </div>
-            <div class="subbar-actions">
-              <button id="btn-link-pop-open" class="m3-btn m3-btn-outlined hidden" hidden type="button">Open</button>
-              <button id="btn-link-pop-remove" class="m3-btn m3-btn-outlined hidden" hidden type="button">Remove</button>
-              <button id="btn-link-pop-cancel" class="m3-btn m3-btn-outlined" type="button">Cancel</button>
-              <button id="btn-link-pop-apply" class="m3-btn m3-btn-primary" type="button">Apply</button>
-            </div>
-          </div>
-
-          <!-- Inline Local Image / Hugo figure Editor Bar (Zero Popup) -->
-          <div id="editor-image-popover" class="inline-editor-subbar hidden" hidden role="region" aria-label="Edit local image">
-            <div class="subbar-grid">
-              <input id="img-pop-src" class="text-input" type="text" placeholder="./diagram.png or /images/hero.png" spellcheck="false" autocomplete="off" />
-              <input id="img-pop-alt" class="text-input" type="text" placeholder="Alt text (accessibility &amp; SEO)" autocomplete="off" />
-              <div id="img-pop-syntax-row">
-                <select id="img-pop-syntax" class="text-input" aria-label="Image Markdown syntax">
-                  <option value="markdown">Markdown ![alt](path)</option>
-                  <option value="hugo-figure">Hugo figure shortcode</option>
-                </select>
-              </div>
-              <div id="img-pop-caption-row" class="hidden" hidden>
-                <input id="img-pop-caption" class="text-input" type="text" placeholder="Caption (Hugo figure)" autocomplete="off" />
-              </div>
-            </div>
-            <div class="subbar-actions">
-              <button id="btn-img-pop-delete" class="m3-btn m3-btn-outlined hidden" hidden type="button">Delete</button>
-              <button id="btn-img-pop-cancel" class="m3-btn m3-btn-outlined" type="button">Cancel</button>
-              <button id="btn-img-pop-apply" class="m3-btn m3-btn-primary" type="button">Apply</button>
-            </div>
-          </div>
-
           <div id="wysiwyg-frontmatter-host" class="wysiwyg-frontmatter-host hidden" hidden></div>
           <div id="wysiwyg-editor-host" class="wysiwyg-editor-host"></div>
         </div>

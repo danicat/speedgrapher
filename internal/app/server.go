@@ -960,8 +960,11 @@ func (rt *runtimeApp) handleAppSyncDoc(ctx context.Context, req *mcp.CallToolReq
 	}
 
 	if shouldWrite {
-		if err := os.WriteFile(canonicalPath, []byte(in.Content), 0644); err != nil {
-			return nil, DocResult{}, fmt.Errorf("failed to write %q: %w", canonicalPath, err)
+		existingBytes, rErr := os.ReadFile(canonicalPath)
+		if rErr != nil || string(existingBytes) != in.Content {
+			if err := os.WriteFile(canonicalPath, []byte(in.Content), 0644); err != nil {
+				return nil, DocResult{}, fmt.Errorf("failed to write %q: %w", canonicalPath, err)
+			}
 		}
 	}
 

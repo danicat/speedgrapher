@@ -4315,16 +4315,14 @@ a.hugo-ref-link {
   color: var(--ui-fg-muted);
 }
 
-/* Sticky Google Docs Formatting Bar & Inline Link/Image Sub-Bars inside WYSIWYG Sheet */
+/* Docked Google Docs Formatting Bar & Inline Link/Image Sub-Bars (flush under Zone 2) */
 .wysiwyg-editor-sheet {
-  padding: 0 24px 48px;
+  padding: 22px 24px 48px;
   gap: 12px;
 }
 
-.wysiwyg-editor-sheet .editor-format-toolbar {
-  position: sticky;
-  top: 0;
-  margin-inline: -24px;
+.zone-stage > .editor-format-toolbar {
+  flex-shrink: 0;
   padding: 4px 10px;
   background: color-mix(in oklab, var(--ui-surface) 95%, var(--ui-surface-container));
   border-bottom: 1px solid var(--ui-outline-subtle);
@@ -4332,12 +4330,12 @@ a.hugo-ref-link {
 }
 
 .inline-editor-subbar {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--ui-outline-subtle);
+  border-bottom: 1px solid var(--ui-outline-subtle);
   background: var(--ui-surface-container);
 }
 
@@ -4861,11 +4859,10 @@ dialog.settings-dialog::backdrop {
   }
 
   .wysiwyg-editor-sheet {
-    padding: 0 14px 40px;
+    padding: 14px 14px 40px;
   }
 
-  .wysiwyg-editor-sheet .editor-format-toolbar {
-    margin-inline: -14px;
+  .zone-stage > .editor-format-toolbar {
     padding: 4px 6px;
   }
 

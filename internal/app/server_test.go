@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -705,5 +706,49 @@ func TestAuthStatusParityWithADCQuotaProject(t *testing.T) {
 	}
 	if _, err := rt.ai.validateConfigured(aiSettings); err == nil {
 		t.Fatalf("expected runtime validateConfigured to reject malformed ADC")
+	}
+}
+
+func TestAppSyncDocSkipsWriteWhenUnchanged(t *testing.T) {
+	ctx := context.Background()
+	workDir := t.TempDir()
+	t.Setenv("SPEEDGRAPHER_ALLOWED_ROOTS", workDir)
+	docPath := filepath.Join(workDir, "index.md")
+	initialMD := "# Idle Check\n\nPlain prose that should not be rewritten on idle sync.\n"
+	if err := os.WriteFile(docPath, []byte(initialMD), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Backdate mtime so any accidental os.WriteFile advances it unmistakably.
+	oldTime := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(docPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	session, _, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+	syncRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_sync_doc",
+		Arguments: map[string]any{
+			"path":            docPath,
+			"workspaceDir":    workDir,
+			"content":         initialMD,
+			"expectedMtimeMs": float64(oldTime.UnixNano()) / 1e6,
+			"expectedContent": initialMD,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_sync_doc unchanged: %v", err)
+	}
+	var syncOut DocResult
+	decodeStructured(t, syncRes, &syncOut)
+	if syncOut.Conflict {
+		t.Fatalf("unexpected conflict on unchanged sync: %+v", syncOut)
+	}
+	st, err := os.Stat(docPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.ModTime().Equal(oldTime) {
+		t.Fatalf("expected mtime to stay %v when content is unchanged, got %v", oldTime, st.ModTime())
 	}
 }
