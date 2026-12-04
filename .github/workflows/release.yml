@@ -12,22 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-name: goreleaser
+name: Release
 
 on:
   push:
-    # run only against tags
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  goreleaser:
+  release:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -44,11 +44,18 @@ jobs:
           cache: 'npm'
           cache-dependency-path: 'internal/app/ui/package-lock.json'
 
+      - name: Build MCP App UI
+        run: cd internal/app/ui && npm ci && npm run build
+
+      - name: Run Go vet & tests
+        run: go vet ./... && go test ./...
+
       - name: Run GoReleaser
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
-          version: latest
+          version: '~> v2'
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
