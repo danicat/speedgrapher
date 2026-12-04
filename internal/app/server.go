@@ -44,7 +44,6 @@ const (
 
 	maxResourceBytes    = 10 * 1024 * 1024 // 10 MiB
 	maxInlineDataURLCap = 512 * 1024       // 512 KiB threshold for inline dataUrl fallback
-	listRootsTimeout    = 2 * time.Second
 )
 
 var appOnlyMeta = mcp.Meta{
@@ -319,44 +318,10 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) {
 	}, rt.handleAppTournament)
 }
 
-func (rt *runtimeApp) queryClientRoots(ctx context.Context, req *mcp.CallToolRequest) []string {
-	if req == nil || req.Session == nil {
-		return nil
-	}
-	initParams := req.Session.InitializeParams()
-	if initParams == nil || initParams.Capabilities == nil || initParams.Capabilities.RootsV2 == nil {
-		return nil
-	}
-	if initParams.ProtocolVersion >= "2026-07-28" {
-		return nil
-	}
-	rctx, cancel := context.WithTimeout(ctx, listRootsTimeout)
-	defer cancel()
-	res, err := req.Session.ListRoots(rctx, &mcp.ListRootsParams{})
-	if err != nil {
-		rt.logger.Warnf("ListRoots failed: %v", err)
-		return nil
-	}
-	if res == nil || len(res.Roots) == 0 {
-		return nil
-	}
-	var dirs []string
-	for _, r := range res.Roots {
-		if r == nil || r.URI == "" {
-			continue
-		}
-		if strings.HasPrefix(r.URI, "file://") {
-			if p, err := fileURIToPath(r.URI); err == nil {
-				if st, sErr := os.Stat(p); sErr == nil && st.IsDir() {
-					if canon, cErr := filepath.EvalSymlinks(p); cErr == nil {
-						p = canon
-					}
-					dirs = append(dirs, p)
-				}
-			}
-		}
-	}
-	return dirs
+// queryClientRoots returns configured SPEEDGRAPHER_ALLOWED_ROOTS directories.
+// Deprecated MCP roots/list (SEP-2577) is intentionally not queried.
+func (rt *runtimeApp) queryClientRoots(_ context.Context, _ *mcp.CallToolRequest) []string {
+	return configuredAllowedRoots()
 }
 
 func isPathInsideRoot(targetPath, rootDir string) bool {

@@ -974,7 +974,7 @@ async function bootstrap() {
   initStudioEvents();
 
   const app = new App(
-    { name: 'Speedgrapher', version: '0.15.0' },
+    { name: 'Speedgrapher', version: '0.16.0' },
     {},
     { strict: Boolean(import.meta.env?.DEV) }
   );

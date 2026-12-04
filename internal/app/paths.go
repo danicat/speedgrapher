@@ -387,6 +387,71 @@ func normalizeTargetPath(rawPath, baseDocPath, workspaceDir string) (string, err
 	return filepath.Abs(filepath.Clean(trimmed))
 }
 
+// EnvAllowedRoots is an optional path-list environment variable (colon-separated on Unix,
+// semicolon-separated on Windows) that restricts Speedgrapher file access to the listed directories.
+const EnvAllowedRoots = "SPEEDGRAPHER_ALLOWED_ROOTS"
+
+func configuredAllowedRoots() []string {
+	raw := strings.TrimSpace(os.Getenv(EnvAllowedRoots))
+	if raw == "" {
+		return nil
+	}
+	var dirs []string
+	seen := make(map[string]struct{})
+	add := func(p string) {
+		clean := filepath.Clean(p)
+		if isBlockedSystemPath(clean) || isBareHomePath(clean) {
+			return
+		}
+		if _, ok := seen[clean]; !ok {
+			seen[clean] = struct{}{}
+			dirs = append(dirs, clean)
+		}
+		if canon, err := filepath.EvalSymlinks(clean); err == nil {
+			canonClean := filepath.Clean(canon)
+			if !isBlockedSystemPath(canonClean) && !isBareHomePath(canonClean) {
+				if _, ok := seen[canonClean]; !ok {
+					seen[canonClean] = struct{}{}
+					dirs = append(dirs, canonClean)
+				}
+			}
+		}
+	}
+	for _, entry := range filepath.SplitList(raw) {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "file://") {
+			if p, err := fileURIToPath(trimmed); err == nil {
+				trimmed = p
+			}
+		}
+		if strings.HasPrefix(trimmed, "~/") {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				trimmed = filepath.Join(home, trimmed[2:])
+			}
+		}
+		if abs, err := filepath.Abs(trimmed); err == nil {
+			add(abs)
+		}
+	}
+	return dirs
+}
+
+func checkAllowedRoots(candidatePath string) error {
+	roots := configuredAllowedRoots()
+	if len(roots) == 0 {
+		return nil
+	}
+	for _, root := range roots {
+		if isPathInsideRoot(candidatePath, root) {
+			return nil
+		}
+	}
+	return fmt.Errorf("access denied: path %q is outside %s", candidatePath, EnvAllowedRoots)
+}
+
 func resolveMarkdownEntryPath(rawInput, baseDocPath, workspaceDir string) (string, error) {
 	targetPath, err := normalizeTargetPath(rawInput, baseDocPath, workspaceDir)
 	if err != nil {
@@ -435,6 +500,9 @@ func resolveMarkdownEntryPath(rawInput, baseDocPath, workspaceDir string) (strin
 	}
 	if isBlockedSystemPath(canonical) {
 		return "", fmt.Errorf("access to protected system path is blocked: %s", canonical)
+	}
+	if err := checkAllowedRoots(canonical); err != nil {
+		return "", err
 	}
 	return canonical, nil
 }
@@ -520,7 +588,11 @@ func resolveNewMarkdownPath(rawFilename, rawDir, baseDocPath, workspaceDir strin
 	if isBlockedSystemPath(canonicalParent) {
 		return "", fmt.Errorf("creating files in protected system path is blocked: %s", canonicalParent)
 	}
-	return filepath.Join(canonicalParent, filepath.Base(targetPath)), nil
+	finalPath := filepath.Join(canonicalParent, filepath.Base(targetPath))
+	if err := checkAllowedRoots(finalPath); err != nil {
+		return "", err
+	}
+	return finalPath, nil
 }
 
 func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[string]any, error) {
@@ -534,6 +606,9 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 		}
 		if isBlockedSystemPath(norm) {
 			return nil, fmt.Errorf("browsing protected system path is blocked: %s", norm)
+		}
+		if err := checkAllowedRoots(norm); err != nil {
+			return nil, err
 		}
 		st, err := os.Stat(norm)
 		if err != nil {
@@ -768,6 +843,9 @@ func readLocalImageBytes(rawSrc, rawDocPath, rawWsPath string) (canonicalPath st
 	}
 	if isBlockedSystemPath(canonical) {
 		return "", nil, "", fmt.Errorf("access to protected system path is blocked: %s", canonical)
+	}
+	if err := checkAllowedRoots(canonical); err != nil {
+		return "", nil, "", err
 	}
 
 	ext := strings.ToLower(filepath.Ext(canonical))
