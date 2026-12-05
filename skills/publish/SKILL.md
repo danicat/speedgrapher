@@ -9,7 +9,7 @@ metadata:
   category: writing
   tags: "review, publish, seo, geo, metadata, localization, blog"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.16.2"
+  version: "0.16.3"
 ---
 
 # Publish: Editorial Review, Inline Annotations & SEO/GEO Release Gate
