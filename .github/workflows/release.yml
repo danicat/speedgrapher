@@ -47,6 +47,12 @@ jobs:
       - name: Build MCP App UI
         run: cd internal/app/ui && npm ci && npm run build
 
+      - name: Install Vale and link plugin config for tests
+        run: |
+          go install github.com/errata-ai/vale/v3/cmd/vale@latest
+          mkdir -p "${HOME}/.gemini/config/plugins"
+          ln -sfn "${GITHUB_WORKSPACE}" "${HOME}/.gemini/config/plugins/speedgrapher"
+
       - name: Run Go vet & tests
         run: go vet ./... && go test ./...
 
