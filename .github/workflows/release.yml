@@ -49,7 +49,7 @@ jobs:
 
       - name: Install Vale and link plugin config for tests
         run: |
-          go install github.com/errata-ai/vale/v3/cmd/vale@latest
+          go install github.com/vale-cli/vale/v3/cmd/vale@latest
           mkdir -p "${HOME}/.gemini/config/plugins"
           ln -sfn "${GITHUB_WORKSPACE}" "${HOME}/.gemini/config/plugins/speedgrapher"
 
