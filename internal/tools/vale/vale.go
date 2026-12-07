@@ -361,16 +361,6 @@ func valeHandler(ctx context.Context, _ *mcp.CallToolRequest, input ValeParams, 
 			return nil, nil, fmt.Errorf("failed to get absolute file path: %w", err)
 		}
 		filePath = absFilePath
-		if cfg.WorkspaceDir != "" {
-			absWorkspace, err := filepath.Abs(cfg.WorkspaceDir)
-			if err != nil {
-				return nil, nil, fmt.Errorf("failed to resolve workspace directory: %w", err)
-			}
-			rel, err := filepath.Rel(absWorkspace, filePath)
-			if err != nil || strings.HasPrefix(rel, "..") || rel == ".." {
-				return nil, nil, fmt.Errorf("file path %q is outside workspace directory %q", filePath, absWorkspace)
-			}
-		}
 		targetFileDir = filepath.Dir(filePath)
 
 		if text == "" {

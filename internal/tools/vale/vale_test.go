@@ -756,20 +756,31 @@ func TestMaskHugoShortcodesForVale(t *testing.T) {
 }
 
 func TestValeP1Fixes(t *testing.T) {
-	t.Run("VALE-01 Workspace containment error", func(t *testing.T) {
+	t.Run("VALE-01 Absolute path outside WorkspaceDir is allowed", func(t *testing.T) {
 		wsDir := t.TempDir()
-		outsideFile := filepath.Join(t.TempDir(), "secret.md")
-		if err := os.WriteFile(outsideFile, []byte("secret content"), 0644); err != nil {
+		worktreeDir := filepath.Join(t.TempDir(), ".gemini", "antigravity", "worktrees", "proj", "branch")
+		if err := os.MkdirAll(worktreeDir, 0o755); err != nil {
+			t.Fatalf("failed to create worktree dir: %v", err)
+		}
+		outsideFile := filepath.Join(worktreeDir, "README.md")
+		if err := os.WriteFile(outsideFile, []byte("# Hello\n\nThis is a plain sentence.\n"), 0644); err != nil {
 			t.Fatalf("failed to write outside file: %v", err)
 		}
-
-		cfg := Config{WorkspaceDir: wsDir}
-		_, err := Analyze(context.Background(), ValeParams{Path: outsideFile}, cfg)
-		if err == nil {
-			t.Fatal("expected error for path outside workspace directory, got nil")
+		if err := os.WriteFile(filepath.Join(wsDir, ".vale.ini"), []byte("StylesPath = styles\nMinAlertLevel = suggestion\n"), 0644); err != nil {
+			t.Fatalf("failed to write .vale.ini: %v", err)
 		}
-		if !strings.Contains(err.Error(), "outside workspace directory") {
-			t.Errorf("expected 'outside workspace directory' error, got %v", err)
+		if err := os.MkdirAll(filepath.Join(wsDir, "styles"), 0o755); err != nil {
+			t.Fatalf("failed to create styles dir: %v", err)
+		}
+
+		fakeVale := createFakeValeBinary(t)
+		cfg := Config{WorkspaceDir: wsDir, ValeBinPath: fakeVale}
+		res, err := Analyze(context.Background(), ValeParams{Path: outsideFile}, cfg)
+		if err != nil {
+			t.Fatalf("expected absolute path outside workspace directory to be allowed, got error: %v", err)
+		}
+		if res == nil {
+			t.Fatal("expected non-nil ValeResult")
 		}
 	})
 
