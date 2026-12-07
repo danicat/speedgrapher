@@ -9,7 +9,7 @@ metadata:
   category: writing
   tags: "readability, copyediting, editing, jargon, style, grammar, prose"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.16.3"
+  version: "0.16.4"
 ---
 
 # Readability: jargon mitigation, deslopification & copyediting
