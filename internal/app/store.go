@@ -27,17 +27,12 @@ import (
 	"time"
 )
 
-const maxRecentFiles = 10
-
-// UIState stores persistent side-pane preferences and last opened paths in PLUGIN_DATA.
+// UIState stores persistent Layer 3 personal UI preferences in ${PLUGIN_DATA}/preferences.json.
 type UIState struct {
-	LastFile          string   `json:"lastFile"`
-	LastWorkspace     string   `json:"lastWorkspace"`
-	RecentFiles       []string `json:"recentFiles"`
 	StudioMode        string   `json:"studioMode"`
 	ActiveLenses      []string `json:"activeLenses"`
-	DocType           string   `json:"docType"`
-	Keyword           string   `json:"keyword"`
+	DocType           string   `json:"docType,omitempty"`
+	Keyword           string   `json:"keyword,omitempty"`
 	ThemeMode         string   `json:"themeMode"`
 	IncludeLineRanges *bool    `json:"includeLineRanges,omitempty"`
 }
@@ -52,17 +47,23 @@ type WorkspaceConfig struct {
 	Keyword       string `json:"keyword,omitempty"`
 }
 
-// AISettings represents effective Layer 1 (host env/ADC) + Layer 2 (workspace model override) AI config.
+// AISettings represents effective Layer 1 (host env / ${PLUGIN_DATA}/.env / ADC) + Layer 2 (workspace model override) AI config.
 // Auth credentials are never persisted from the MCP App iframe.
 type AISettings struct {
-	AuthMode      string `json:"authMode"`
-	APIKey        string `json:"-"`
-	Project       string `json:"project"`
-	Location      string `json:"location"`
-	DefaultModel  string `json:"defaultModel"`
-	ModelOverride string `json:"modelOverride,omitempty"`
-	Model         string `json:"model"`
-	ThinkingLevel string `json:"thinkingLevel"`
+	AuthMode         string `json:"authMode"`
+	APIKey           string `json:"-"`
+	APIKeySource     string `json:"-"`
+	Project          string `json:"project"`
+	ProjectSource    string `json:"-"`
+	Location         string `json:"location"`
+	DefaultModel     string `json:"defaultModel"`
+	ModelOverride    string `json:"modelOverride,omitempty"`
+	Model            string `json:"model"`
+	ThinkingLevel    string `json:"thinkingLevel"`
+	EnvPath          string `json:"envPath"`
+	CredentialSource string `json:"credentialSource"`
+	ExplicitBackend  string `json:"-"` // "gemini_enterprise" | "gemini_api" | ""
+	DotEnvExists     bool   `json:"-"`
 }
 
 type baselineRecord struct {
@@ -97,8 +98,13 @@ func (s *Store) stateDir() string {
 	return filepath.Join(s.dataDir, "studio-state")
 }
 
-func (s *Store) uiStatePath() string {
-	return filepath.Join(s.stateDir(), "ui-state.json")
+// EnvFilePath returns the Layer 1 plugin credential file path (${PLUGIN_DATA}/.env).
+func (s *Store) EnvFilePath() string {
+	return filepath.Join(s.dataDir, ".env")
+}
+
+func (s *Store) preferencesPath() string {
+	return filepath.Join(s.dataDir, "preferences.json")
 }
 
 func (s *Store) workspacesDir() string {
@@ -106,8 +112,11 @@ func (s *Store) workspacesDir() string {
 }
 
 func (s *Store) workspaceConfigPath(workspaceDir string) string {
-	cleaned := filepath.Clean(strings.TrimSpace(workspaceDir))
-	sum := sha256.Sum256([]byte(cleaned))
+	_, repoIdentity := detectGitWorktree(workspaceDir)
+	if repoIdentity == "" {
+		repoIdentity = filepath.Clean(strings.TrimSpace(workspaceDir))
+	}
+	sum := sha256.Sum256([]byte(repoIdentity))
 	return filepath.Join(s.workspacesDir(), hex.EncodeToString(sum[:16])+".json")
 }
 
@@ -134,12 +143,11 @@ func defaultUIState() UIState {
 		StudioMode:        "reader",
 		ActiveLenses:      []string{"heatmap", "slop", "vale"},
 		DocType:           "auto",
-		RecentFiles:       []string{},
 		IncludeLineRanges: &t,
 	}
 }
 
-// LoadUIState reads persisted UI state, returning defaults when no file exists yet.
+// LoadUIState reads persisted Layer 3 UI preferences from ${PLUGIN_DATA}/preferences.json.
 func (s *Store) LoadUIState() (UIState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -148,16 +156,16 @@ func (s *Store) LoadUIState() (UIState, error) {
 
 func (s *Store) loadUIStateLocked() (UIState, error) {
 	def := defaultUIState()
-	data, err := os.ReadFile(s.uiStatePath())
+	data, err := os.ReadFile(s.preferencesPath())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return def, nil
 		}
-		return def, fmt.Errorf("failed to read UI state (%s): %w", s.uiStatePath(), err)
+		return def, fmt.Errorf("failed to read UI preferences (%s): %w", s.preferencesPath(), err)
 	}
 	var st UIState
 	if err := json.Unmarshal(data, &st); err != nil {
-		return def, fmt.Errorf("failed to parse UI state (%s): %w", s.uiStatePath(), err)
+		return def, fmt.Errorf("failed to parse UI preferences (%s): %w", s.preferencesPath(), err)
 	}
 	if st.StudioMode == "" {
 		st.StudioMode = def.StudioMode
@@ -168,9 +176,6 @@ func (s *Store) loadUIStateLocked() (UIState, error) {
 	if st.DocType == "" {
 		st.DocType = def.DocType
 	}
-	if st.RecentFiles == nil {
-		st.RecentFiles = []string{}
-	}
 	if st.IncludeLineRanges == nil {
 		t := true
 		st.IncludeLineRanges = &t
@@ -178,7 +183,7 @@ func (s *Store) loadUIStateLocked() (UIState, error) {
 	return st, nil
 }
 
-// SaveUIState writes UIState atomically with 0600 permissions.
+// SaveUIState writes Layer 3 UI preferences atomically to ${PLUGIN_DATA}/preferences.json with 0600 permissions.
 func (s *Store) SaveUIState(st UIState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -186,45 +191,237 @@ func (s *Store) SaveUIState(st UIState) error {
 }
 
 func (s *Store) saveUIStateLocked(st UIState) error {
-	if st.RecentFiles == nil {
-		st.RecentFiles = []string{}
-	}
-	if err := os.MkdirAll(s.stateDir(), 0700); err != nil {
+	if err := os.MkdirAll(s.dataDir, 0700); err != nil {
 		return err
 	}
-	return writeJSONFile0600(s.uiStatePath(), st)
+	return writeJSONFile0600(s.preferencesPath(), st)
 }
 
-// RecordOpenedFile updates LastFile, LastWorkspace (when provided), and RecentFiles.
-func (s *Store) RecordOpenedFile(canonicalPath, workspaceDir string) (UIState, error) {
+const dotEnvTemplate = `# Speedgrapher Layer 1 AI credentials (mode 0600).
+# Process environment variables take precedence over values in this file.
+#
+# Option A: Gemini API key
+# GEMINI_API_KEY=
+#
+# Option B: Google Cloud Vertex AI (with gcloud auth application-default login)
+# GOOGLE_GENAI_USE_ENTERPRISE=true
+# GOOGLE_CLOUD_PROJECT=
+# GOOGLE_CLOUD_LOCATION=global
+#
+# Optional defaults:
+# SPEEDGRAPHER_GEMINI_MODEL=gemini-4-hydrogen
+# SPEEDGRAPHER_THINKING_LEVEL=LOW
+`
+
+// EnsureDotEnvTemplate ensures ${PLUGIN_DATA}/.env exists with owner-only 0600 permissions.
+func (s *Store) EnsureDotEnvTemplate() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	st, err := s.loadUIStateLocked()
-	if err != nil {
-		return st, err
+	if err := os.MkdirAll(s.dataDir, 0700); err != nil {
+		return "", fmt.Errorf("failed to create plugin data directory %q: %w", s.dataDir, err)
 	}
-	if canonicalPath != "" {
-		st.LastFile = canonicalPath
-		recent := make([]string, 0, maxRecentFiles)
-		recent = append(recent, canonicalPath)
-		for _, prev := range st.RecentFiles {
-			if prev != "" && prev != canonicalPath {
-				recent = append(recent, prev)
-				if len(recent) >= maxRecentFiles {
-					break
-				}
+	envPath := s.EnvFilePath()
+	f, err := os.OpenFile(envPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return envPath, nil
+		}
+		return "", fmt.Errorf("failed to create %q: %w", envPath, err)
+	}
+	_, writeErr := f.WriteString(dotEnvTemplate)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return "", fmt.Errorf("failed to write template %q: %w", envPath, writeErr)
+	}
+	if closeErr != nil {
+		return "", fmt.Errorf("failed to close %q: %w", envPath, closeErr)
+	}
+	return envPath, nil
+}
+
+func parseDotEnv(raw string) map[string]string {
+	values := make(map[string]string)
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "export ") {
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "export "))
+		}
+		k, v, ok := strings.Cut(trimmed, "=")
+		if !ok {
+			continue
+		}
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		val := strings.TrimSpace(v)
+		if len(val) >= 2 {
+			if (val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'') {
+				val = val[1 : len(val)-1]
 			}
 		}
-		st.RecentFiles = recent
+		values[key] = val
 	}
-	if workspaceDir != "" {
-		st.LastWorkspace = workspaceDir
+	return values
+}
+
+// managedAuthEnvVars are cleared and re-loaded from ${PLUGIN_DATA}/.env on ReloadDotEnv.
+var managedAuthEnvVars = []string{
+	"GOOGLE_GENAI_USE_ENTERPRISE",
+	"GOOGLE_GENAI_USE_VERTEXAI",
+	"GOOGLE_CLOUD_PROJECT",
+	"GOOGLE_CLOUD_LOCATION",
+	"GOOGLE_CLOUD_REGION",
+	"GOOGLE_API_KEY",
+	"GEMINI_API_KEY",
+}
+
+// ReloadDotEnv clears all managed auth env vars and re-parses ${PLUGIN_DATA}/.env
+// so switching backends or removing keys hot-reloads cleanly without restarting the server.
+func (s *Store) ReloadDotEnv() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reloadDotEnvLocked()
+}
+
+func (s *Store) reloadDotEnvLocked() error {
+	for _, k := range managedAuthEnvVars {
+		_ = os.Unsetenv(k)
 	}
-	if err := s.saveUIStateLocked(st); err != nil {
-		return st, err
+	data, err := os.ReadFile(s.EnvFilePath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("failed to read %s: %w", s.EnvFilePath(), err)
 	}
-	return st, nil
+	for k, v := range parseDotEnv(string(data)) {
+		_ = os.Setenv(k, v)
+	}
+	return nil
+}
+
+// InitDotEnvTemplate creates ${PLUGIN_DATA}/.env (mode 0600) with a documented template if absent.
+func (s *Store) InitDotEnvTemplate() (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	envPath := s.EnvFilePath()
+	if _, err := os.Stat(envPath); err == nil {
+		return envPath, false, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return envPath, false, err
+	}
+	tmpl := strings.Join([]string{
+		"# Speedgrapher AI credentials (mode 0600)",
+		"#",
+		"# Option 1: Gemini Developer API (API key)",
+		"# GOOGLE_GENAI_USE_ENTERPRISE=false",
+		"# GEMINI_API_KEY=",
+		"#",
+		"# Option 2: Gemini Enterprise / Vertex AI (gcloud Application Default Credentials)",
+		"# GOOGLE_GENAI_USE_ENTERPRISE=true",
+		"# GOOGLE_CLOUD_PROJECT=",
+		"# GOOGLE_CLOUD_LOCATION=global",
+		"",
+	}, "\n")
+	if err := writeTextFile0600(envPath, tmpl); err != nil {
+		return envPath, false, err
+	}
+	return envPath, true, nil
+}
+
+// WriteEnterpriseDotEnv writes Gemini Enterprise / Vertex AI config to ${PLUGIN_DATA}/.env (mode 0600)
+// and reloads managed auth env vars in-process.
+func (s *Store) WriteEnterpriseDotEnv(project, location string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	proj := strings.TrimSpace(project)
+	if proj == "" {
+		return fmt.Errorf("Google Cloud project ID is required")
+	}
+	loc := firstNonEmpty(strings.TrimSpace(location), defaultVertexLocation)
+	if !vertexLocationRe.MatchString(loc) {
+		return fmt.Errorf("invalid Google Cloud location %q (expected 'global' or a region like 'us-central1')", loc)
+	}
+
+	existing := s.loadDotEnvLocked()
+	var lines []string
+	lines = append(lines,
+		"# Speedgrapher AI credentials (mode 0600)",
+		"GOOGLE_GENAI_USE_ENTERPRISE=true",
+		fmt.Sprintf("GOOGLE_CLOUD_PROJECT=%s", proj),
+		fmt.Sprintf("GOOGLE_CLOUD_LOCATION=%s", loc),
+	)
+	for _, extraKey := range []string{"SPEEDGRAPHER_GEMINI_MODEL", "SPEEDGRAPHER_THINKING_LEVEL"} {
+		if v := strings.TrimSpace(existing[extraKey]); v != "" {
+			lines = append(lines, fmt.Sprintf("%s=%s", extraKey, v))
+		}
+	}
+	lines = append(lines, "")
+	if err := writeTextFile0600(s.EnvFilePath(), strings.Join(lines, "\n")); err != nil {
+		return err
+	}
+	return s.reloadDotEnvLocked()
+}
+
+// WriteAPIKeyDotEnv writes Gemini Developer API key config to ${PLUGIN_DATA}/.env (mode 0600)
+// and reloads managed auth env vars in-process. Used by the native CLI (`speedgrapher setup auth`).
+func (s *Store) WriteAPIKeyDotEnv(keyName, apiKey string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := strings.TrimSpace(apiKey)
+	if key == "" {
+		return fmt.Errorf("API key cannot be empty")
+	}
+	varName := strings.ToUpper(strings.TrimSpace(keyName))
+	if varName != "GEMINI_API_KEY" && varName != "GOOGLE_API_KEY" {
+		return fmt.Errorf("unsupported secret key %q (expected GEMINI_API_KEY or GOOGLE_API_KEY)", keyName)
+	}
+	existing := s.loadDotEnvLocked()
+	var lines []string
+	lines = append(lines,
+		"# Speedgrapher AI credentials (mode 0600)",
+		"GOOGLE_GENAI_USE_ENTERPRISE=false",
+		fmt.Sprintf("%s=%s", varName, key),
+	)
+	for _, extraKey := range []string{"SPEEDGRAPHER_GEMINI_MODEL", "SPEEDGRAPHER_THINKING_LEVEL"} {
+		if v := strings.TrimSpace(existing[extraKey]); v != "" {
+			lines = append(lines, fmt.Sprintf("%s=%s", extraKey, v))
+		}
+	}
+	lines = append(lines, "")
+	if err := writeTextFile0600(s.EnvFilePath(), strings.Join(lines, "\n")); err != nil {
+		return err
+	}
+	return s.reloadDotEnvLocked()
+}
+
+func writeTextFile0600(path, content string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(content), 0600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0600); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
+func (s *Store) loadDotEnvLocked() map[string]string {
+	data, err := os.ReadFile(s.EnvFilePath())
+	if err != nil {
+		return nil
+	}
+	return parseDotEnv(string(data))
 }
 
 // LoadWorkspaceConfig reads Layer 2 per-workspace overrides for workspaceDir.
@@ -281,24 +478,50 @@ func (s *Store) LoadAISettings() (AISettings, error) {
 	return s.LoadAISettingsForWorkspace("")
 }
 
-// LoadAISettingsForWorkspace resolves Layer 1 host env/ADC auth + Layer 2 per-workspace model override.
+// LoadAISettingsForWorkspace resolves Layer 1 (process env > ${PLUGIN_DATA}/.env > ADC) + Layer 2 per-repo model override.
 func (s *Store) LoadAISettingsForWorkspace(workspaceDir string) (AISettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	envAPIKey := firstNonEmpty(os.Getenv("GEMINI_API_KEY"), os.Getenv("GOOGLE_API_KEY"))
-	envProject := firstNonEmpty(os.Getenv("GOOGLE_CLOUD_PROJECT"), os.Getenv("GCP_PROJECT"))
-	envLocation := firstNonEmpty(os.Getenv("GOOGLE_CLOUD_LOCATION"), defaultVertexLocation)
-	envModel := firstNonEmpty(os.Getenv("SPEEDGRAPHER_GEMINI_MODEL"), defaultGeminiModel)
-	envThinking := normalizeThinkingLevel(firstNonEmpty(os.Getenv("SPEEDGRAPHER_THINKING_LEVEL"), defaultThinkingLevel))
-	useEnterprise := strings.EqualFold(strings.TrimSpace(os.Getenv("GOOGLE_GENAI_USE_ENTERPRISE")), "true") ||
-		strings.TrimSpace(os.Getenv("GOOGLE_GENAI_USE_ENTERPRISE")) == "1" ||
-		strings.EqualFold(strings.TrimSpace(os.Getenv("GOOGLE_GENAI_USE_VERTEXAI")), "true") ||
-		strings.TrimSpace(os.Getenv("GOOGLE_GENAI_USE_VERTEXAI")) == "1"
+	dotEnv := s.loadDotEnvLocked()
+	dotEnvExists := dotEnv != nil
+	envPath := s.EnvFilePath()
+	lookup := func(keys ...string) (string, string) {
+		for _, k := range keys {
+			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+				return v, "process env"
+			}
+		}
+		for _, k := range keys {
+			if v := strings.TrimSpace(dotEnv[k]); v != "" {
+				return v, envPath
+			}
+		}
+		return "", ""
+	}
 
+	envAPIKey, apiKeySource := lookup("GEMINI_API_KEY", "GOOGLE_API_KEY")
+	envProject, projectSource := lookup("GOOGLE_CLOUD_PROJECT", "GCP_PROJECT")
+	envLocation, _ := lookup("GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_REGION")
+	envLocation = firstNonEmpty(envLocation, defaultVertexLocation)
+	envModel, _ := lookup("SPEEDGRAPHER_GEMINI_MODEL")
+	envModel = firstNonEmpty(envModel, defaultGeminiModel)
+	envThinkingRaw, _ := lookup("SPEEDGRAPHER_THINKING_LEVEL")
+	envThinking := normalizeThinkingLevel(firstNonEmpty(envThinkingRaw, defaultThinkingLevel))
+	enterpriseRaw, _ := lookup("GOOGLE_GENAI_USE_ENTERPRISE", "GOOGLE_GENAI_USE_VERTEXAI")
+	explicitBackend := ""
 	authMode := "vertex"
-	if !useEnterprise && envAPIKey != "" && envProject == "" {
+	switch strings.ToLower(strings.TrimSpace(enterpriseRaw)) {
+	case "true", "1":
+		explicitBackend = "gemini_enterprise"
+		authMode = "vertex"
+	case "false", "0":
+		explicitBackend = "gemini_api"
 		authMode = "apikey"
+	default:
+		if envAPIKey != "" && envProject == "" {
+			authMode = "apikey"
+		}
 	}
 
 	wsCfg, _ := s.loadWorkspaceConfigLocked(workspaceDir)
@@ -307,14 +530,19 @@ func (s *Store) LoadAISettingsForWorkspace(workspaceDir string) (AISettings, err
 	effectiveThinking := normalizeThinkingLevel(firstNonEmpty(wsCfg.ThinkingLevel, envThinking, defaultThinkingLevel))
 
 	return AISettings{
-		AuthMode:      authMode,
-		APIKey:        envAPIKey,
-		Project:       envProject,
-		Location:      envLocation,
-		DefaultModel:  envModel,
-		ModelOverride: modelOverride,
-		Model:         effectiveModel,
-		ThinkingLevel: effectiveThinking,
+		AuthMode:        authMode,
+		APIKey:          envAPIKey,
+		APIKeySource:    apiKeySource,
+		Project:         envProject,
+		ProjectSource:   projectSource,
+		Location:        envLocation,
+		DefaultModel:    envModel,
+		ModelOverride:   modelOverride,
+		Model:           effectiveModel,
+		ThinkingLevel:   effectiveThinking,
+		EnvPath:         envPath,
+		ExplicitBackend: explicitBackend,
+		DotEnvExists:    dotEnvExists,
 	}, nil
 }
 

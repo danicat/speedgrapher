@@ -57,6 +57,7 @@ export function formatAgentEnvelope({
   contextType = 'Document Pointer',
   note = '',
   filePath = '',
+  worktree = null,
   resourceUri = '',
   target = '',
   contextLines = [],
@@ -72,6 +73,12 @@ export function formatAgentEnvelope({
   const meta = [];
   const cleanFile = sanitizePlainTextSegment(filePath, 500);
   meta.push(`File: ${cleanFile || 'unsaved draft in Speedgrapher'}`);
+  if (worktree?.isLinked && worktree?.branch) {
+    const cleanBranch = sanitizePlainTextSegment(worktree.branch, 120);
+    if (cleanBranch) {
+      meta.push(`Worktree: ${cleanBranch} (linked)`);
+    }
+  }
   if (resourceUri) {
     meta.push(`Resource: ${sanitizePlainTextSegment(resourceUri, 500)}`);
   }
@@ -103,6 +110,7 @@ export function formatAgentEnvelope({
  */
 export function buildSpeedgrapherEnvelope({
   filePath = '',
+  worktree = null,
   note = '',
   includeLineRanges = true,
   includeReviewNotes = false,
@@ -159,6 +167,7 @@ export function buildSpeedgrapherEnvelope({
     contextType,
     note,
     filePath,
+    worktree,
     target,
     contextLines,
   });

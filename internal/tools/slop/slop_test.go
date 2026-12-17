@@ -513,4 +513,21 @@ func TestSlopFixes_P1(t *testing.T) {
 			t.Errorf("expected CLI double dash flags to not trigger structural cliché score, got %f", res.StructuralCliches.Score)
 		}
 	})
+
+	t.Run("SLOP-05 Standard engineering nouns and blockquotes are not flagged", func(t *testing.T) {
+		text := "The test harness runs deterministic procedural checks across the Go framework ecosystem without dynamic boilerplate or extra capabilities.\n\n> We must delve into this tapestry and leverage seamless synergy at the end of the day."
+		res := Calculate(text)
+		if len(res.Findings) != 0 {
+			t.Errorf("expected 0 findings for engineering nouns and verbatim blockquotes, got %+v", res.Findings)
+		}
+	})
+
+	t.Run("SLOP-06 At the end of the day does not suggest filler word ultimately", func(t *testing.T) {
+		res := Calculate("At the end of the day, the queue drained cleanly.")
+		for _, f := range res.Findings {
+			if strings.EqualFold(f.Suggestion, "ultimately") {
+				t.Errorf("unexpected filler self-loop suggestion %q on finding %+v", f.Suggestion, f)
+			}
+		}
+	})
 }

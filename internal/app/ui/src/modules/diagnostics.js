@@ -874,29 +874,26 @@ export function computeBlockDiagnostics(block, blockIdx) {
   let healthScore = 100;
   healthScore -= slopCount * 10;
   healthScore -= valeErrorCount * 8;
-  healthScore -= valeWarnCount * 5;
-  healthScore -= valeInfoCount * 3;
   healthScore -= fogSpanCount * 8;
-  healthScore -= Math.min(18, complexWordSpans * 2.5);
-  if (effectiveFog > 14) {
-    healthScore -= (effectiveFog - 14) * 2.2;
+  if (effectiveFog > 16) {
+    healthScore -= (effectiveFog - 16) * 2.2;
   }
   healthScore = Math.max(0, Math.min(100, Math.round(healthScore)));
 
   const totalIssues = valeCount + slopCount + fogAlertCount;
 
   let health = 'clean';
-  if (totalIssues === 0 && (effectiveFog === 0 || effectiveFog <= 14.5)) {
+  if (valeErrorCount === 0 && slopCount === 0 && fogSpanCount === 0 && (effectiveFog === 0 || effectiveFog <= 16)) {
     health = 'pristine';
-  } else if (healthScore >= 88 && effectiveFog <= 15) {
+  } else if (healthScore >= 88 && effectiveFog <= 16.5) {
     health = 'clean';
-  } else if (healthScore >= 76 && effectiveFog <= 16.5) {
+  } else if (healthScore >= 76 && effectiveFog <= 18) {
     health = 'mild';
-  } else if (healthScore >= 64 && effectiveFog <= 18) {
+  } else if (healthScore >= 64 && effectiveFog <= 19.5) {
     health = 'fair';
-  } else if (healthScore >= 50 && effectiveFog <= 20) {
+  } else if (healthScore >= 50 && effectiveFog <= 21) {
     health = 'warn';
-  } else if (healthScore >= 36 && effectiveFog <= 22) {
+  } else if (healthScore >= 36 && effectiveFog <= 23) {
     health = 'high';
   } else {
     health = 'bad';
@@ -905,7 +902,7 @@ export function computeBlockDiagnostics(block, blockIdx) {
   let status = 'clean';
   if (health === 'bad' || health === 'high' || valeErrorCount > 0) {
     status = 'error';
-  } else if (health === 'warn' || health === 'fair' || totalIssues > 0 || effectiveFog > 15) {
+  } else if (health === 'warn' || health === 'fair' || slopCount > 0 || effectiveFog > 16) {
     status = 'warn';
   }
 

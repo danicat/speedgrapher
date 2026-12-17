@@ -37,12 +37,12 @@ var (
 		"unleash", "unprecedented", "game-changing", "revolutionary", "supercharge",
 		"unlock", "groundbreaking", "disruptive", "pioneering", "stellar", "killer feature",
 		"powerhouse", "synergy", "holistic", "leverage", "robust", "transformative",
-		"seamless", "cutting-edge", "next-gen", "paramount", "optimal", "dynamic",
+		"seamless", "cutting-edge", "next-gen", "paramount", "optimal",
 		"proactive", "accelerator", "bleeding edge", "invaluable", "scarce",
-		"boilerplate", "wired up", "strategic", "real-world", "capabilities",
-		"specialised", "procedural", "deterministic", "rigorous", "relentless",
+		"wired up", "strategic", "real-world",
+		"specialised", "rigorous", "relentless",
 		"quietly", "deeply", "fundamentally", "remarkably", "arguably",
-		"certainly", "utilize", "streamline", "harness", "ecosystem", "framework",
+		"certainly", "utilize", "streamline",
 		"multifaceted", "ever-evolving", "fast-paced", "pivotal", "indelible", "transcendent",
 	}
 
@@ -71,9 +71,6 @@ var (
 		`leverag(?:e|es|ed|ing)`,
 		`utiliz(?:e|es|ed|ing)`,
 		`streamlin(?:e|es|ed|ing)`,
-		`harness(?:es|ed|ing)?`,
-		`ecosystems?`,
-		`frameworks?`,
 		`accelerators?`,
 		`underscor(?:e|es|ed|ing)`,
 		`showcas(?:e|es|ed|ing)`,
@@ -189,10 +186,6 @@ var (
 		"streamlines":    "simplifies",
 		"streamlined":    "simplified",
 		"streamlining":   "simplifying",
-		"harness":        "use",
-		"harnesses":      "uses",
-		"harnessed":      "used",
-		"harnessing":     "using",
 		"paradigm":       "model",
 		"paradigms":      "models",
 		"landscape":      "field",
@@ -207,8 +200,6 @@ var (
 		"holistic":       "complete",
 		"paramount":      "critical",
 		"invaluable":     "useful",
-		"capabilities":   "features",
-		"deterministic":  "predictable",
 		"rigorous":       "strict",
 		"unleash":        "enable",
 		"unleashes":      "enables",
@@ -284,7 +275,7 @@ var (
 		"lets unpack":           "",
 		"let's explore":         "",
 		"lets explore":          "",
-		"at the end of the day": "ultimately",
+		"at the end of the day": "",
 		"a crucial aspect":      "a key part",
 	}
 )
@@ -532,7 +523,8 @@ func extractFindings(rawText string) []SlopFinding {
 
 	for idx, rawLine := range maskedLines {
 		lineNum := idx + 1
-		if strings.TrimSpace(rawLine) == "" {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" || strings.HasPrefix(trimmed, ">") {
 			continue
 		}
 
@@ -702,8 +694,14 @@ func computeParagraphSlop(rawText string, findings []SlopFinding) ([]ParagraphSl
 
 // Calculate computes the AI slop score for the given text.
 func Calculate(rawText string) SlopResult {
-	// Strip HTML comments, frontmatter (YAML/TOML), code blocks, horizontal rules, markdown tables, and markdown links
-	text := strings.Join(fog.MaskNonProseLines(rawText), "\n")
+	// Strip HTML comments, frontmatter (YAML/TOML), code blocks, horizontal rules, markdown tables, verbatim blockquotes, and markdown links
+	maskedLines := fog.MaskNonProseLines(rawText)
+	for i, line := range maskedLines {
+		if strings.HasPrefix(strings.TrimSpace(line), ">") {
+			maskedLines[i] = ""
+		}
+	}
+	text := strings.Join(maskedLines, "\n")
 	text = mdHugoImageRegex.ReplaceAllString(text, "$1")
 	text = mdHugoLinkRegex.ReplaceAllString(text, "$1")
 	text = mdImageRegex.ReplaceAllString(text, "$1")

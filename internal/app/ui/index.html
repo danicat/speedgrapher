@@ -77,7 +77,15 @@
         <span class="app-wordmark">Speedgrapher</span>
         <button id="active-file-pill" class="bare-file-pill" type="button" aria-expanded="false" aria-controls="file-browser-drawer" data-tip="Switch or open Markdown file" data-kbd="⌘O" data-axis="bottom">
           <span id="sync-dot" class="status-dot" data-state="idle" aria-hidden="true"></span>
-          <span id="active-file-label">Open file…</span>
+          <span id="active-file-label">Connect Workspace</span>
+        </button>
+        <button id="worktree-branch-cue" class="studio-icon-btn worktree-branch-cue hidden" hidden type="button" aria-label="Linked worktree" data-tip="" data-axis="bottom">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="6" y1="3" x2="6" y2="15"/>
+            <circle cx="18" cy="6" r="3"/>
+            <circle cx="6" cy="18" r="3"/>
+            <path d="M18 9a9 9 0 0 1-9 9"/>
+          </svg>
         </button>
       </div>
 
@@ -240,9 +248,8 @@
       <!-- Inline Collapsible Drawer 1: File Switcher / New / Save As -->
       <section id="file-browser-drawer" class="inline-drawer hidden" hidden aria-label="Open or save Markdown file">
         <div class="inline-drawer-head">
-          <div class="fb-roots-bar" role="group" aria-label="Quick locations">
+          <div class="fb-roots-bar" role="group" aria-label="Workspace root">
             <button id="fb-root-workspace" class="fb-root-pill" type="button">Workspace</button>
-            <button id="fb-root-home" class="fb-root-pill" type="button">Home</button>
           </div>
           <div class="inline-drawer-actions">
             <button id="btn-new-file" class="m3-btn m3-btn-tonal" type="button" data-tip="New draft" data-kbd="⌘N" data-axis="bottom">New</button>
@@ -266,7 +273,7 @@
           <div id="fb-current-dir" class="fb-current-dir"></div>
         </div>
         <div class="fb-input-row">
-          <input id="fb-filter-input" class="fb-filter-input" type="text" placeholder="Filter folder or paste file path + Enter…" autocomplete="off" spellcheck="false" />
+          <input id="fb-filter-input" class="fb-filter-input" type="text" placeholder="Filter files in this folder…" autocomplete="off" spellcheck="false" />
         </div>
         <div id="fb-entry-list" class="fb-entry-list" role="listbox" aria-label="Directory contents"></div>
       </section>
@@ -517,8 +524,24 @@
 
       <!-- Scrollable Main Document Stage -->
       <main id="canvas-scroll" class="canvas-viewport">
+        <!-- Unbound Workspace Card (shown on {} launch until workspace is bound) -->
+        <div id="canvas-unbound" class="empty-state-card hidden" hidden>
+          <div class="empty-state-icon" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4.5l2 2.5H19a2 2 0 0 1 2 2Z"/>
+            </svg>
+          </div>
+          <h2>Connect Workspace</h2>
+          <p id="unbound-subtitle">Connect Speedgrapher to this conversation's active workspace to browse and edit Markdown files.</p>
+          <div id="unbound-actions" class="empty-state-actions">
+            <button id="btn-connect-workspace" class="m3-btn m3-btn-primary" type="button">Connect Workspace</button>
+          </div>
+          <p id="unbound-no-chat-msg" class="unbound-note hidden" hidden>Ask the agent in chat to open your project in Speedgrapher.</p>
+          <p id="unbound-status-msg" class="unbound-note hidden" hidden role="status" aria-live="polite"></p>
+        </div>
+
         <!-- Empty State Card -->
-        <div id="canvas-empty" class="empty-state-card">
+        <div id="canvas-empty" class="empty-state-card hidden" hidden>
           <div class="empty-state-icon" aria-hidden="true">
             <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M4 19.5V5a2 2 0 0 1 2-2h9.5L20 7.5V19a2 2 0 0 1-2 2H6a2 2 0 0 1-2-1.5Z"/>
@@ -548,15 +571,11 @@
 
         <!-- Full-Document Raw Markdown Editor Sheet (Raw Mode) -->
         <div id="raw-editor-wrap" class="document-sheet raw-editor-sheet hidden" hidden aria-label="Raw Markdown Source Editor">
-          <div class="raw-editor-header">
-            <span id="raw-line-count-badge" class="cmd-row-badge">0 lines</span>
-          </div>
           <textarea id="raw-markdown-editor" class="raw-markdown-textarea" spellcheck="true" placeholder="Write raw Markdown here…"></textarea>
         </div>
 
         <div id="sheet-footer" class="sheet-meta-footer hidden" hidden>
           <span id="word-count-badge">0 words</span>
-          <span id="footer-mode-badge">Reader Mode</span>
         </div>
       </main>
     </div>
@@ -654,15 +673,15 @@
         </header>
 
         <div class="settings-dialog-body">
-          <!-- Section 1: Layer 1 AI Connection (Strictly Read-Only) -->
+          <!-- Section 1: AI Authentication -->
           <section class="settings-section" aria-labelledby="settings-sec-env">
             <div class="settings-section-head">
-              <h3 id="settings-sec-env">AI Connection (Read-Only)</h3>
+              <h3 id="settings-sec-env">AI Authentication</h3>
               <span id="settings-status-badge" class="settings-status-pill">Checking…</span>
             </div>
-            <div class="settings-ro-card">
+            <div id="settings-ai-summary-card" class="settings-ro-card">
               <div class="settings-ro-row">
-                <span class="settings-ro-label">Sign-in method</span>
+                <span class="settings-ro-label">Backend</span>
                 <span id="settings-ro-provider" class="settings-ro-value">—</span>
               </div>
               <div class="settings-ro-row">
@@ -673,9 +692,58 @@
                 <span class="settings-ro-label">Google Cloud project</span>
                 <code id="settings-ro-project" class="settings-ro-code">—</code>
               </div>
+              <div class="settings-ro-actions">
+                <button id="btn-configure-ai" class="m3-btn m3-btn-tonal" type="button">Configure AI support</button>
+              </div>
             </div>
             <p id="settings-ro-remediation" class="settings-remediation hidden" hidden></p>
-            <p class="settings-hint">API keys, Google Cloud sign-in, and default models are set in <code>mcp_config.json</code> or your terminal and cannot be changed here.</p>
+
+            <!-- 2-Tab Configure AI support view -->
+            <div id="ai-setup-screen" class="ai-setup-screen hidden" hidden>
+              <div class="ai-setup-tabs" role="tablist" aria-label="AI authentication method">
+                <button id="ai-tab-enterprise" class="ai-setup-tab active" type="button" role="tab" aria-selected="true" aria-controls="ai-panel-enterprise">Gemini Enterprise</button>
+                <button id="ai-tab-apikey" class="ai-setup-tab" type="button" role="tab" aria-selected="false" aria-controls="ai-panel-apikey">API Key</button>
+              </div>
+
+              <!-- Tab 1: Gemini Enterprise / Vertex AI -->
+              <div id="ai-panel-enterprise" class="ai-setup-panel" role="tabpanel" aria-labelledby="ai-tab-enterprise">
+                <div class="settings-field">
+                  <label class="settings-label" for="ai-setup-project">Google Cloud Project ID</label>
+                  <input id="ai-setup-project" class="settings-input" type="text" placeholder="my-gcp-project" spellcheck="false" autocomplete="off" />
+                </div>
+                <div class="settings-field">
+                  <label class="settings-label" for="ai-setup-location">Location</label>
+                  <input id="ai-setup-location" class="settings-input" type="text" value="global" placeholder="global" spellcheck="false" autocomplete="off" />
+                </div>
+                <p id="ai-setup-ent-status" class="ai-setup-status hidden" hidden role="status" aria-live="polite"></p>
+                <div class="ai-setup-actions">
+                  <button id="btn-ai-ent-save" class="m3-btn m3-btn-tonal" type="button">Save</button>
+                  <button id="btn-ai-ent-test" class="m3-btn m3-btn-tonal" type="button">Test</button>
+                  <button id="btn-ai-ent-continue" class="m3-btn m3-btn-filled" type="button" disabled>Continue</button>
+                </div>
+              </div>
+
+              <!-- Tab 2: Gemini Developer API Key (never accepts raw keys in iframe) -->
+              <div id="ai-panel-apikey" class="ai-setup-panel hidden" hidden role="tabpanel" aria-labelledby="ai-tab-apikey">
+                <div class="settings-field">
+                  <span class="settings-label">Credentials file path</span>
+                  <div class="ai-setup-path-row">
+                    <code id="ai-setup-env-path" class="settings-ro-code settings-ro-path">—</code>
+                    <button id="btn-ai-copy-env-path" class="m3-btn m3-btn-tonal" type="button">Copy path</button>
+                  </div>
+                </div>
+                <div class="settings-field">
+                  <span class="settings-label">Add these two lines to your credentials file</span>
+                  <pre class="ai-setup-snippet"><code>GOOGLE_GENAI_USE_ENTERPRISE=false
+GEMINI_API_KEY=your-api-key</code></pre>
+                </div>
+                <p id="ai-setup-api-status" class="ai-setup-status hidden" hidden role="status" aria-live="polite"></p>
+                <div class="ai-setup-actions">
+                  <button id="btn-ai-api-refresh" class="m3-btn m3-btn-tonal" type="button">Refresh</button>
+                  <button id="btn-ai-api-continue" class="m3-btn m3-btn-filled" type="button" disabled>Continue</button>
+                </div>
+              </div>
+            </div>
           </section>
 
           <hr class="settings-divider" />

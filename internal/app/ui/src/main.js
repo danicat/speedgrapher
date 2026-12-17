@@ -23,6 +23,7 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 import {
   state,
+  runtime,
   fileBrowserState,
   setHidden,
   countWordsInText,
@@ -31,10 +32,13 @@ import {
   setSyncStatus,
   showError,
   clearError,
+  showStudioToast,
+  hasMessageCapability,
 } from './modules/state.js';
 import {
   setMcpAppInstance,
   callMcpTool,
+  sendMessageToChat,
   requestHostDisplayMode,
 } from './modules/api.js';
 import {
@@ -61,6 +65,10 @@ import {
   showBlockDiagnosticPopover,
   scheduleHideLensPopover,
   hideLensPopover,
+  openAISetupView,
+  closeAISetupView,
+  setAISetupTab,
+  setAISetupStatus,
 } from './modules/popovers.js';
 import { openCommentPopoverForBlock, closeCommentPopover } from './modules/comments.js';
 import {
@@ -204,15 +212,125 @@ function renderToolInputLoading(payload) {
   }
 }
 
+function cancelWorkspaceBindWait() {
+  if (runtime.bindAbortController) {
+    runtime.bindAbortController.abort(new DOMException('Workspace bound', 'AbortError'));
+    runtime.bindAbortController = null;
+  }
+  state.connectingWorkspace = false;
+  state.bindStatusText = '';
+  state.bindStatusIsError = false;
+}
+
+function applyWorktreeInfo(wt) {
+  if (wt && typeof wt === 'object') {
+    state.worktree = {
+      isLinked: Boolean(wt.isLinked),
+      branch: String(wt.branch || ''),
+      repo: String(wt.repo || ''),
+    };
+  }
+}
+
+function generateBindToken() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function handleConnectWorkspaceClick() {
+  if (state.connectingWorkspace) return;
+  if (!hasMessageCapability()) {
+    state.bindStatusText = 'Chat messaging is unavailable here. Ask the agent in chat to open your project in Speedgrapher.';
+    state.bindStatusIsError = true;
+    renderCanvas();
+    return;
+  }
+
+  clearError();
+  const bindToken = generateBindToken();
+  const controller = new AbortController();
+  runtime.bindAbortController = controller;
+  state.connectingWorkspace = true;
+  state.bindStatusText = 'Waiting for the coding agent to connect this workspace…';
+  state.bindStatusIsError = false;
+  renderCanvas();
+
+  try {
+    const envelope = [
+      '[Speedgrapher · Connect Workspace]',
+      "Please connect Speedgrapher to this conversation's active workspace.",
+      `Context: bind_token=${bindToken}`,
+    ].join('\n');
+    await sendMessageToChat(envelope);
+
+    const maxBursts = 4;
+    for (let attempt = 0; attempt < maxBursts; attempt++) {
+      if (controller.signal.aborted || (!state.needsWorkspace && state.workspacePath)) {
+        return;
+      }
+      const res = await callMcpTool(
+        'app_wait_workspace_bind',
+        { bind_token: bindToken, timeout_ms: 12000 },
+        { timeoutMs: 18000, signal: controller.signal }
+      );
+      if (controller.signal.aborted || (!state.needsWorkspace && state.workspacePath)) {
+        return;
+      }
+      if (res?.bound && res?.workspaceDir) {
+        cancelWorkspaceBindWait();
+        state.workspacePath = res.workspaceDir;
+        state.needsWorkspace = false;
+        applyWorktreeInfo(res.worktree);
+        if (res.state && typeof res.state === 'object') {
+          applyAppStateResponse(res.state);
+        } else {
+          await loadInitialAppState();
+        }
+        return;
+      }
+    }
+
+    if (!controller.signal.aborted && (state.needsWorkspace || !state.workspacePath)) {
+      state.connectingWorkspace = false;
+      runtime.bindAbortController = null;
+      state.bindStatusText =
+        'Workspace connection timed out. Click Connect Workspace to retry, or open the Speedgrapher card in chat.';
+      state.bindStatusIsError = true;
+      renderCanvas();
+    }
+  } catch (err) {
+    if (err?.isCanceled || err?.name === 'AbortError' || controller.signal.aborted) {
+      return;
+    }
+    state.connectingWorkspace = false;
+    runtime.bindAbortController = null;
+    state.bindStatusText = `Could not connect workspace: ${err.message}. Click Connect Workspace to retry.`;
+    state.bindStatusIsError = true;
+    renderCanvas();
+  }
+}
+
 async function applyToolPayload(payload, options = {}) {
   if (!payload || typeof payload !== 'object') return;
   const seq = ++openSequence;
 
-  if (typeof payload.workspaceDir === 'string' && payload.workspaceDir) {
-    state.workspacePath = payload.workspaceDir;
-  } else if (typeof payload.workspace === 'string' && payload.workspace) {
-    state.workspacePath = payload.workspace;
+  const incomingWs =
+    (typeof payload.workspaceDir === 'string' && payload.workspaceDir) ||
+    (typeof payload.workspace === 'string' && payload.workspace) ||
+    '';
+  const wasUnbound = state.needsWorkspace || !state.workspacePath;
+
+  if (incomingWs) {
+    cancelWorkspaceBindWait();
+    state.workspacePath = incomingWs;
+    state.needsWorkspace = false;
+  } else if (payload.needsWorkspace === true && !state.workspacePath) {
+    state.needsWorkspace = true;
   }
+
+  applyWorktreeInfo(payload.worktree);
+
   if (Array.isArray(payload.recentFiles)) {
     state.recentFiles = payload.recentFiles;
   }
@@ -235,6 +353,10 @@ async function applyToolPayload(payload, options = {}) {
     setStudioMode(targetMode, { skipPersist: true });
   }
 
+  if (wasUnbound && incomingWs) {
+    await loadInitialAppState();
+  }
+
   const targetPath = String(payload.path || payload.file || '').trim();
   if (targetPath && targetPath !== state.filePath) {
     await openDocument(targetPath, {
@@ -251,73 +373,84 @@ async function applyToolPayload(payload, options = {}) {
   }
 }
 
-async function loadInitialAppState() {
-  try {
-    const res = await callMcpTool('app_get_state', {});
-    if (!res || typeof res !== 'object') return;
+function applyAppStateResponse(res) {
+  if (!res || typeof res !== 'object') return;
 
-    if (res.aiSettings) {
-      state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
+  if (res.aiSettings) {
+    state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
+  }
+  if (res.workspaceConfig) {
+    state.workspaceConfig = { ...state.workspaceConfig, ...res.workspaceConfig };
+    if (res.workspaceConfig.valeScope === 'local' || res.workspaceConfig.valeScope === 'global') {
+      state.valeRulesData.scope = res.workspaceConfig.valeScope;
     }
-    if (res.workspaceConfig) {
-      state.workspaceConfig = { ...state.workspaceConfig, ...res.workspaceConfig };
-      if (res.workspaceConfig.valeScope === 'local' || res.workspaceConfig.valeScope === 'global') {
-        state.valeRulesData.scope = res.workspaceConfig.valeScope;
-      }
-      if (res.workspaceConfig.docType && state.docType === 'auto') {
-        state.docType = res.workspaceConfig.docType;
-      }
-      if (res.workspaceConfig.keyword && !state.keyword) {
-        state.keyword = res.workspaceConfig.keyword;
-        const kwInput = document.getElementById('keyword-input');
-        if (kwInput) kwInput.value = state.keyword;
-      }
+    if (res.workspaceConfig.docType && state.docType === 'auto') {
+      state.docType = res.workspaceConfig.docType;
     }
-    if (res.workspaceDir && !state.workspacePath) {
-      state.workspacePath = res.workspaceDir;
-    }
-    if (res.homeDir) {
-      state.homeDir = res.homeDir;
-    }
-
-    const ui = res.uiState || {};
-    if (typeof ui.includeLineRanges === 'boolean') {
-      state.includeLineRanges = ui.includeLineRanges;
-    }
-    if (Array.isArray(ui.recentFiles) && state.recentFiles.length === 0) {
-      state.recentFiles = ui.recentFiles;
-    }
-    if (Array.isArray(ui.activeLenses) && ui.activeLenses.length > 0) {
-      state.activeLenses = new Set(ui.activeLenses);
-    }
-    if (ui.docType && state.docType === 'auto') {
-      state.docType = ui.docType;
-    }
-    if (ui.keyword && !state.keyword) {
-      state.keyword = ui.keyword;
+    if (res.workspaceConfig.keyword && !state.keyword) {
+      state.keyword = res.workspaceConfig.keyword;
       const kwInput = document.getElementById('keyword-input');
       if (kwInput) kwInput.value = state.keyword;
     }
-    if ((ui.themeMode === 'dark' || ui.themeMode === 'light') && !state.userToggledTheme) {
-      if (ui.themeMode !== state.hostTheme) {
-        state.userToggledTheme = true;
-        applyDocumentTheme(ui.themeMode);
-        applyThemeMode(ui.themeMode, 'user');
-      } else {
-        state.userToggledTheme = false;
-        applyDocumentTheme(state.hostTheme);
-        applyThemeMode(state.hostTheme, 'host');
-      }
-    }
-    if (ui.studioMode && openSequence === 0) {
-      setStudioMode(ui.studioMode, { skipPersist: true });
-    }
+  }
+  if (res.workspaceDir) {
+    cancelWorkspaceBindWait();
+    state.workspacePath = res.workspaceDir;
+    state.needsWorkspace = false;
+  } else if (res.needsWorkspace === true && !state.workspacePath) {
+    state.needsWorkspace = true;
+  }
+  applyWorktreeInfo(res.worktree);
+  if (res.homeDir) {
+    state.homeDir = res.homeDir;
+  }
 
-    renderSettingsPopover();
-    updateFilePickerLabel();
-    updateHeaderTelemetry();
-    renderAgentDock();
-    renderCanvas();
+  const ui = res.uiState || {};
+  if (typeof ui.includeLineRanges === 'boolean') {
+    state.includeLineRanges = ui.includeLineRanges;
+  }
+  if (Array.isArray(ui.recentFiles) && state.recentFiles.length === 0) {
+    state.recentFiles = ui.recentFiles;
+  }
+  if (Array.isArray(ui.activeLenses) && ui.activeLenses.length > 0) {
+    state.activeLenses = new Set(ui.activeLenses);
+  }
+  if (ui.docType && state.docType === 'auto') {
+    state.docType = ui.docType;
+  }
+  if (ui.keyword && !state.keyword) {
+    state.keyword = ui.keyword;
+    const kwInput = document.getElementById('keyword-input');
+    if (kwInput) kwInput.value = state.keyword;
+  }
+  if ((ui.themeMode === 'dark' || ui.themeMode === 'light') && !state.userToggledTheme) {
+    if (ui.themeMode !== state.hostTheme) {
+      state.userToggledTheme = true;
+      applyDocumentTheme(ui.themeMode);
+      applyThemeMode(ui.themeMode, 'user');
+    } else {
+      state.userToggledTheme = false;
+      applyDocumentTheme(state.hostTheme);
+      applyThemeMode(state.hostTheme, 'host');
+    }
+  }
+  if (ui.studioMode && openSequence === 0) {
+    setStudioMode(ui.studioMode, { skipPersist: true });
+  }
+
+  renderSettingsPopover();
+  updateFilePickerLabel();
+  updateHeaderTelemetry();
+  renderAgentDock();
+  renderCanvas();
+}
+
+async function loadInitialAppState() {
+  try {
+    const res = await callMcpTool('app_get_state', {
+      workspace: state.workspacePath || '',
+    });
+    applyAppStateResponse(res);
   } catch (err) {
     showError(`Failed to load Speedgrapher state: ${err.message}`);
   }
@@ -396,10 +529,18 @@ function initStudioEvents() {
     }
   });
 
-  // Zone 1: Bare Filename Pill toggles inline File Switcher drawer
+  // Zone 1: Bare Filename Pill & Linked-Worktree Branch Cue toggle inline File Switcher drawer
   document.getElementById('active-file-pill')?.addEventListener('click', (e) => {
     e.stopPropagation();
     toggleFileBrowserPopover();
+  });
+  document.getElementById('worktree-branch-cue')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleFileBrowserPopover();
+  });
+  document.getElementById('btn-connect-workspace')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    handleConnectWorkspaceClick();
   });
   document.getElementById('btn-close-file-drawer')?.addEventListener('click', () => {
     closeFileBrowserPopover();
@@ -420,11 +561,6 @@ function initStudioEvents() {
       state.blocks = parseDocumentIntoBlocks(md);
       recomputeBlockLineNumbers();
       state.metrics.words = countWordsInText(md);
-      const statsEl = document.getElementById('raw-line-count-badge');
-      if (statsEl) {
-        const lineCount = md ? md.split('\n').length : 0;
-        statsEl.textContent = `${lineCount} lines · ${state.metrics.words} words`;
-      }
       updateHeaderTelemetry();
       scheduleTypingHistorySnapshot('Edited Raw Markdown');
       scheduleDebouncedSync('user', 'Edited Raw Markdown');
@@ -544,12 +680,6 @@ function initStudioEvents() {
     }
   });
 
-  document.getElementById('fb-root-home')?.addEventListener('click', () => {
-    if (fileBrowserState.homeDir) {
-      loadFileBrowserDirectory(fileBrowserState.homeDir);
-    }
-  });
-
   const fbInput = document.getElementById('fb-filter-input');
   fbInput?.addEventListener('input', (e) => {
     fileBrowserState.filterText = e.target.value;
@@ -577,21 +707,8 @@ function initStudioEvents() {
       await loadFileBrowserDirectory(fileBrowserState.parentDir);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      const rawVal = fbInput.value.trim();
-      if (rawVal && (rawVal.includes('/') || rawVal.startsWith('~'))) {
-        if (/\.(md|markdown)$/i.test(rawVal)) {
-          closeFileBrowserPopover();
-          await navigateToLinkedDocument(rawVal);
-        } else {
-          await loadFileBrowserDirectory(rawVal);
-        }
-        return;
-      }
       if (entries[fileBrowserState.selectedIndex]) {
         await activateFileBrowserEntry(entries[fileBrowserState.selectedIndex]);
-      } else if (rawVal && /\.(md|markdown)$/i.test(rawVal)) {
-        closeFileBrowserPopover();
-        await navigateToLinkedDocument(rawVal);
       }
     } else if (e.key === 'Escape') {
       e.preventDefault();
@@ -644,9 +761,132 @@ function initStudioEvents() {
     state.settingsPopoverOpen = false;
   });
 
-  document.getElementById('btn-settings')?.addEventListener('click', () => toggleSettingsPopover());
-  document.getElementById('btn-close-settings')?.addEventListener('click', () => toggleSettingsPopover(false));
-  document.getElementById('btn-done-settings')?.addEventListener('click', () => toggleSettingsPopover(false));
+  document.getElementById('btn-settings')?.addEventListener('click', () => {
+    closeAISetupView();
+    toggleSettingsPopover();
+  });
+  document.getElementById('btn-close-settings')?.addEventListener('click', () => {
+    closeAISetupView();
+    toggleSettingsPopover(false);
+  });
+  document.getElementById('btn-done-settings')?.addEventListener('click', () => {
+    closeAISetupView();
+    toggleSettingsPopover(false);
+  });
+
+  // Configure AI support (2-tab Dreams auth flow)
+  document.getElementById('btn-configure-ai')?.addEventListener('click', () => openAISetupView());
+  document.getElementById('ai-tab-enterprise')?.addEventListener('click', () => setAISetupTab('enterprise'));
+  document.getElementById('ai-tab-apikey')?.addEventListener('click', () => setAISetupTab('apikey'));
+
+  document.getElementById('btn-ai-ent-save')?.addEventListener('click', async () => {
+    const project = (document.getElementById('ai-setup-project')?.value || '').trim();
+    const location = (document.getElementById('ai-setup-location')?.value || 'global').trim() || 'global';
+    const saveBtn = document.getElementById('btn-ai-ent-save');
+    const contBtn = document.getElementById('btn-ai-ent-continue');
+    if (!project) {
+      setAISetupStatus('enterprise', 'Enter your Google Cloud Project ID first.', 'error');
+      return;
+    }
+    if (saveBtn) saveBtn.disabled = true;
+    if (contBtn) contBtn.disabled = true;
+    try {
+      const res = await callMcpTool('app_configure_enterprise_auth', {
+        workspace: state.workspacePath || '',
+        project,
+        location,
+      });
+      if (res?.aiSettings) {
+        state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
+      }
+      renderSettingsPopover();
+      updateHeaderTelemetry();
+      setAISetupStatus('enterprise', res?.message || 'Saved. Click Test to verify connection.', 'info');
+    } catch (err) {
+      setAISetupStatus('enterprise', err.message || 'Failed to save configuration.', 'error');
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  });
+
+  document.getElementById('btn-ai-ent-test')?.addEventListener('click', async () => {
+    const testBtn = document.getElementById('btn-ai-ent-test');
+    const contBtn = document.getElementById('btn-ai-ent-continue');
+    if (testBtn) testBtn.disabled = true;
+    if (contBtn) contBtn.disabled = true;
+    setAISetupStatus('enterprise', 'Testing Gemini Enterprise connection…', 'info');
+    try {
+      const res = await callMcpTool('app_refresh_auth', {
+        workspace: state.workspacePath || '',
+        expected_backend: 'gemini_enterprise',
+      }, { timeoutMs: 20000 });
+      if (res?.aiSettings) {
+        state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
+      }
+      renderSettingsPopover();
+      updateHeaderTelemetry();
+      if (res?.ok) {
+        setAISetupStatus('enterprise', res.message || 'Connected to Gemini Enterprise.', 'ok');
+        if (contBtn) contBtn.disabled = false;
+      } else {
+        setAISetupStatus('enterprise', res?.message || 'Connection test failed.', 'error');
+      }
+    } catch (err) {
+      setAISetupStatus('enterprise', err.message || 'Connection test failed.', 'error');
+    } finally {
+      if (testBtn) testBtn.disabled = false;
+    }
+  });
+
+  document.getElementById('btn-ai-ent-continue')?.addEventListener('click', () => {
+    closeAISetupView();
+    toggleSettingsPopover(false);
+  });
+
+  document.getElementById('btn-ai-copy-env-path')?.addEventListener('click', async () => {
+    const pathText = (document.getElementById('ai-setup-env-path')?.textContent || '').trim();
+    if (!pathText) return;
+    try {
+      await navigator.clipboard.writeText(pathText);
+      showStudioToast('Copied credentials path');
+    } catch {
+      setAISetupStatus('apikey', `Path: ${pathText}`, 'info');
+    }
+  });
+
+  document.getElementById('btn-ai-api-refresh')?.addEventListener('click', async () => {
+    const refreshBtn = document.getElementById('btn-ai-api-refresh');
+    const contBtn = document.getElementById('btn-ai-api-continue');
+    if (refreshBtn) refreshBtn.disabled = true;
+    if (contBtn) contBtn.disabled = true;
+    setAISetupStatus('apikey', 'Checking API key connection…', 'info');
+    try {
+      const res = await callMcpTool('app_refresh_auth', {
+        workspace: state.workspacePath || '',
+        expected_backend: 'gemini_api',
+      }, { timeoutMs: 20000 });
+      if (res?.aiSettings) {
+        state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
+      }
+      renderSettingsPopover();
+      updateHeaderTelemetry();
+      if (res?.ok) {
+        setAISetupStatus('apikey', res.message || 'Connected with Gemini API key.', 'ok');
+        if (contBtn) contBtn.disabled = false;
+      } else {
+        setAISetupStatus('apikey', res?.message || 'API key check failed.', 'error');
+      }
+    } catch (err) {
+      setAISetupStatus('apikey', err.message || 'API key check failed.', 'error');
+    } finally {
+      if (refreshBtn) refreshBtn.disabled = false;
+    }
+  });
+
+  document.getElementById('btn-ai-api-continue')?.addEventListener('click', () => {
+    closeAISetupView();
+    toggleSettingsPopover(false);
+  });
 
   document.getElementById('btn-close-seo')?.addEventListener('click', () => closeAllPopovers());
   document.getElementById('btn-close-cmd')?.addEventListener('click', () => closeAllPopovers());
@@ -788,14 +1028,14 @@ function initStudioEvents() {
     const seoPrompt = `Optimize this document for SEO and GEO with doc_type="${state.docType}" and target keyword="${
       state.keyword || 'technical topic'
     }". Improve heading hierarchy, link hygiene, image alt-text, self-contained section leads, and dual-purpose frontmatter metadata (summary 80-180 chars vs description 120-160 chars).`;
-    openCommandPaletteForBlock(null, '', seoPrompt, 'publish');
+    openCommandPaletteForBlock(null, '', seoPrompt, 'readability');
   });
 
   // Inline Local Gemini AI Bar (#local-ai-bar)
   const cmdInput = document.getElementById('cmd-input');
   const submitCmdPalette = () => {
     const mode = state.cmdMode;
-    const skill = state.cmdSkill || 'draft';
+    const skill = state.cmdSkill || 'editor';
     const blockId = state.cmdBlockId;
     const reviewId = state.cmdReviewId;
     const block = state.blocks.find((b) => b.id === blockId) || null;

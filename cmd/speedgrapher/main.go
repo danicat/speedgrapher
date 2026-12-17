@@ -107,6 +107,7 @@ type auditResult = audit.Result
 
 const usageText = `Usage:
   speedgrapher [mcp] [--data-dir <dir>] [--plugin-root <dir>]  Run MCP server over stdio
+  speedgrapher setup auth [flags]                              Configure or check local AI credentials
   speedgrapher audit ['<json>']                                Run all analyzers (fog, slop, vale, seo)
   speedgrapher call <fog|slop|vale|vale_rules|seo> ['<json>']  Invoke a single analyzer or rule manager
   speedgrapher version                                         Print version
@@ -172,7 +173,7 @@ func parseMCPArgs(args []string) (mcpServerOptions, error) {
 	return opts, nil
 }
 
-func run(ctx context.Context, args []string, stdin io.Reader, stdout, _ io.Writer) error {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return runMCPServerWithOptions(ctx, mcpServerOptions{})
 	}
@@ -192,6 +193,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, _ io.Write
 		return nil
 	case "audit":
 		return runAudit(ctx, args[1:], stdin, stdout)
+	case "setup":
+		return runSetup(args[1:], stdin, stdout, stderr)
 	case "call":
 		return runCall(ctx, args[1:], stdin, stdout)
 	default:

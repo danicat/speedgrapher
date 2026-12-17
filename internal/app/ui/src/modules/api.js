@@ -191,8 +191,19 @@ export async function callMcpTool(name, args = {}, options = {}) {
       ...(typeof options.onProgress === 'function' ? { onprogress: options.onProgress } : {}),
     };
 
+    const toolArgs = { ...(args || {}) };
+    if (
+      name.startsWith('app_') &&
+      name !== 'app_wait_workspace_bind' &&
+      name !== 'app_configure_enterprise_auth' &&
+      name !== 'app_refresh_auth' &&
+      toolArgs.workspace === undefined
+    ) {
+      toolArgs.workspace = state.workspacePath || '';
+    }
+
     const callPromise = mcpApp.callServerTool(
-      { name, arguments: args || {} },
+      { name, arguments: toolArgs },
       reqOptions
     );
     // Prevent orphaned promise rejections from surfacing to window.onunhandledrejection.
@@ -251,7 +262,10 @@ export async function attachContextToModel(text) {
     return false;
   }
   const content = text ? [{ type: 'text', text: String(text) }] : [];
-  await mcpApp.updateModelContext({ content });
+  const res = await mcpApp.updateModelContext({ content });
+  if (res?.isError) {
+    throw new Error('Host rejected attached chat context.');
+  }
   return true;
 }
 
@@ -259,7 +273,10 @@ export async function clearModelContext() {
   if (!mcpApp || !state.hostCapabilities?.updateModelContext) {
     return false;
   }
-  await mcpApp.updateModelContext({ content: [] });
+  const res = await mcpApp.updateModelContext({ content: [] });
+  if (res?.isError) {
+    throw new Error('Host rejected clearing attached chat context.');
+  }
   return true;
 }
 

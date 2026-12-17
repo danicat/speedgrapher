@@ -79,7 +79,8 @@ install-plugin: build
 install: install-plugin
 
 clean:
-	@rm -rf $(BINARY_DIR) coverage.out dist/
+	@rm -f $(BINARY_DIR)/$(BINARY_NAME) $(BINARY_DIR)/$(BINARY_NAME).exe $(BINARY_DIR)/$(BINARY_NAME)-* coverage.out
+	@rm -rf dist/
 
 test: ui
 	go test -v ./...
@@ -89,6 +90,7 @@ test-cov: ui
 	@echo "To view coverage report: go tool cover -html=coverage.out"
 
 check: ui
+	node --test bin/launch.test.mjs
 	node --test $(UI_DIR)/src/modules/wire.test.mjs
 	go vet ./...
 	go test -race ./...

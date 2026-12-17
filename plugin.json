@@ -2,11 +2,12 @@
   "name": "speedgrapher",
   "displayName": "Speedgrapher",
   "version": "0.16.4",
-  "description": "Technical writing assistant, side-panel Markdown editor, Model Context Protocol (MCP) server, and Agent Skills suite for Antigravity: Gunning Fog readability, AI slop detection, Vale grammar linting, and technical SEO/GEO auditing.",
+  "repository": "https://github.com/danicat/speedgrapher",
+  "description": "AI-assisted developmental editor, copyeditor, side-panel Markdown studio, and MCP server for Antigravity with advisory Fog, Slop, Vale, and SEO/GEO lenses.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Interview me with ideate to brainstorm and outline a new technical blog post",
-    "Improve the readability of this draft by cutting corporate jargon and AI slop",
-    "Review my article using fog, slop, vale, and seo, and resolve any inline review comments"
+    "Review my draft with editor and leave cold-reader margin notes with contrasting opening angles",
+    "Copyedit this draft with readability using fog, slop, and vale as advisory signals",
+    "Set up AI credentials for Speedgrapher's local rewrites using setup-ai"
   ]
 }

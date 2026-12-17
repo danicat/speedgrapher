@@ -20,13 +20,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danicat/speedgrapher/internal/audit"
@@ -44,12 +47,152 @@ const (
 
 	maxResourceBytes    = 10 * 1024 * 1024 // 10 MiB
 	maxInlineDataURLCap = 512 * 1024       // 512 KiB threshold for inline dataUrl fallback
+
+	uiExtensionKey    = "io.modelcontextprotocol/ui"
+	bindTokenTTL      = 60 * time.Second
+	bindTokenMaxSlots = 64
 )
 
-var appOnlyMeta = mcp.Meta{
-	"ui": map[string]any{
-		"visibility": []string{"app"},
-	},
+var (
+	appOnlyMeta = mcp.Meta{
+		"ui": map[string]any{
+			"visibility": []string{"app"},
+		},
+	}
+	bindTokenRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,128}$`)
+)
+
+type bindSlot struct {
+	token        string
+	workspaceDir string
+	worktree     *WorktreeInfo
+	fulfilled    bool
+	expiresAt    time.Time
+	ready        chan struct{}
+}
+
+type bindRendezvous struct {
+	mu    sync.Mutex
+	slots map[string]*bindSlot
+}
+
+func newBindRendezvous() *bindRendezvous {
+	return &bindRendezvous{
+		slots: make(map[string]*bindSlot),
+	}
+}
+
+func validateBindToken(raw string) (string, error) {
+	tok := strings.TrimSpace(raw)
+	if !bindTokenRe.MatchString(tok) {
+		return "", fmt.Errorf("invalid bind_token: must be 8-128 URL-safe characters")
+	}
+	return tok, nil
+}
+
+func (r *bindRendezvous) pruneLocked(now time.Time) {
+	for k, slot := range r.slots {
+		if now.After(slot.expiresAt) {
+			delete(r.slots, k)
+		}
+	}
+}
+
+func (r *bindRendezvous) evictEarliestLocked() {
+	var oldestKey string
+	var oldestTime time.Time
+	for k, slot := range r.slots {
+		if oldestKey == "" || slot.expiresAt.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = slot.expiresAt
+		}
+	}
+	if oldestKey != "" {
+		delete(r.slots, oldestKey)
+	}
+}
+
+func (r *bindRendezvous) fulfill(token, workspaceDir string, wt *WorktreeInfo) {
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.slots == nil {
+		r.slots = make(map[string]*bindSlot)
+	}
+	r.pruneLocked(now)
+	if slot, ok := r.slots[token]; ok {
+		slot.workspaceDir = workspaceDir
+		slot.worktree = wt
+		slot.expiresAt = now.Add(bindTokenTTL)
+		if !slot.fulfilled {
+			slot.fulfilled = true
+			close(slot.ready)
+		}
+		return
+	}
+	if len(r.slots) >= bindTokenMaxSlots {
+		r.evictEarliestLocked()
+	}
+	ch := make(chan struct{})
+	close(ch)
+	r.slots[token] = &bindSlot{
+		token:        token,
+		workspaceDir: workspaceDir,
+		worktree:     wt,
+		fulfilled:    true,
+		expiresAt:    now.Add(bindTokenTTL),
+		ready:        ch,
+	}
+}
+
+func (r *bindRendezvous) wait(ctx context.Context, token string, timeout time.Duration) (string, *WorktreeInfo, bool) {
+	now := time.Now()
+	r.mu.Lock()
+	if r.slots == nil {
+		r.slots = make(map[string]*bindSlot)
+	}
+	r.pruneLocked(now)
+	slot, ok := r.slots[token]
+	if ok && slot.fulfilled {
+		ws := slot.workspaceDir
+		wt := slot.worktree
+		delete(r.slots, token)
+		r.mu.Unlock()
+		return ws, wt, true
+	}
+	if !ok {
+		if len(r.slots) >= bindTokenMaxSlots {
+			r.evictEarliestLocked()
+		}
+		slot = &bindSlot{
+			token:     token,
+			expiresAt: now.Add(bindTokenTTL),
+			ready:     make(chan struct{}),
+		}
+		r.slots[token] = slot
+	}
+	ch := slot.ready
+	r.mu.Unlock()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-ch:
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if cur, exists := r.slots[token]; exists && cur.fulfilled {
+			ws := cur.workspaceDir
+			wt := cur.worktree
+			delete(r.slots, token)
+			return ws, wt, true
+		}
+		return "", nil, false
+	case <-timer.C:
+		return "", nil, false
+	case <-ctx.Done():
+		return "", nil, false
+	}
 }
 
 // Config configures the Speedgrapher MCP App package.
@@ -62,10 +205,92 @@ type Config struct {
 }
 
 type runtimeApp struct {
-	cfg    Config
-	store  *Store
-	logger *Logger
-	ai     *AIClient
+	cfg         Config
+	store       *Store
+	logger      *Logger
+	ai          *AIClient
+	bind        *bindRendezvous
+	fileLocksMu sync.Mutex
+	fileLocks   map[string]*sync.Mutex
+}
+
+func (rt *runtimeApp) rendezvous() *bindRendezvous {
+	if rt.bind == nil {
+		rt.bind = newBindRendezvous()
+	}
+	return rt.bind
+}
+
+func (rt *runtimeApp) lockFile(canonicalPath string) func() {
+	rt.fileLocksMu.Lock()
+	if rt.fileLocks == nil {
+		rt.fileLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := rt.fileLocks[canonicalPath]
+	if !ok {
+		mu = &sync.Mutex{}
+		rt.fileLocks[canonicalPath] = mu
+	}
+	rt.fileLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+func requireUICapability(req *mcp.CallToolRequest) error {
+	if req == nil || req.Session == nil {
+		return fmt.Errorf("access denied: tool requires MCP UI capability (%s)", uiExtensionKey)
+	}
+	initParams := req.Session.InitializeParams()
+	if initParams == nil || initParams.Capabilities == nil {
+		return fmt.Errorf("access denied: tool requires MCP UI capability (%s)", uiExtensionKey)
+	}
+	caps := initParams.Capabilities
+	if _, ok := caps.Extensions[uiExtensionKey]; ok {
+		return nil
+	}
+	if _, ok := caps.Experimental[uiExtensionKey]; ok {
+		return nil
+	}
+	return fmt.Errorf("access denied: client did not advertise %s capability", uiExtensionKey)
+}
+
+func writeFileAtomic(canonicalPath string, content []byte) error {
+	mode := os.FileMode(0644)
+	if st, err := os.Stat(canonicalPath); err == nil {
+		mode = st.Mode().Perm()
+	}
+	dir := filepath.Dir(canonicalPath)
+	tmp, err := os.CreateTemp(dir, ".speedgrapher-sync-*")
+	if err != nil {
+		return fmt.Errorf("failed to create temp file in %q: %w", dir, err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to set permissions on temp file: %w", err)
+	}
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to write temp file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to sync temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("failed to close temp file: %w", err)
+	}
+	if err := os.Rename(tmpPath, canonicalPath); err != nil {
+		return fmt.Errorf("failed to replace %q atomically: %w", canonicalPath, err)
+	}
+	cleanup = false
+	return nil
 }
 
 // Register registers the MCP App UI resource, the public open_speedgrapher tool,
@@ -89,11 +314,16 @@ func Register(server *mcp.Server, cfg Config) error {
 	}
 	logger := NewLogger(dataDir)
 	rt := &runtimeApp{
-		cfg:    cfg,
-		store:  store,
-		logger: logger,
-		ai:     NewAIClient(store, logger, cfg.PluginRoot),
+		cfg:       cfg,
+		store:     store,
+		logger:    logger,
+		ai:        NewAIClient(store, logger, cfg.PluginRoot),
+		bind:      newBindRendezvous(),
+		fileLocks: make(map[string]*sync.Mutex),
 	}
+
+	_ = store.ReloadDotEnv()
+	go rt.ai.PrewarmAuth()
 
 	rt.registerResource(server)
 	rt.registerTools(server)
@@ -104,6 +334,10 @@ func appResourceMeta() mcp.Meta {
 	return mcp.Meta{
 		"ui": map[string]any{
 			"prefersBorder": false,
+			"csp": map[string]any{
+				"connectDomains":  []string{},
+				"resourceDomains": []string{},
+			},
 		},
 	}
 }
@@ -169,10 +403,10 @@ func (rt *runtimeApp) registerResource(server *mcp.Server) {
 		q := parsed.Query()
 		rawPath := q.Get("path")
 		docPath := q.Get("doc")
-		wsPath := q.Get("ws")
-		if wsPath == "" {
-			uiState, _ := rt.store.LoadUIState()
-			wsPath = rt.resolveWorkspace("", nil, uiState)
+		wsPath, err := validateWorkspaceDir(q.Get("ws"))
+		if err != nil {
+			rt.logger.Warnf("image resource rejected for %q: %v", rawPath, err)
+			return nil, err
 		}
 		_, rawBytes, mimeType, err := readLocalImageBytes(rawPath, docPath, wsPath)
 		if err != nil {
@@ -230,7 +464,7 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) {
 		Name:  "open_speedgrapher",
 		Title: "Speedgrapher",
 		Description: "Opens the Speedgrapher side-panel Markdown editor with Gunning Fog readability, AI slop detection, Vale grammar linting, SEO/GEO audit, and inline review comments. " +
-			"Pass a Markdown file path to open it directly, or call with empty {} to restore the previous session or browse files.",
+			"Pass the active workspace directory (and optional Markdown file path or bind_token), or call with empty {} to open in unbound Connect Workspace mode.",
 		Meta: mcp.Meta{
 			"ui": map[string]any{
 				"resourceUri": AppResourceURI,
@@ -239,11 +473,33 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) {
 			"ui/resourceUri": AppResourceURI,
 			"com.google.antigravity/ui": map[string]any{
 				"entrypoints": []map[string]any{
-					{"type": "aux_pane", "title": "Speedgrapher"},
+					{
+						"type":                 "aux_pane",
+						"title":                "Speedgrapher",
+						"hideFloatingComposer": true,
+					},
 				},
 			},
 		},
 	}, rt.handleOpenSpeedgrapher)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "app_wait_workspace_bind",
+		Description: "App-only tool: waits for an active workspace to be bound via a single-use bind_token.",
+		Meta:        appOnlyMeta,
+	}, rt.handleAppWaitWorkspaceBind)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "app_configure_enterprise_auth",
+		Description: "App-only tool: writes Gemini Enterprise / Vertex AI project and location to ${PLUGIN_DATA}/.env (mode 0600) and reloads in-process.",
+		Meta:        appOnlyMeta,
+	}, rt.handleAppConfigureEnterpriseAuth)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "app_refresh_auth",
+		Description: "App-only tool: reloads ${PLUGIN_DATA}/.env, checks the expected backend, and runs a 15-second live Gemini Models API probe.",
+		Meta:        appOnlyMeta,
+	}, rt.handleAppRefreshAuth)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "app_get_state",
@@ -328,11 +584,11 @@ func isPathInsideRoot(targetPath, rootDir string) bool {
 	if targetPath == "" || rootDir == "" {
 		return false
 	}
-	canonTarget, err := filepath.EvalSymlinks(targetPath)
+	canonTarget, err := resolveSymlinksWithAncestor(targetPath)
 	if err != nil {
 		canonTarget = filepath.Clean(targetPath)
 	}
-	canonRoot, err := filepath.EvalSymlinks(rootDir)
+	canonRoot, err := resolveSymlinksWithAncestor(rootDir)
 	if err != nil {
 		canonRoot = filepath.Clean(rootDir)
 	}
@@ -343,35 +599,12 @@ func isPathInsideRoot(targetPath, rootDir string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-func (rt *runtimeApp) resolveWorkspace(explicit string, roots []string, uiState UIState) string {
-	candidates := []string{explicit}
-	candidates = append(candidates, roots...)
-	candidates = append(candidates, rt.cfg.WorkspaceDir, os.Getenv("SPEEDGRAPHER_WORKSPACE"), uiState.LastWorkspace)
-	for _, cand := range candidates {
-		trimmed := strings.TrimSpace(cand)
-		if trimmed == "" {
-			continue
-		}
-		if norm, err := normalizeTargetPath(trimmed, "", ""); err == nil && norm != "" {
-			if st, sErr := os.Stat(norm); sErr == nil && st.IsDir() {
-				if canon, cErr := filepath.EvalSymlinks(norm); cErr == nil {
-					return canon
-				}
-				return norm
-			}
-		}
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return home
-	}
-	return ""
-}
-
 // OpenParams are the optional inputs for open_speedgrapher.
 type OpenParams struct {
 	Path      string `json:"path,omitempty" jsonschema:"Optional path to a Markdown (.md or .markdown) file to open in the Speedgrapher side pane."`
 	File      string `json:"file,omitempty" jsonschema:"Optional alias for path."`
-	Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace root directory."`
+	Workspace string `json:"workspace,omitempty" jsonschema:"Optional active workspace or linked Git worktree root directory."`
+	BindToken string `json:"bind_token,omitempty" jsonschema:"Optional single-use bind token from a [Speedgrapher · Connect Workspace] request."`
 	Mode      string `json:"mode,omitempty" jsonschema:"Optional initial studio mode: 'reader', 'editor', 'reviewer', or 'raw'."`
 	DocType   string `json:"doc_type,omitempty" jsonschema:"Optional SEO profile override: 'auto', 'doc', or 'page'."`
 	Keyword   string `json:"keyword,omitempty" jsonschema:"Optional target SEO keyword."`
@@ -379,26 +612,53 @@ type OpenParams struct {
 
 // OpenResult is the compact structured result returned by open_speedgrapher.
 type OpenResult struct {
-	Path         string   `json:"path"`
-	WorkspaceDir string   `json:"workspaceDir"`
-	Mode         string   `json:"mode,omitempty"`
-	DocType      string   `json:"docType,omitempty"`
-	Keyword      string   `json:"keyword,omitempty"`
-	RecentFiles  []string `json:"recentFiles,omitempty"`
-	Roots        []string `json:"roots,omitempty"`
+	NeedsWorkspace bool          `json:"needsWorkspace"`
+	Path           string        `json:"path"`
+	WorkspaceDir   string        `json:"workspaceDir"`
+	Worktree       *WorktreeInfo `json:"worktree,omitempty"`
+	Mode           string        `json:"mode,omitempty"`
+	DocType        string        `json:"docType,omitempty"`
+	Keyword        string        `json:"keyword,omitempty"`
+	Roots          []string      `json:"roots,omitempty"`
 }
 
 func (rt *runtimeApp) handleOpenSpeedgrapher(ctx context.Context, req *mcp.CallToolRequest, in OpenParams) (*mcp.CallToolResult, OpenResult, error) {
 	uiState, err := rt.store.LoadUIState()
 	if err != nil {
-		rt.logger.Warnf("failed to load UI state in open_speedgrapher: %v", err)
+		rt.logger.Warnf("failed to load UI preferences in open_speedgrapher: %v", err)
 		uiState = defaultUIState()
 	}
 
 	roots := rt.queryClientRoots(ctx, req)
-	workspaceDir := rt.resolveWorkspace(in.Workspace, roots, uiState)
-
+	requestedWorkspace := strings.TrimSpace(in.Workspace)
 	requestedPath := firstNonEmpty(in.Path, in.File)
+	mode := firstNonEmpty(strings.ToLower(strings.TrimSpace(in.Mode)), uiState.StudioMode, "reader")
+	docType := firstNonEmpty(strings.ToLower(strings.TrimSpace(in.DocType)), uiState.DocType, "auto")
+	keyword := firstNonEmpty(strings.TrimSpace(in.Keyword), uiState.Keyword)
+
+	// Unbound cold start ({}): return unbound state without falling back to LastWorkspace or $HOME.
+	if requestedWorkspace == "" && requestedPath == "" {
+		out := OpenResult{
+			NeedsWorkspace: true,
+			Path:           "",
+			WorkspaceDir:   "",
+			Mode:           mode,
+			DocType:        docType,
+			Keyword:        keyword,
+			Roots:          roots,
+		}
+		return okTextResult("Speedgrapher opened without an active workspace. Click Connect Workspace in the panel or call open_speedgrapher with a workspace directory or Markdown file path."), out, nil
+	}
+
+	var workspaceDir string
+	if requestedWorkspace != "" {
+		workspaceDir, err = validateWorkspaceDir(requestedWorkspace)
+		if err != nil {
+			rt.logger.Errorf("open_speedgrapher workspace error for %q: %v", requestedWorkspace, err)
+			return nil, OpenResult{}, err
+		}
+	}
+
 	resolvedPath := ""
 	if requestedPath != "" {
 		resolvedPath, err = resolveMarkdownEntryPath(requestedPath, "", workspaceDir)
@@ -406,105 +666,236 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(ctx context.Context, req *mcp.CallT
 			rt.logger.Errorf("open_speedgrapher failed for %q: %v", requestedPath, err)
 			return nil, OpenResult{}, err
 		}
-		wsToSave := workspaceDir
-		if wsToSave == "" || !isPathInsideRoot(resolvedPath, wsToSave) {
-			if len(roots) == 0 {
-				wsToSave = filepath.Dir(resolvedPath)
+		if workspaceDir == "" {
+			derivedWS := detectGitTopLevel(filepath.Dir(resolvedPath))
+			if derivedWS == "" {
+				derivedWS = filepath.Dir(resolvedPath)
 			}
-		}
-		if updated, recErr := rt.store.RecordOpenedFile(resolvedPath, wsToSave); recErr == nil {
-			uiState = updated
-		}
-	} else if uiState.LastFile != "" && isRegularFile(uiState.LastFile) && isAllowedMarkdownExt(uiState.LastFile) {
-		if len(roots) == 0 {
-			resolvedPath = uiState.LastFile
-		} else {
-			for _, root := range roots {
-				if isPathInsideRoot(uiState.LastFile, root) {
-					resolvedPath = uiState.LastFile
-					break
-				}
+			workspaceDir, err = validateWorkspaceDir(derivedWS)
+			if err != nil {
+				return nil, OpenResult{}, err
 			}
 		}
 	}
 
-	mode := firstNonEmpty(strings.ToLower(strings.TrimSpace(in.Mode)), uiState.StudioMode, "reader")
-	docType := firstNonEmpty(strings.ToLower(strings.TrimSpace(in.DocType)), uiState.DocType, "auto")
-	keyword := firstNonEmpty(strings.TrimSpace(in.Keyword), uiState.Keyword)
+	wt, _ := detectGitWorktree(workspaceDir)
 
-	if in.Mode != "" || in.DocType != "" || in.Keyword != "" || (workspaceDir != "" && workspaceDir != uiState.LastWorkspace) {
-		uiState.StudioMode = mode
-		uiState.DocType = docType
-		uiState.Keyword = keyword
-		if workspaceDir != "" {
-			uiState.LastWorkspace = workspaceDir
+	if strings.TrimSpace(in.BindToken) != "" && workspaceDir != "" {
+		tok, tokErr := validateBindToken(in.BindToken)
+		if tokErr != nil {
+			return nil, OpenResult{}, tokErr
 		}
+		rt.rendezvous().fulfill(tok, workspaceDir, wt)
+	}
+
+	if in.Mode != "" {
+		uiState.StudioMode = mode
 		if saveErr := rt.store.SaveUIState(uiState); saveErr != nil {
-			rt.logger.Warnf("failed to persist UI state in open_speedgrapher: %v", saveErr)
+			rt.logger.Warnf("failed to persist UI preferences in open_speedgrapher: %v", saveErr)
 		}
 	}
 
 	out := OpenResult{
-		Path:         resolvedPath,
-		WorkspaceDir: workspaceDir,
-		Mode:         mode,
-		DocType:      docType,
-		Keyword:      keyword,
-		RecentFiles:  uiState.RecentFiles,
-		Roots:        roots,
+		NeedsWorkspace: false,
+		Path:           resolvedPath,
+		WorkspaceDir:   workspaceDir,
+		Worktree:       wt,
+		Mode:           mode,
+		DocType:        docType,
+		Keyword:        keyword,
+		Roots:          roots,
 	}
 
-	summary := fmt.Sprintf("Opened Speedgrapher side pane (workspace: %s). Choose or create a Markdown file in the panel.", firstNonEmpty(workspaceDir, "home"))
+	summary := fmt.Sprintf("Opened Speedgrapher side pane for workspace %s. Choose or create a Markdown file in the panel.", workspaceDir)
 	if resolvedPath != "" {
 		summary = fmt.Sprintf("Opened %s in Speedgrapher side pane (%s mode).", resolvedPath, mode)
 	}
 	return okTextResult(summary), out, nil
 }
 
-// AppStateResult is returned by app_get_state.
-type AppStateResult struct {
-	UIState         UIState           `json:"uiState"`
-	WorkspaceConfig WorkspaceConfig   `json:"workspaceConfig"`
-	AISettings      AISettingsSummary `json:"aiSettings"`
-	WorkspaceDir    string            `json:"workspaceDir"`
-	HomeDir         string            `json:"homeDir"`
-	Roots           []string          `json:"roots,omitempty"`
+// WaitWorkspaceBindParams specifies inputs for app_wait_workspace_bind.
+type WaitWorkspaceBindParams struct {
+	BindToken string `json:"bind_token"`
+	TimeoutMs int    `json:"timeout_ms,omitempty"`
 }
 
-func (rt *runtimeApp) handleAppGetState(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, AppStateResult, error) {
+// WaitWorkspaceBindResult is returned by app_wait_workspace_bind.
+type WaitWorkspaceBindResult struct {
+	Bound        bool            `json:"bound"`
+	WorkspaceDir string          `json:"workspaceDir,omitempty"`
+	Worktree     *WorktreeInfo   `json:"worktree,omitempty"`
+	State        *AppStateResult `json:"state,omitempty"`
+}
+
+func (rt *runtimeApp) buildAppState(ctx context.Context, req *mcp.CallToolRequest, workspaceDir string) (AppStateResult, error) {
 	uiState, err := rt.store.LoadUIState()
 	if err != nil {
-		rt.logger.Errorf("app_get_state failed loading UI state: %v", err)
-		return nil, AppStateResult{}, err
+		return AppStateResult{}, err
 	}
 	roots := rt.queryClientRoots(ctx, req)
-	workspaceDir := rt.resolveWorkspace("", roots, uiState)
+
+	var wt *WorktreeInfo
+	needsWorkspace := true
+	if workspaceDir != "" {
+		needsWorkspace = false
+		wt, _ = detectGitWorktree(workspaceDir)
+	}
 	wsCfg, err := rt.store.LoadWorkspaceConfig(workspaceDir)
 	if err != nil {
-		rt.logger.Warnf("app_get_state failed loading workspace config: %v", err)
+		rt.logger.Warnf("failed loading workspace config: %v", err)
 		wsCfg = defaultWorkspaceConfig(workspaceDir)
 	}
 	aiSettings, err := rt.store.LoadAISettingsForWorkspace(workspaceDir)
 	if err != nil {
-		rt.logger.Errorf("app_get_state failed loading AI settings: %v", err)
-		return nil, AppStateResult{}, err
+		return AppStateResult{}, err
 	}
-	homeDir, _ := os.UserHomeDir()
 
-	return okTextResult("ok"), AppStateResult{
+	return AppStateResult{
+		NeedsWorkspace:  needsWorkspace,
 		UIState:         uiState,
 		WorkspaceConfig: wsCfg,
 		AISettings:      FormatSummary(aiSettings),
 		WorkspaceDir:    workspaceDir,
-		HomeDir:         homeDir,
+		Worktree:        wt,
 		Roots:           roots,
 	}, nil
 }
 
+func (rt *runtimeApp) handleAppWaitWorkspaceBind(ctx context.Context, req *mcp.CallToolRequest, in WaitWorkspaceBindParams) (*mcp.CallToolResult, WaitWorkspaceBindResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, WaitWorkspaceBindResult{}, err
+	}
+	tok, err := validateBindToken(in.BindToken)
+	if err != nil {
+		return nil, WaitWorkspaceBindResult{}, err
+	}
+	timeoutMs := in.TimeoutMs
+	if timeoutMs <= 0 {
+		timeoutMs = 12000
+	}
+	if timeoutMs < 1000 {
+		timeoutMs = 1000
+	}
+	if timeoutMs > 15000 {
+		timeoutMs = 15000
+	}
+
+	ws, wt, bound := rt.rendezvous().wait(ctx, tok, time.Duration(timeoutMs)*time.Millisecond)
+	if !bound {
+		return okTextResult("waiting"), WaitWorkspaceBindResult{Bound: false}, nil
+	}
+	state, err := rt.buildAppState(ctx, req, ws)
+	if err != nil {
+		return nil, WaitWorkspaceBindResult{}, err
+	}
+	if wt == nil {
+		wt = state.Worktree
+	}
+	return okTextResult("bound"), WaitWorkspaceBindResult{
+		Bound:        true,
+		WorkspaceDir: ws,
+		Worktree:     wt,
+		State:        &state,
+	}, nil
+}
+
+// ConfigureEnterpriseAuthParams specifies non-secret Gemini Enterprise settings for app_configure_enterprise_auth.
+type ConfigureEnterpriseAuthParams struct {
+	Workspace    string `json:"workspace,omitempty"`
+	WorkspaceDir string `json:"workspaceDir,omitempty"`
+	Project      string `json:"project"`
+	Location     string `json:"location,omitempty"`
+}
+
+// ConfigureEnterpriseAuthResult is returned by app_configure_enterprise_auth.
+type ConfigureEnterpriseAuthResult struct {
+	Saved      bool              `json:"saved"`
+	EnvPath    string            `json:"envPath"`
+	Message    string            `json:"message"`
+	AISettings AISettingsSummary `json:"aiSettings"`
+}
+
+func (rt *runtimeApp) handleAppConfigureEnterpriseAuth(_ context.Context, req *mcp.CallToolRequest, in ConfigureEnterpriseAuthParams) (*mcp.CallToolResult, ConfigureEnterpriseAuthResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, ConfigureEnterpriseAuthResult{}, err
+	}
+	if err := rt.store.WriteEnterpriseDotEnv(in.Project, in.Location); err != nil {
+		return nil, ConfigureEnterpriseAuthResult{}, err
+	}
+	ws := firstNonEmpty(in.Workspace, in.WorkspaceDir)
+	settings, err := rt.store.LoadAISettingsForWorkspace(ws)
+	if err != nil {
+		return nil, ConfigureEnterpriseAuthResult{}, err
+	}
+	summary := FormatSummary(settings)
+	return okTextResult("saved"), ConfigureEnterpriseAuthResult{
+		Saved:      true,
+		EnvPath:    rt.store.EnvFilePath(),
+		Message:    fmt.Sprintf("Saved Gemini Enterprise config (%s · %s). Click Test to verify connection.", strings.TrimSpace(in.Project), firstNonEmpty(strings.TrimSpace(in.Location), defaultVertexLocation)),
+		AISettings: summary,
+	}, nil
+}
+
+// RefreshAuthParams specifies options for app_refresh_auth.
+type RefreshAuthParams struct {
+	Workspace       string `json:"workspace,omitempty"`
+	WorkspaceDir    string `json:"workspaceDir,omitempty"`
+	ExpectedBackend string `json:"expected_backend,omitempty"`
+}
+
+func (rt *runtimeApp) handleAppRefreshAuth(ctx context.Context, req *mcp.CallToolRequest, in RefreshAuthParams) (*mcp.CallToolResult, AuthProbeResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, AuthProbeResult{}, err
+	}
+	ws := firstNonEmpty(in.Workspace, in.WorkspaceDir)
+	res, err := rt.ai.ProbeAuth(ctx, ws, in.ExpectedBackend)
+	if err != nil {
+		return nil, AuthProbeResult{}, err
+	}
+	return okTextResult("ok"), *res, nil
+}
+
+// GetStateParams specifies optional workspace scope for app_get_state.
+type GetStateParams struct {
+	Workspace    string `json:"workspace,omitempty"`
+	WorkspaceDir string `json:"workspaceDir,omitempty"`
+}
+
+// AppStateResult is returned by app_get_state.
+type AppStateResult struct {
+	NeedsWorkspace  bool              `json:"needsWorkspace"`
+	UIState         UIState           `json:"uiState"`
+	WorkspaceConfig WorkspaceConfig   `json:"workspaceConfig"`
+	AISettings      AISettingsSummary `json:"aiSettings"`
+	WorkspaceDir    string            `json:"workspaceDir"`
+	Worktree        *WorktreeInfo     `json:"worktree,omitempty"`
+	Roots           []string          `json:"roots,omitempty"`
+}
+
+func (rt *runtimeApp) handleAppGetState(ctx context.Context, req *mcp.CallToolRequest, in GetStateParams) (*mcp.CallToolResult, AppStateResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, AppStateResult{}, err
+	}
+	rawWS := firstNonEmpty(in.Workspace, in.WorkspaceDir)
+	workspaceDir := ""
+	if rawWS != "" {
+		var err error
+		workspaceDir, err = validateWorkspaceDir(rawWS)
+		if err != nil {
+			rt.logger.Errorf("app_get_state invalid workspace %q: %v", rawWS, err)
+			return nil, AppStateResult{}, err
+		}
+	}
+	state, err := rt.buildAppState(ctx, req, workspaceDir)
+	if err != nil {
+		rt.logger.Errorf("app_get_state failed: %v", err)
+		return nil, AppStateResult{}, err
+	}
+	return okTextResult("ok"), state, nil
+}
+
 // UIStatePatch allows partial updates to persisted Layer 3 UI preferences.
 type UIStatePatch struct {
-	LastFile          *string  `json:"lastFile,omitempty"`
-	LastWorkspace     *string  `json:"lastWorkspace,omitempty"`
 	StudioMode        *string  `json:"studioMode,omitempty"`
 	ActiveLenses      []string `json:"activeLenses,omitempty"`
 	DocType           *string  `json:"docType,omitempty"`
@@ -523,12 +914,14 @@ type WorkspaceConfigPatch struct {
 }
 
 // SaveAppSettingsParams combines Layer 2 workspace overrides and Layer 3 UI preference updates.
+// Workspace may be either a workspace path string (injected by UI transport) or a WorkspaceConfigPatch object.
 type SaveAppSettingsParams struct {
 	SaveSettingsParams
-	WorkspaceDir string                `json:"workspaceDir,omitempty"`
-	SaveAI       bool                  `json:"saveAi,omitempty"`
-	Workspace    *WorkspaceConfigPatch `json:"workspace,omitempty"`
-	UI           *UIStatePatch         `json:"ui,omitempty"`
+	WorkspacePath string        `json:"workspacePath,omitempty"`
+	WorkspaceDir  string        `json:"workspaceDir,omitempty"`
+	SaveAI        bool          `json:"saveAi,omitempty"`
+	Workspace     any           `json:"workspace,omitempty"`
+	UI            *UIStatePatch `json:"ui,omitempty"`
 }
 
 // SaveAppSettingsResult returns updated AI summary, workspace config, and UI state.
@@ -538,17 +931,52 @@ type SaveAppSettingsResult struct {
 	UIState         UIState           `json:"uiState"`
 }
 
-func (rt *runtimeApp) handleAppSaveSettings(ctx context.Context, req *mcp.CallToolRequest, in SaveAppSettingsParams) (*mcp.CallToolResult, SaveAppSettingsResult, error) {
+func (rt *runtimeApp) handleAppSaveSettings(_ context.Context, req *mcp.CallToolRequest, in SaveAppSettingsParams) (*mcp.CallToolResult, SaveAppSettingsResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, SaveAppSettingsResult{}, err
+	}
 	uiState, err := rt.store.LoadUIState()
 	if err != nil {
 		return nil, SaveAppSettingsResult{}, err
 	}
-	roots := rt.queryClientRoots(ctx, req)
-	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
 
 	// Strictly reject any credential writes from the untrusted MCP App iframe (3-Layer Config Boundary).
 	if in.APIKey != "" || in.ClearAPIKey || in.AuthMode != "" || in.Project != "" || in.Location != "" {
-		return nil, SaveAppSettingsResult{}, fmt.Errorf("authentication credentials belong in mcp_config.json env or shell ADC and cannot be modified from the UI")
+		return nil, SaveAppSettingsResult{}, fmt.Errorf("authentication credentials belong in ${PLUGIN_DATA}/.env, process env, or ADC and cannot be modified from the UI")
+	}
+
+	var wsPatch *WorkspaceConfigPatch
+	wsFromField := ""
+	switch v := in.Workspace.(type) {
+	case string:
+		wsFromField = strings.TrimSpace(v)
+	case map[string]any:
+		raw, mErr := json.Marshal(v)
+		if mErr != nil {
+			return nil, SaveAppSettingsResult{}, fmt.Errorf("invalid workspace settings payload: %w", mErr)
+		}
+		var patch WorkspaceConfigPatch
+		if uErr := json.Unmarshal(raw, &patch); uErr != nil {
+			return nil, SaveAppSettingsResult{}, fmt.Errorf("invalid workspace settings payload: %w", uErr)
+		}
+		wsPatch = &patch
+	case nil:
+	default:
+		return nil, SaveAppSettingsResult{}, fmt.Errorf("invalid workspace parameter type")
+	}
+
+	rawWS := firstNonEmpty(in.WorkspaceDir, in.WorkspacePath, wsFromField)
+	ws := ""
+	if rawWS != "" {
+		ws, err = validateWorkspaceDir(rawWS)
+		if err != nil {
+			return nil, SaveAppSettingsResult{}, err
+		}
+	}
+
+	wantsWorkspaceWrite := wsPatch != nil || in.Model != "" || in.ModelOverride != "" || in.ResetModelOverride || in.ThinkingLevel != ""
+	if wantsWorkspaceWrite && ws == "" {
+		return nil, SaveAppSettingsResult{}, fmt.Errorf("missing required workspace directory to save workspace settings")
 	}
 
 	wsCfg, err := rt.store.LoadWorkspaceConfig(ws)
@@ -556,17 +984,17 @@ func (rt *runtimeApp) handleAppSaveSettings(ctx context.Context, req *mcp.CallTo
 		wsCfg = defaultWorkspaceConfig(ws)
 	}
 	wsChanged := false
-	if in.Workspace != nil {
-		if in.Workspace.ModelOverride != nil {
-			ov := strings.TrimSpace(*in.Workspace.ModelOverride)
+	if wsPatch != nil {
+		if wsPatch.ModelOverride != nil {
+			ov := strings.TrimSpace(*wsPatch.ModelOverride)
 			if ov != "" && !geminiModelIDRe.MatchString(ov) {
 				return nil, SaveAppSettingsResult{}, fmt.Errorf("invalid Gemini model identifier %q", ov)
 			}
 			wsCfg.ModelOverride = ov
 			wsChanged = true
 		}
-		if in.Workspace.ThinkingLevel != nil {
-			tl := strings.TrimSpace(*in.Workspace.ThinkingLevel)
+		if wsPatch.ThinkingLevel != nil {
+			tl := strings.TrimSpace(*wsPatch.ThinkingLevel)
 			if tl == "" {
 				wsCfg.ThinkingLevel = ""
 			} else {
@@ -574,8 +1002,8 @@ func (rt *runtimeApp) handleAppSaveSettings(ctx context.Context, req *mcp.CallTo
 			}
 			wsChanged = true
 		}
-		if in.Workspace.ValeScope != nil {
-			vs := strings.ToLower(strings.TrimSpace(*in.Workspace.ValeScope))
+		if wsPatch.ValeScope != nil {
+			vs := strings.ToLower(strings.TrimSpace(*wsPatch.ValeScope))
 			if vs == "project" || vs == "local" {
 				wsCfg.ValeScope = "local"
 				wsChanged = true
@@ -584,15 +1012,15 @@ func (rt *runtimeApp) handleAppSaveSettings(ctx context.Context, req *mcp.CallTo
 				wsChanged = true
 			}
 		}
-		if in.Workspace.DocType != nil {
-			dt := strings.ToLower(strings.TrimSpace(*in.Workspace.DocType))
+		if wsPatch.DocType != nil {
+			dt := strings.ToLower(strings.TrimSpace(*wsPatch.DocType))
 			if dt == "auto" || dt == "doc" || dt == "page" {
 				wsCfg.DocType = dt
 				wsChanged = true
 			}
 		}
-		if in.Workspace.Keyword != nil {
-			wsCfg.Keyword = strings.TrimSpace(*in.Workspace.Keyword)
+		if wsPatch.Keyword != nil {
+			wsCfg.Keyword = strings.TrimSpace(*wsPatch.Keyword)
 			wsChanged = true
 		}
 	}
@@ -620,12 +1048,6 @@ func (rt *runtimeApp) handleAppSaveSettings(ctx context.Context, req *mcp.CallTo
 	}
 
 	if in.UI != nil {
-		if in.UI.LastFile != nil {
-			uiState.LastFile = strings.TrimSpace(*in.UI.LastFile)
-		}
-		if in.UI.LastWorkspace != nil {
-			uiState.LastWorkspace = strings.TrimSpace(*in.UI.LastWorkspace)
-		}
 		if in.UI.StudioMode != nil {
 			m := strings.ToLower(strings.TrimSpace(*in.UI.StudioMode))
 			if m == "reader" || m == "editor" || m == "reviewer" || m == "raw" {
@@ -676,23 +1098,25 @@ func (rt *runtimeApp) handleAppSaveSettings(ctx context.Context, req *mcp.CallTo
 type ListDirParams struct {
 	Dir             string `json:"dir,omitempty"`
 	CurrentFilePath string `json:"currentFilePath,omitempty"`
+	Workspace       string `json:"workspace,omitempty"`
 	WorkspaceDir    string `json:"workspaceDir,omitempty"`
 }
 
-func (rt *runtimeApp) handleAppListDir(ctx context.Context, req *mcp.CallToolRequest, in ListDirParams) (*mcp.CallToolResult, map[string]any, error) {
-	uiState, err := rt.store.LoadUIState()
-	if err != nil {
-		uiState = defaultUIState()
+func (rt *runtimeApp) handleAppListDir(_ context.Context, req *mcp.CallToolRequest, in ListDirParams) (*mcp.CallToolResult, map[string]any, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, nil, err
 	}
-	roots := rt.queryClientRoots(ctx, req)
-	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
+	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	if err != nil {
+		rt.logger.Errorf("app_list_dir invalid workspace: %v", err)
+		return nil, nil, err
+	}
 
 	res, err := listMarkdownDirectory(in.Dir, in.CurrentFilePath, ws)
 	if err != nil {
 		rt.logger.Errorf("app_list_dir failed: %v", err)
 		return nil, nil, err
 	}
-	res["recentFiles"] = uiState.RecentFiles
 	return okTextResult("ok"), res, nil
 }
 
@@ -700,6 +1124,7 @@ func (rt *runtimeApp) handleAppListDir(ctx context.Context, req *mcp.CallToolReq
 type OpenDocParams struct {
 	Path         string `json:"path"`
 	BaseDocPath  string `json:"baseDocPath,omitempty"`
+	Workspace    string `json:"workspace,omitempty"`
 	WorkspaceDir string `json:"workspaceDir,omitempty"`
 	DocType      string `json:"docType,omitempty"`
 	Keyword      string `json:"keyword,omitempty"`
@@ -750,12 +1175,16 @@ func (rt *runtimeApp) runAuditForDoc(ctx context.Context, canonicalPath, content
 }
 
 func (rt *runtimeApp) handleAppOpenDoc(ctx context.Context, req *mcp.CallToolRequest, in OpenDocParams) (*mcp.CallToolResult, DocResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, DocResult{}, err
+	}
 	if strings.TrimSpace(in.Path) == "" {
 		return nil, DocResult{}, fmt.Errorf("missing required \"path\" parameter to open document")
 	}
-	uiState, _ := rt.store.LoadUIState()
-	roots := rt.queryClientRoots(ctx, req)
-	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
+	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	if err != nil {
+		return nil, DocResult{}, err
+	}
 
 	canonicalPath, err := resolveMarkdownEntryPath(in.Path, in.BaseDocPath, ws)
 	if err != nil {
@@ -796,10 +1225,6 @@ func (rt *runtimeApp) handleAppOpenDoc(ctx context.Context, req *mcp.CallToolReq
 		return nil, DocResult{}, err
 	}
 
-	if _, recErr := rt.store.RecordOpenedFile(canonicalPath, ws); recErr != nil {
-		rt.logger.Warnf("failed to persist last opened file %q: %v", canonicalPath, recErr)
-	}
-
 	return okTextResult("ok"), DocResult{
 		Path:            canonicalPath,
 		Content:         content,
@@ -821,12 +1246,16 @@ type CreateDocParams struct {
 	Dir          string `json:"dir,omitempty"`
 	Content      string `json:"content,omitempty"`
 	BaseDocPath  string `json:"baseDocPath,omitempty"`
+	Workspace    string `json:"workspace,omitempty"`
 	WorkspaceDir string `json:"workspaceDir,omitempty"`
 	DocType      string `json:"docType,omitempty"`
 	Keyword      string `json:"keyword,omitempty"`
 }
 
 func (rt *runtimeApp) handleAppCreateDoc(ctx context.Context, req *mcp.CallToolRequest, in CreateDocParams) (*mcp.CallToolResult, DocResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, DocResult{}, err
+	}
 	nameOrPath := firstNonEmpty(in.Filename, in.Path)
 	if nameOrPath == "" {
 		return nil, DocResult{}, fmt.Errorf("missing required \"filename\" or \"path\" parameter to create document")
@@ -835,9 +1264,10 @@ func (rt *runtimeApp) handleAppCreateDoc(ctx context.Context, req *mcp.CallToolR
 		return nil, DocResult{}, fmt.Errorf("document content (%d bytes) exceeds %d-byte limit", len(in.Content), MaxDocBytes)
 	}
 
-	uiState, _ := rt.store.LoadUIState()
-	roots := rt.queryClientRoots(ctx, req)
-	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
+	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	if err != nil {
+		return nil, DocResult{}, err
+	}
 
 	targetPath, err := resolveNewMarkdownPath(nameOrPath, in.Dir, in.BaseDocPath, ws)
 	if err != nil {
@@ -845,9 +1275,23 @@ func (rt *runtimeApp) handleAppCreateDoc(ctx context.Context, req *mcp.CallToolR
 		return nil, DocResult{}, err
 	}
 
-	if err := os.WriteFile(targetPath, []byte(in.Content), 0644); err != nil {
+	f, err := os.OpenFile(targetPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil, DocResult{}, fmt.Errorf("file already exists on disk: %s", targetPath)
+		}
 		return nil, DocResult{}, fmt.Errorf("failed to create %q: %w", targetPath, err)
 	}
+	_, writeErr := f.WriteString(in.Content)
+	closeErr := f.Close()
+	if writeErr != nil {
+		_ = os.Remove(targetPath)
+		return nil, DocResult{}, fmt.Errorf("failed to write %q: %w", targetPath, writeErr)
+	}
+	if closeErr != nil {
+		return nil, DocResult{}, fmt.Errorf("failed to close %q: %w", targetPath, closeErr)
+	}
+
 	canonicalPath, err := filepath.EvalSymlinks(targetPath)
 	if err != nil {
 		canonicalPath = targetPath
@@ -868,10 +1312,6 @@ func (rt *runtimeApp) handleAppCreateDoc(ctx context.Context, req *mcp.CallToolR
 		return nil, DocResult{}, err
 	}
 
-	if _, recErr := rt.store.RecordOpenedFile(canonicalPath, ws); recErr != nil {
-		rt.logger.Warnf("failed to persist created file %q: %v", canonicalPath, recErr)
-	}
-
 	return okTextResult("ok"), DocResult{
 		Path:            canonicalPath,
 		Content:         in.Content,
@@ -889,6 +1329,7 @@ func (rt *runtimeApp) handleAppCreateDoc(ctx context.Context, req *mcp.CallToolR
 // SyncDocParams specifies inputs for app_sync_doc.
 type SyncDocParams struct {
 	Path            string  `json:"path"`
+	Workspace       string  `json:"workspace,omitempty"`
 	WorkspaceDir    string  `json:"workspaceDir,omitempty"`
 	Content         string  `json:"content"`
 	BaselineContent *string `json:"baselineContent,omitempty"`
@@ -901,6 +1342,9 @@ type SyncDocParams struct {
 }
 
 func (rt *runtimeApp) handleAppSyncDoc(ctx context.Context, req *mcp.CallToolRequest, in SyncDocParams) (*mcp.CallToolResult, DocResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, DocResult{}, err
+	}
 	if strings.TrimSpace(in.Path) == "" {
 		return nil, DocResult{}, fmt.Errorf("missing required \"path\" parameter")
 	}
@@ -908,9 +1352,10 @@ func (rt *runtimeApp) handleAppSyncDoc(ctx context.Context, req *mcp.CallToolReq
 		return nil, DocResult{}, fmt.Errorf("document content (%d bytes) exceeds %d-byte limit", len(in.Content), MaxDocBytes)
 	}
 
-	uiState, _ := rt.store.LoadUIState()
-	roots := rt.queryClientRoots(ctx, req)
-	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
+	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	if err != nil {
+		return nil, DocResult{}, err
+	}
 
 	canonicalPath, err := resolveMarkdownEntryPath(in.Path, "", ws)
 	if err != nil {
@@ -921,51 +1366,68 @@ func (rt *runtimeApp) handleAppSyncDoc(ctx context.Context, req *mcp.CallToolReq
 	docType := firstNonEmpty(strings.TrimSpace(in.DocType), "auto")
 	keyword := strings.TrimSpace(in.Keyword)
 
-	// Re-read from disk to guard against concurrent external edits (such as agent <!-- review --> tags).
-	if shouldWrite && !in.ForceOverwrite && in.ExpectedMtimeMs > 0 {
-		if st, sErr := os.Stat(canonicalPath); sErr == nil {
-			diskMtimeMs := float64(st.ModTime().UnixNano()) / 1e6
-			if math.Abs(diskMtimeMs-in.ExpectedMtimeMs) >= 1.0 {
-				diskBytes, rErr := os.ReadFile(canonicalPath)
-				if rErr == nil {
-					diskText := strings.ReplaceAll(string(diskBytes), "\r\n", "\n")
-					normIncoming := strings.ReplaceAll(in.Content, "\r\n", "\n")
-					expectedNorm := ""
-					if in.ExpectedContent != nil {
-						expectedNorm = strings.ReplaceAll(*in.ExpectedContent, "\r\n", "\n")
-					}
-					if diskText != normIncoming && (in.ExpectedContent == nil || diskText != expectedNorm) {
-						auditRes, metrics, aErr := rt.runAuditForDoc(ctx, canonicalPath, string(diskBytes), keyword, docType, ws)
-						if aErr != nil {
-							return nil, DocResult{}, aErr
+	unlock := rt.lockFile(canonicalPath)
+	conflictResult, st, writeErr := func() (*DocResult, os.FileInfo, error) {
+		defer unlock()
+
+		// Re-read from disk to guard against concurrent external edits (such as agent <!-- review --> tags).
+		if shouldWrite && !in.ForceOverwrite && in.ExpectedMtimeMs > 0 {
+			if st, sErr := os.Stat(canonicalPath); sErr == nil {
+				diskMtimeMs := float64(st.ModTime().UnixNano()) / 1e6
+				if math.Abs(diskMtimeMs-in.ExpectedMtimeMs) >= 1.0 {
+					diskBytes, rErr := os.ReadFile(canonicalPath)
+					if rErr == nil {
+						diskText := strings.ReplaceAll(string(diskBytes), "\r\n", "\n")
+						normIncoming := strings.ReplaceAll(in.Content, "\r\n", "\n")
+						expectedNorm := ""
+						if in.ExpectedContent != nil {
+							expectedNorm = strings.ReplaceAll(*in.ExpectedContent, "\r\n", "\n")
 						}
-						baseline, _, _ := rt.store.ReadBaseline(canonicalPath)
-						return okTextResult("conflict"), DocResult{
-							Conflict:        true,
-							Path:            canonicalPath,
-							Content:         string(diskBytes),
-							BaselineContent: baseline,
-							MtimeMs:         diskMtimeMs,
-							Size:            st.Size(),
-							DocType:         docType,
-							Keyword:         keyword,
-							WorkspacePath:   ws,
-							Audit:           auditRes,
-							Metrics:         metrics,
-						}, nil
+						if diskText != normIncoming && (in.ExpectedContent == nil || diskText != expectedNorm) {
+							return &DocResult{
+								Conflict:      true,
+								Path:          canonicalPath,
+								Content:       string(diskBytes),
+								MtimeMs:       diskMtimeMs,
+								Size:          st.Size(),
+								DocType:       docType,
+								Keyword:       keyword,
+								WorkspacePath: ws,
+							}, st, nil
+						}
 					}
 				}
 			}
 		}
-	}
 
-	if shouldWrite {
-		existingBytes, rErr := os.ReadFile(canonicalPath)
-		if rErr != nil || string(existingBytes) != in.Content {
-			if err := os.WriteFile(canonicalPath, []byte(in.Content), 0644); err != nil {
-				return nil, DocResult{}, fmt.Errorf("failed to write %q: %w", canonicalPath, err)
+		if shouldWrite {
+			existingBytes, rErr := os.ReadFile(canonicalPath)
+			if rErr != nil || string(existingBytes) != in.Content {
+				if err := writeFileAtomic(canonicalPath, []byte(in.Content)); err != nil {
+					return nil, nil, fmt.Errorf("failed to write %q: %w", canonicalPath, err)
+				}
 			}
 		}
+
+		st, err := os.Stat(canonicalPath)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to stat %q: %w", canonicalPath, err)
+		}
+		return nil, st, nil
+	}()
+	if writeErr != nil {
+		return nil, DocResult{}, writeErr
+	}
+	if conflictResult != nil {
+		auditRes, metrics, aErr := rt.runAuditForDoc(ctx, canonicalPath, conflictResult.Content, keyword, docType, ws)
+		if aErr != nil {
+			return nil, DocResult{}, aErr
+		}
+		baseline, _, _ := rt.store.ReadBaseline(canonicalPath)
+		conflictResult.BaselineContent = baseline
+		conflictResult.Audit = auditRes
+		conflictResult.Metrics = metrics
+		return okTextResult("conflict"), *conflictResult, nil
 	}
 
 	baselineToSave := in.Content
@@ -974,11 +1436,6 @@ func (rt *runtimeApp) handleAppSyncDoc(ctx context.Context, req *mcp.CallToolReq
 	}
 	if wErr := rt.store.WriteBaseline(canonicalPath, baselineToSave); wErr != nil {
 		rt.logger.Warnf("baseline write error for %q: %v", canonicalPath, wErr)
-	}
-
-	st, err := os.Stat(canonicalPath)
-	if err != nil {
-		return nil, DocResult{}, fmt.Errorf("failed to stat %q: %w", canonicalPath, err)
 	}
 
 	auditRes, metrics, err := rt.runAuditForDoc(ctx, canonicalPath, in.Content, keyword, docType, ws)
@@ -1005,6 +1462,7 @@ func (rt *runtimeApp) handleAppSyncDoc(ctx context.Context, req *mcp.CallToolReq
 // PollDocParams specifies inputs for app_poll_doc.
 type PollDocParams struct {
 	Path            string  `json:"path"`
+	Workspace       string  `json:"workspace,omitempty"`
 	WorkspaceDir    string  `json:"workspaceDir,omitempty"`
 	KnownMtimeMs    float64 `json:"knownMtimeMs,omitempty"`
 	CurrentContent  *string `json:"currentContent,omitempty"`
@@ -1026,12 +1484,16 @@ type PollDocResult struct {
 }
 
 func (rt *runtimeApp) handleAppPollDoc(ctx context.Context, req *mcp.CallToolRequest, in PollDocParams) (*mcp.CallToolResult, PollDocResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, PollDocResult{}, err
+	}
 	if strings.TrimSpace(in.Path) == "" {
 		return nil, PollDocResult{}, fmt.Errorf("missing required \"path\" parameter")
 	}
-	uiState, _ := rt.store.LoadUIState()
-	roots := rt.queryClientRoots(ctx, req)
-	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
+	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	if err != nil {
+		return nil, PollDocResult{}, err
+	}
 
 	canonicalPath, err := resolveMarkdownEntryPath(in.Path, "", ws)
 	if err != nil {
@@ -1109,6 +1571,7 @@ func (rt *runtimeApp) handleAppPollDoc(ctx context.Context, req *mcp.CallToolReq
 type AuditTextParams struct {
 	Text         string `json:"text,omitempty"`
 	Path         string `json:"path,omitempty"`
+	Workspace    string `json:"workspace,omitempty"`
 	WorkspaceDir string `json:"workspaceDir,omitempty"`
 	DocType      string `json:"docType,omitempty"`
 	Keyword      string `json:"keyword,omitempty"`
@@ -1150,15 +1613,19 @@ func startProgressHeartbeat(ctx context.Context, req *mcp.CallToolRequest, messa
 }
 
 func (rt *runtimeApp) handleAppAuditText(ctx context.Context, req *mcp.CallToolRequest, in AuditTextParams) (*mcp.CallToolResult, AuditTextResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, AuditTextResult{}, err
+	}
 	if in.Text == "" && strings.TrimSpace(in.Path) == "" {
 		return nil, AuditTextResult{}, fmt.Errorf("audit requires either \"text\" or a valid file \"path\"")
 	}
 	if len(in.Text) > MaxDocBytes {
 		return nil, AuditTextResult{}, fmt.Errorf("text (%d bytes) exceeds %d-byte limit", len(in.Text), MaxDocBytes)
 	}
-	uiState, _ := rt.store.LoadUIState()
-	roots := rt.queryClientRoots(ctx, req)
-	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
+	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	if err != nil {
+		return nil, AuditTextResult{}, err
+	}
 
 	canonicalPath := ""
 	if strings.TrimSpace(in.Path) != "" {
@@ -1193,16 +1660,21 @@ func (rt *runtimeApp) handleAppAuditText(ctx context.Context, req *mcp.CallToolR
 	return okTextResult("ok"), AuditTextResult{Audit: auditRes, Metrics: metrics}, nil
 }
 
-// AppValeRulesParams wraps vale.ValeRuleActionParams with optional workspaceDir.
+// AppValeRulesParams wraps vale.ValeRuleActionParams with workspace scope.
 type AppValeRulesParams struct {
 	vale.ValeRuleActionParams
+	Workspace    string `json:"workspace,omitempty"`
 	WorkspaceDir string `json:"workspaceDir,omitempty"`
 }
 
-func (rt *runtimeApp) handleAppValeRules(ctx context.Context, req *mcp.CallToolRequest, in AppValeRulesParams) (*mcp.CallToolResult, *vale.ValeConfigState, error) {
-	uiState, _ := rt.store.LoadUIState()
-	roots := rt.queryClientRoots(ctx, req)
-	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
+func (rt *runtimeApp) handleAppValeRules(_ context.Context, req *mcp.CallToolRequest, in AppValeRulesParams) (*mcp.CallToolResult, *vale.ValeConfigState, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, nil, err
+	}
+	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	if err != nil {
+		return nil, nil, err
+	}
 
 	res, err := vale.ManageRules(in.ValeRuleActionParams, vale.Config{
 		WorkspaceDir: ws,
@@ -1219,6 +1691,7 @@ func (rt *runtimeApp) handleAppValeRules(ctx context.Context, req *mcp.CallToolR
 type ReadImageParams struct {
 	Path           string `json:"path"`
 	DocPath        string `json:"docPath,omitempty"`
+	Workspace      string `json:"workspace,omitempty"`
 	WorkspaceDir   string `json:"workspaceDir,omitempty"`
 	IncludeDataURL bool   `json:"includeDataUrl,omitempty"`
 }
@@ -1231,10 +1704,14 @@ type ReadImageResult struct {
 	Size        int64  `json:"size"`
 }
 
-func (rt *runtimeApp) handleAppReadImage(ctx context.Context, req *mcp.CallToolRequest, in ReadImageParams) (*mcp.CallToolResult, ReadImageResult, error) {
-	uiState, _ := rt.store.LoadUIState()
-	roots := rt.queryClientRoots(ctx, req)
-	ws := rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
+func (rt *runtimeApp) handleAppReadImage(_ context.Context, req *mcp.CallToolRequest, in ReadImageParams) (*mcp.CallToolResult, ReadImageResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, ReadImageResult{}, err
+	}
+	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	if err != nil {
+		return nil, ReadImageResult{}, err
+	}
 
 	_, rawBytes, mimeType, err := readLocalImageBytes(in.Path, in.DocPath, ws)
 	if err != nil {
@@ -1256,12 +1733,17 @@ func (rt *runtimeApp) handleAppReadImage(ctx context.Context, req *mcp.CallToolR
 }
 
 func (rt *runtimeApp) handleAppAIRewrite(ctx context.Context, req *mcp.CallToolRequest, in RewriteParams) (*mcp.CallToolResult, *RewriteResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, nil, err
+	}
+	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	if err != nil {
+		return nil, nil, err
+	}
+	in.WorkspaceDir = ws
+
 	stopProgress := startProgressHeartbeat(ctx, req, "Generating AI rewrite…")
 	defer stopProgress()
-
-	uiState, _ := rt.store.LoadUIState()
-	roots := rt.queryClientRoots(ctx, req)
-	in.WorkspaceDir = rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
 
 	res, err := rt.ai.Rewrite(ctx, in)
 	if err != nil {
@@ -1273,12 +1755,17 @@ func (rt *runtimeApp) handleAppAIRewrite(ctx context.Context, req *mcp.CallToolR
 }
 
 func (rt *runtimeApp) handleAppTournament(ctx context.Context, req *mcp.CallToolRequest, in TournamentParams) (*mcp.CallToolResult, *TournamentResult, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, nil, err
+	}
+	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	if err != nil {
+		return nil, nil, err
+	}
+	in.WorkspaceDir = ws
+
 	stopProgress := startProgressHeartbeat(ctx, req, "Generating 3-Angle Variant Tournament…")
 	defer stopProgress()
-
-	uiState, _ := rt.store.LoadUIState()
-	roots := rt.queryClientRoots(ctx, req)
-	in.WorkspaceDir = rt.resolveWorkspace(in.WorkspaceDir, roots, uiState)
 
 	res, err := rt.ai.Tournament(ctx, in)
 	if err != nil {

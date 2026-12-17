@@ -53,15 +53,36 @@ jobs:
           mkdir -p "${HOME}/.gemini/config/plugins"
           ln -sfn "${GITHUB_WORKSPACE}" "${HOME}/.gemini/config/plugins/speedgrapher"
 
+      - name: Run launcher & wire tests
+        run: |
+          node --test bin/launch.test.mjs
+          node --test internal/app/ui/src/modules/wire.test.mjs
+
       - name: Run Go vet & tests
         run: go vet ./... && go test ./...
 
-      - name: Run GoReleaser
+      - name: Cross-compile release binaries and checksums
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: goreleaser/goreleaser-action@v6
-        with:
-          distribution: goreleaser
-          version: '~> v2'
-          args: release --clean
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p release-assets
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            EXT=""
+            if [ "${GOOS}" = "windows" ]; then EXT=".exe"; fi
+            OUT="release-assets/speedgrapher-${GOOS}-${GOARCH}${EXT}"
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go build \
+              -ldflags "-s -w -X main.version=${VERSION}" \
+              -o "${OUT}" ./cmd/speedgrapher
+          done
+          (cd release-assets && sha256sum speedgrapher-* > checksums.txt)
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --title "Speedgrapher ${GITHUB_REF_NAME}" \
+            --generate-notes

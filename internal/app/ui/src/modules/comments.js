@@ -176,7 +176,7 @@ export function renderCommentPopover(block) {
           </div>`
         : ''
     }
-    <textarea id="comment-popover-new-input" class="review-comment-input" rows="2" placeholder="Write a persistent <!-- review --> note saved on disk…"></textarea>
+    <textarea id="comment-popover-new-input" class="review-comment-input" rows="2" placeholder="Write a review note saved with this file…"></textarea>
     <div class="comment-composer-footer">
       <button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="close-pop">Close</button>
       <button class="m3-btn m3-btn-primary btn-compact" type="button" data-action="add-new-comment">Add Note</button>

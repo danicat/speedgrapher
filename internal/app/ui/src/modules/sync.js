@@ -45,6 +45,7 @@ import { setStudioMode, renderEmptyState, renderCanvas, enterBlockEditMode } fro
 import { reconcileExternalDiskUpdate } from './ai.js';
 import { renderAgentDock } from './agent-dock.js';
 import { ICONS } from './icons.js';
+import { setElementTooltip } from './tooltips.js';
 
 export function scheduleSaveUiPreferences() {
   if (runtime.prefsDebounceTimer) {
@@ -61,8 +62,6 @@ export async function persistUiPreferencesNow() {
     await callMcpTool('app_save_settings', {
       workspaceDir: state.workspacePath || '',
       ui: {
-        lastFile: state.filePath || '',
-        lastWorkspace: state.workspacePath || '',
         studioMode: state.studioMode,
         activeLenses: Array.from(state.activeLenses),
         docType: state.docType,
@@ -82,11 +81,15 @@ export function updateFilePickerLabel() {
   const filePill = document.getElementById('active-file-pill');
   const labelEl = document.getElementById('active-file-label');
   const closeBtn = document.getElementById('btn-close-file');
-  const isUnsavedDraft = !state.filePath && state.blocks.length > 0;
-  const hasDoc = Boolean(state.filePath || state.blocks.length > 0);
+  const worktreeCue = document.getElementById('worktree-branch-cue');
+  const isUnbound = Boolean(state.needsWorkspace || !state.workspacePath);
+  const isUnsavedDraft = !isUnbound && !state.filePath && state.blocks.length > 0;
+  const hasDoc = Boolean(!isUnbound && (state.filePath || state.blocks.length > 0));
 
   if (labelEl) {
-    if (state.filePath) {
+    if (isUnbound) {
+      labelEl.textContent = 'Connect Workspace';
+    } else if (state.filePath) {
       labelEl.textContent = pathBasename(state.filePath);
     } else if (isUnsavedDraft) {
       labelEl.textContent = 'Untitled';
@@ -97,10 +100,27 @@ export function updateFilePickerLabel() {
 
   if (filePill) {
     filePill.classList.toggle('is-unsaved-draft', isUnsavedDraft);
-    filePill.setAttribute(
-      'data-tip',
-      state.filePath ? state.filePath : isUnsavedDraft ? 'Untitled (unsaved draft)' : 'Open or create Markdown file'
+    setElementTooltip(
+      filePill,
+      isUnbound
+        ? 'Connect this panel to your active workspace'
+        : state.filePath
+          ? state.filePath
+          : isUnsavedDraft
+            ? 'Untitled (unsaved draft)'
+            : 'Switch or open Markdown file',
+      isUnbound ? '' : '⌘O',
+      'bottom'
     );
+  }
+
+  if (worktreeCue) {
+    const isLinked = !isUnbound && Boolean(state.worktree?.isLinked && state.worktree?.branch);
+    setHidden(worktreeCue, !isLinked);
+    if (isLinked) {
+      const repoLabel = state.worktree.repo || pathBasename(state.workspacePath) || 'repo';
+      setElementTooltip(worktreeCue, `${repoLabel} · ${state.worktree.branch}`, '', 'bottom');
+    }
   }
 
   if (saveBtn) {
@@ -314,6 +334,11 @@ export async function createNewDocument(rawFilename, rawDir = '', options = {}) 
 }
 
 export async function toggleFileBrowserPopover(forceOpen = undefined) {
+  if (state.needsWorkspace || !state.workspacePath) {
+    closeFileBrowserPopover();
+    document.getElementById('btn-connect-workspace')?.focus();
+    return;
+  }
   const next = typeof forceOpen === 'boolean' ? forceOpen : !fileBrowserState.open;
   if (!next) {
     closeFileBrowserPopover();
@@ -407,7 +432,6 @@ export function renderFileBrowserPopover() {
   const dirLabel = document.getElementById('fb-current-dir');
   const upBtn = document.getElementById('fb-btn-up');
   const wsBtn = document.getElementById('fb-root-workspace');
-  const homeBtn = document.getElementById('fb-root-home');
   const listEl = document.getElementById('fb-entry-list');
   if (!listEl) return;
 
@@ -418,7 +442,7 @@ export function renderFileBrowserPopover() {
   }
   if (dirLabel) {
     dirLabel.textContent = displayDir;
-    dirLabel.title = fileBrowserState.currentDir || '';
+    setElementTooltip(dirLabel, fileBrowserState.currentDir || '', '', 'bottom');
   }
 
   if (upBtn) {
@@ -431,9 +455,6 @@ export function renderFileBrowserPopover() {
       'active',
       Boolean(fileBrowserState.workspaceDir && fileBrowserState.currentDir === fileBrowserState.workspaceDir)
     );
-  }
-  if (homeBtn) {
-    homeBtn.classList.toggle('active', Boolean(home && fileBrowserState.currentDir === home));
   }
 
   const entries = getFilteredFileBrowserEntries();
@@ -590,10 +611,10 @@ export function updateDocNavButtons() {
   setHidden(cluster, !hasBack && !hasFwd);
 
   backBtn.disabled = !hasBack;
-  backBtn.setAttribute('data-tooltip', 'Back');
+  setElementTooltip(backBtn, 'Back', '⌘[', 'bottom');
 
   fwdBtn.disabled = !hasFwd;
-  fwdBtn.setAttribute('data-tooltip', 'Forward');
+  setElementTooltip(fwdBtn, 'Forward', '⌘]', 'bottom');
 }
 
 function isLikelyNonMarkdownFileLink(target) {

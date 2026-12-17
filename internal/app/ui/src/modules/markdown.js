@@ -947,13 +947,11 @@ export function updateUndoRedoButtons() {
   if (undoBtn) {
     const canUndo = runtime.undoStack.length > 1;
     undoBtn.disabled = !canUndo;
-    undoBtn.setAttribute('data-tooltip', 'Undo');
   }
 
   if (redoBtn) {
     const canRedo = runtime.redoStack.length > 0;
     redoBtn.disabled = !canRedo;
-    redoBtn.setAttribute('data-tooltip', 'Redo');
   }
 }
 

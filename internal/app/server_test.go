@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,7 +36,7 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
-func setupTestMCPApp(t *testing.T, roots []*mcp.Root, valeBin string) (*mcp.ClientSession, *runtimeApp, func()) {
+func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, advertiseUI bool) (*mcp.ClientSession, *runtimeApp, func()) {
 	t.Helper()
 	dataDir := t.TempDir()
 	wsDir := t.TempDir()
@@ -52,9 +53,10 @@ func setupTestMCPApp(t *testing.T, roots []*mcp.Root, valeBin string) (*mcp.Clie
 			PluginRoot:   filepath.Join("..", ".."),
 			ValeBinPath:  valeBin,
 		},
-		store:  store,
-		logger: NewLogger(dataDir),
+		store:      store,
+		logger:     NewLogger(dataDir),
 		ai:     NewAIClient(store, NewLogger(dataDir), filepath.Join("..", "..")),
+		bind:   newBindRendezvous(),
 	}
 	rt.registerResource(server)
 	rt.registerTools(server)
@@ -67,14 +69,14 @@ func setupTestMCPApp(t *testing.T, roots []*mcp.Root, valeBin string) (*mcp.Clie
 		errCh <- server.Run(ctx, serverTransport)
 	}()
 
-	var clientOpts *mcp.ClientOptions
+	caps := &mcp.ClientCapabilities{}
 	if roots != nil {
-		clientOpts = &mcp.ClientOptions{
-			Capabilities: &mcp.ClientCapabilities{
-				RootsV2: &mcp.RootCapabilities{},
-			},
-		}
+		caps.RootsV2 = &mcp.RootCapabilities{}
 	}
+	if advertiseUI {
+		caps.AddExtension(uiExtensionKey, map[string]any{})
+	}
+	clientOpts := &mcp.ClientOptions{Capabilities: caps}
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-host", Version: "1.0"}, clientOpts)
 	if roots != nil {
 		client.AddRoots(roots...)
@@ -91,6 +93,11 @@ func setupTestMCPApp(t *testing.T, roots []*mcp.Root, valeBin string) (*mcp.Clie
 		<-errCh
 	}
 	return session, rt, cleanup
+}
+
+func setupTestMCPApp(t *testing.T, roots []*mcp.Root, valeBin string) (*mcp.ClientSession, *runtimeApp, func()) {
+	t.Helper()
+	return setupTestMCPAppWithUI(t, roots, valeBin, true)
 }
 
 func decodeStructured(t *testing.T, res *mcp.CallToolResult, dst any) {
@@ -139,6 +146,9 @@ func TestAppResourceAndToolMetadata(t *testing.T) {
 	if pb, ok := contentUIMeta["prefersBorder"].(bool); !ok || pb {
 		t.Errorf("ReadResource Contents[0].Meta[ui].prefersBorder = %+v, want false", c.Meta)
 	}
+	if _, ok := contentUIMeta["csp"].(map[string]any); !ok {
+		t.Errorf("ReadResource Contents[0].Meta[ui].csp missing: %+v", c.Meta)
+	}
 
 	toolsRes, err := session.ListTools(ctx, nil)
 	if err != nil {
@@ -174,6 +184,9 @@ func TestAppResourceAndToolMetadata(t *testing.T) {
 	if ep0["type"] != "aux_pane" {
 		t.Errorf("entrypoint type = %v, want aux_pane", ep0["type"])
 	}
+	if hfc, ok := ep0["hideFloatingComposer"].(bool); !ok || !hfc {
+		t.Errorf("entrypoint hideFloatingComposer = %v, want true", ep0["hideFloatingComposer"])
+	}
 
 	appTool := byName["app_open_doc"]
 	if appTool == nil {
@@ -196,11 +209,10 @@ func TestOpenSpeedgrapherEmptyArgsAndWorkspaceResolution(t *testing.T) {
 	}
 	canonDocA, _ := filepath.EvalSymlinks(docInA)
 
-	session, rt, cleanup := setupTestMCPApp(t, nil, "")
+	session, _, cleanup := setupTestMCPApp(t, nil, "")
 	defer cleanup()
-	canonCfgWS, _ := filepath.EvalSymlinks(rt.cfg.WorkspaceDir)
 
-	// 1. Empty {} before any persisted lastFile falls back to configured WorkspaceDir.
+	// 1. Empty {} launch returns unbound state with zero LastWorkspace/$HOME fallback.
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_speedgrapher",
 		Arguments: map[string]any{},
@@ -210,49 +222,11 @@ func TestOpenSpeedgrapherEmptyArgsAndWorkspaceResolution(t *testing.T) {
 	}
 	var openOut OpenResult
 	decodeStructured(t, res, &openOut)
-	if openOut.WorkspaceDir != canonCfgWS {
-		t.Errorf("WorkspaceDir = %q, want %q", openOut.WorkspaceDir, canonCfgWS)
-	}
-	if openOut.Path != "" {
-		t.Errorf("expected empty initial Path, got %q", openOut.Path)
+	if !openOut.NeedsWorkspace || openOut.WorkspaceDir != "" || openOut.Path != "" {
+		t.Fatalf("expected unbound state on {}, got %+v", openOut)
 	}
 
-	// 2. Open explicit file inside PluginRoot-like directory and verify {} restores it (no blacklisting).
-	simPluginRoot := t.TempDir()
-	rt.cfg.PluginRoot = simPluginRoot
-	simPluginDoc := filepath.Join(simPluginRoot, "docs.md")
-	if err := os.WriteFile(simPluginDoc, []byte("# Plugin Doc\n\nRestores cleanly.\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	canonSimPluginDoc, _ := filepath.EvalSymlinks(simPluginDoc)
-
-	resPlugin, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "open_speedgrapher",
-		Arguments: map[string]any{"path": simPluginDoc},
-	})
-	if err != nil {
-		t.Fatalf("open_speedgrapher plugin doc: %v", err)
-	}
-	var pluginOut OpenResult
-	decodeStructured(t, resPlugin, &pluginOut)
-	if pluginOut.Path != canonSimPluginDoc {
-		t.Fatalf("pluginOut.Path = %q, want %q", pluginOut.Path, canonSimPluginDoc)
-	}
-
-	resPluginRestore, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "open_speedgrapher",
-		Arguments: map[string]any{},
-	})
-	if err != nil {
-		t.Fatalf("restore plugin doc {}: %v", err)
-	}
-	var pluginRestoreOut OpenResult
-	decodeStructured(t, resPluginRestore, &pluginRestoreOut)
-	if pluginRestoreOut.Path != canonSimPluginDoc {
-		t.Errorf("expected restored pluginRoot lastFile %q, got %q", canonSimPluginDoc, pluginRestoreOut.Path)
-	}
-
-	// 3. Open explicit file in rootA with mode, then verify subsequent {} call restores it and updates workspace.
+	// 2. Open explicit file in rootA with mode.
 	res2, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_speedgrapher",
 		Arguments: map[string]any{"path": docInA, "workspace": rootA, "mode": "editor"},
@@ -262,10 +236,11 @@ func TestOpenSpeedgrapherEmptyArgsAndWorkspaceResolution(t *testing.T) {
 	}
 	var openOut2 OpenResult
 	decodeStructured(t, res2, &openOut2)
-	if openOut2.Path != canonDocA || openOut2.Mode != "editor" || openOut2.WorkspaceDir != canonA {
+	if openOut2.NeedsWorkspace || openOut2.Path != canonDocA || openOut2.Mode != "editor" || openOut2.WorkspaceDir != canonA {
 		t.Fatalf("unexpected openOut2: %+v", openOut2)
 	}
 
+	// 3. Subsequent empty {} call STILL returns unbound state (stateless per request).
 	res3, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_speedgrapher",
 		Arguments: map[string]any{},
@@ -275,8 +250,8 @@ func TestOpenSpeedgrapherEmptyArgsAndWorkspaceResolution(t *testing.T) {
 	}
 	var openOut3 OpenResult
 	decodeStructured(t, res3, &openOut3)
-	if openOut3.Path != canonDocA {
-		t.Errorf("expected restored lastFile %q, got %q", canonDocA, openOut3.Path)
+	if !openOut3.NeedsWorkspace || openOut3.WorkspaceDir != "" || openOut3.Path != "" {
+		t.Fatalf("expected stateless unbound state on second {}, got %+v", openOut3)
 	}
 }
 
@@ -316,7 +291,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	// 1. app_open_doc
 	openRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "app_open_doc",
-		Arguments: map[string]any{"path": docPath},
+		Arguments: map[string]any{"path": docPath, "workspace": workDir},
 	})
 	if err != nil {
 		t.Fatalf("app_open_doc: %v", err)
@@ -336,6 +311,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 		Name: "app_sync_doc",
 		Arguments: map[string]any{
 			"path":            docOut.Path,
+			"workspace":       workDir,
 			"content":         "# Draft\n\nLocal stale edit.\n",
 			"expectedMtimeMs": docOut.MtimeMs - 5000,
 			"expectedContent": initialMD,
@@ -354,7 +330,8 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	badPollRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_poll_doc",
 		Arguments: map[string]any{
-			"path": nonMarkdownPath,
+			"path":      nonMarkdownPath,
+			"workspace": workDir,
 		},
 	})
 	if err == nil && !badPollRes.IsError {
@@ -365,6 +342,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 		Name: "app_poll_doc",
 		Arguments: map[string]any{
 			"path":         docOut.Path,
+			"workspace":    workDir,
 			"knownMtimeMs": docOut.MtimeMs - 5000,
 		},
 	})
@@ -381,14 +359,15 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	badAuditRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_audit_text",
 		Arguments: map[string]any{
-			"path": nonMarkdownPath,
+			"path":      nonMarkdownPath,
+			"workspace": workDir,
 		},
 	})
 	if err == nil && !badAuditRes.IsError {
 		t.Fatalf("expected app_audit_text to reject non-Markdown path %q", nonMarkdownPath)
 	}
-	if !isBlockedSystemPath("/etc/passwd") || !isBlockedSystemPath("/Users/demo/.ssh/id_rsa") || !isBlockedSystemPath("/Users/demo/.aws/credentials") {
-		t.Errorf("expected isBlockedSystemPath to block /etc/passwd, .ssh, and .aws paths")
+	if !isBlockedSystemPath("/etc/passwd") || !isBlockedSystemPath("/Users/demo/.ssh/id_rsa") || !isBlockedSystemPath("/Users/demo/.aws/credentials") || !isBlockedSystemPath("/Users/demo/.azure/config") || !isBlockedSystemPath("/Users/demo/Library/Keychains/login.keychain") {
+		t.Errorf("expected isBlockedSystemPath to block /etc/passwd, .ssh, .aws, .azure, and Keychains paths")
 	}
 	if got := redactSecrets("failed with key=AIzaSyTestSecretKeyValue123456 and Bearer secretToken99"); strings.Contains(got, "AIzaSy") || strings.Contains(got, "secretToken99") {
 		t.Errorf("redactSecrets leaked credentials: %q", got)
@@ -397,9 +376,9 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	auditTextRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_audit_text",
 		Arguments: map[string]any{
-			"text":         "# Unsaved Draft\n\nPlain prose explains what the code does.\n",
-			"workspaceDir": workDir,
-			"docType":      "doc",
+			"text":      "# Unsaved Draft\n\nPlain prose explains what the code does.\n",
+			"workspace": workDir,
+			"docType":   "doc",
 		},
 	})
 	if err != nil {
@@ -414,7 +393,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	// 5. app_list_dir & app_read_image + MCP ResourceTemplate BlobResourceContents (including 1 MiB hero PNG)
 	dirRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "app_list_dir",
-		Arguments: map[string]any{"dir": workDir},
+		Arguments: map[string]any{"dir": workDir, "workspace": workDir},
 	})
 	if err != nil {
 		t.Fatalf("app_list_dir: %v", err)
@@ -425,7 +404,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 
 	imgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "app_read_image",
-		Arguments: map[string]any{"path": "diagram.png", "docPath": docOut.Path},
+		Arguments: map[string]any{"path": "diagram.png", "docPath": docOut.Path, "workspace": workDir},
 	})
 	if err != nil {
 		t.Fatalf("app_read_image: %v", err)
@@ -438,7 +417,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 
 	heroRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "app_read_image",
-		Arguments: map[string]any{"path": "hero.png", "docPath": docOut.Path},
+		Arguments: map[string]any{"path": "hero.png", "docPath": docOut.Path, "workspace": workDir},
 	})
 	if err != nil {
 		t.Fatalf("app_read_image hero.png: %v", err)
@@ -461,7 +440,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	// Explicit inline fallback still works when host lacks serverResources.
 	heroInlineRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "app_read_image",
-		Arguments: map[string]any{"path": "hero.png", "docPath": docOut.Path, "includeDataUrl": true},
+		Arguments: map[string]any{"path": "hero.png", "docPath": docOut.Path, "workspace": workDir, "includeDataUrl": true},
 	})
 	if err != nil {
 		t.Fatalf("app_read_image hero.png inline fallback: %v", err)
@@ -510,7 +489,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 
 	bigImgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "app_read_image",
-		Arguments: map[string]any{"path": "huge.png", "docPath": docOut.Path},
+		Arguments: map[string]any{"path": "huge.png", "docPath": docOut.Path, "workspace": workDir},
 	})
 	if err == nil && !bigImgRes.IsError {
 		t.Fatalf("expected huge.png to fail maxImageBytes check")
@@ -579,7 +558,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 			var payloadJSON map[string]any
 			_ = json.Unmarshal(rawBody, &payloadJSON)
 			var responseText string
-			if strings.Contains(string(rawBody), "3-Angle Variant Tournament") {
+			if strings.Contains(string(rawBody), "3 genuinely contrasting editorial angles") {
 				responseText = `{"angles":[{"id":"concise","label":"Sharp & Concise","rationale":"Tight","raw":"We cut tail latency 40%."},{"id":"story","label":"Storytelling & Voice","rationale":"Concrete","raw":"Tail sampling saved our p99."},{"id":"metrics","label":"Metrics & Technical Depth","rationale":"Quantified","raw":"Across 140 services, tail sampling cut volume 62%."}]}`
 			} else {
 				responseText = `{"proposals":[{"id":"b-1","newRaw":"Rewritten sentence.","summary":"Clearer phrasing"}]}`
@@ -605,6 +584,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	rewriteRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_ai_rewrite",
 		Arguments: map[string]any{
+			"workspace":   workDir,
 			"skill":       "readability",
 			"instruction": "Tighten prose",
 			"targetBlocks": []map[string]any{
@@ -617,14 +597,15 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	}
 	var rewriteOut RewriteResult
 	decodeStructured(t, rewriteRes, &rewriteOut)
-	if len(rewriteOut.Proposals) != 1 || rewriteOut.Proposals[0].NewRaw != "Rewritten sentence." {
+	if len(rewriteOut.Proposals) != 1 || rewriteOut.Proposals[0].NewRaw != "Rewritten sentence." || rewriteOut.AuthMode != "apikey" {
 		t.Fatalf("unexpected rewrite output: %+v", rewriteOut)
 	}
 
 	tourneyRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_tournament",
 		Arguments: map[string]any{
-			"passage": "Original sentence.",
+			"workspace": workDir,
+			"passage":   "Original sentence.",
 		},
 	})
 	if err != nil {
@@ -632,8 +613,8 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	}
 	var tourneyOut TournamentResult
 	decodeStructured(t, tourneyRes, &tourneyOut)
-	if len(tourneyOut.Angles) != 3 {
-		t.Fatalf("expected 3 tournament angles, got %+v", tourneyOut)
+	if len(tourneyOut.Angles) != 3 || tourneyOut.AuthMode != "apikey" {
+		t.Fatalf("expected 3 tournament angles with apikey authMode, got %+v", tourneyOut)
 	}
 
 	if logBytes, err := os.ReadFile(rt.logger.logPath); err == nil {
@@ -750,5 +731,416 @@ func TestAppSyncDocSkipsWriteWhenUnchanged(t *testing.T) {
 	}
 	if !st.ModTime().Equal(oldTime) {
 		t.Fatalf("expected mtime to stay %v when content is unchanged, got %v", oldTime, st.ModTime())
+	}
+}
+
+func TestUICapabilityGate(t *testing.T) {
+	ctx := context.Background()
+	nonUISession, _, cleanup := setupTestMCPAppWithUI(t, nil, "", false)
+	defer cleanup()
+
+	// Public model tool open_speedgrapher remains callable by non-UI (CLI) clients.
+	openRes, err := nonUISession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_speedgrapher",
+		Arguments: map[string]any{},
+	})
+	if err != nil || openRes.IsError {
+		t.Fatalf("expected open_speedgrapher to succeed for non-UI client, got err=%v res=%+v", err, openRes)
+	}
+
+	// All app-only tools must reject clients that did not advertise io.modelcontextprotocol/ui.
+	for _, toolName := range []string{
+		"app_get_state",
+		"app_save_settings",
+		"app_list_dir",
+		"app_open_doc",
+		"app_create_doc",
+		"app_sync_doc",
+		"app_poll_doc",
+		"app_audit_text",
+		"app_vale_rules",
+		"app_read_image",
+		"app_ai_rewrite",
+		"app_tournament",
+		"app_wait_workspace_bind",
+		"app_configure_enterprise_auth",
+		"app_refresh_auth",
+	} {
+		res, callErr := nonUISession.CallTool(ctx, &mcp.CallToolParams{
+			Name:      toolName,
+			Arguments: map[string]any{},
+		})
+		if callErr == nil && !res.IsError {
+			t.Errorf("expected %s to reject non-UI client", toolName)
+		}
+	}
+}
+
+func TestConnectWorkspaceBindTokenRendezvous(t *testing.T) {
+	ctx := context.Background()
+	session, _, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+
+	wsDir := t.TempDir()
+	canonWS, _ := filepath.EvalSymlinks(wsDir)
+
+	// 1. Wait-then-fulfill with instant wakeup.
+	token1 := "bind_tok_alpha_123456"
+	type waitOut struct {
+		res *mcp.CallToolResult
+		err error
+	}
+	ch := make(chan waitOut, 1)
+	go func() {
+		r, e := session.CallTool(ctx, &mcp.CallToolParams{
+			Name: "app_wait_workspace_bind",
+			Arguments: map[string]any{
+				"bind_token": token1,
+				"timeout_ms": 5000,
+			},
+		})
+		ch <- waitOut{res: r, err: e}
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	openRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "open_speedgrapher",
+		Arguments: map[string]any{
+			"workspace":  wsDir,
+			"bind_token": token1,
+		},
+	})
+	if err != nil || openRes.IsError {
+		t.Fatalf("open_speedgrapher fulfill failed: err=%v res=%+v", err, openRes)
+	}
+
+	got := <-ch
+	if got.err != nil {
+		t.Fatalf("app_wait_workspace_bind failed: %v", got.err)
+	}
+	var bindOut WaitWorkspaceBindResult
+	decodeStructured(t, got.res, &bindOut)
+	if !bindOut.Bound || bindOut.WorkspaceDir != canonWS || bindOut.State == nil || bindOut.State.NeedsWorkspace {
+		t.Fatalf("unexpected bindOut: %+v", bindOut)
+	}
+
+	// Single-use: waiting again with token1 must not re-return the consumed slot.
+	replayRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_wait_workspace_bind",
+		Arguments: map[string]any{
+			"bind_token": token1,
+			"timeout_ms": 1000,
+		},
+	})
+	if err != nil {
+		t.Fatalf("replay wait failed: %v", err)
+	}
+	var replayOut WaitWorkspaceBindResult
+	decodeStructured(t, replayRes, &replayOut)
+	if replayOut.Bound {
+		t.Fatalf("expected consumed token to be single-use, got bound=true")
+	}
+
+	// 2. Fulfill-then-wait returns immediately.
+	token2 := "bind_tok_beta_987654"
+	if _, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "open_speedgrapher",
+		Arguments: map[string]any{
+			"workspace":  wsDir,
+			"bind_token": token2,
+		},
+	}); err != nil {
+		t.Fatalf("fulfill token2: %v", err)
+	}
+	waitRes2, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_wait_workspace_bind",
+		Arguments: map[string]any{
+			"bind_token": token2,
+			"timeout_ms": 2000,
+		},
+	})
+	if err != nil {
+		t.Fatalf("wait token2: %v", err)
+	}
+	var bindOut2 WaitWorkspaceBindResult
+	decodeStructured(t, waitRes2, &bindOut2)
+	if !bindOut2.Bound || bindOut2.WorkspaceDir != canonWS {
+		t.Fatalf("expected immediate bind on fulfill-then-wait, got %+v", bindOut2)
+	}
+
+	// 3. Invalid bind_token is rejected.
+	badRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_wait_workspace_bind",
+		Arguments: map[string]any{
+			"bind_token": "bad tok!",
+		},
+	})
+	if err == nil && !badRes.IsError {
+		t.Fatalf("expected invalid bind_token to be rejected")
+	}
+}
+
+func TestGitWorktreeDetectionAndLayer2RepoInheritance(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	ctx := context.Background()
+	session, _, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+
+	baseDir := t.TempDir()
+	primaryDir := filepath.Join(baseDir, "myrepo")
+	linkedDir := filepath.Join(baseDir, "myrepo-linked")
+	if err := os.MkdirAll(primaryDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	runGit(primaryDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(primaryDir, "README.md"), []byte("# Primary\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(primaryDir, "add", "README.md")
+	runGit(primaryDir, "commit", "-m", "initial")
+	runGit(primaryDir, "worktree", "add", "-b", "feat/worktree-test", linkedDir)
+
+	// Primary checkout reports IsLinked=false.
+	primRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_speedgrapher",
+		Arguments: map[string]any{"workspace": primaryDir},
+	})
+	if err != nil {
+		t.Fatalf("open primary: %v", err)
+	}
+	var primOut OpenResult
+	decodeStructured(t, primRes, &primOut)
+	if primOut.Worktree == nil || primOut.Worktree.IsLinked || primOut.Worktree.Repo != "myrepo" || primOut.Worktree.Branch != "main" {
+		t.Fatalf("unexpected primary worktree info: %+v", primOut.Worktree)
+	}
+
+	// Save Layer 2 workspace override in primary checkout.
+	saveRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_settings",
+		Arguments: map[string]any{
+			"workspaceDir": primaryDir,
+			"workspace": map[string]any{
+				"modelOverride": "gemini-4-hydrogen",
+				"keyword":       "worktree-inherited",
+			},
+		},
+	})
+	if err != nil || saveRes.IsError {
+		t.Fatalf("save primary workspace settings failed: err=%v res=%+v", err, saveRes)
+	}
+
+	// Linked worktree reports IsLinked=true AND inherits Layer 2 config from primary repo!
+	linkRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_state",
+		Arguments: map[string]any{"workspace": linkedDir},
+	})
+	if err != nil {
+		t.Fatalf("app_get_state linked: %v", err)
+	}
+	var linkState AppStateResult
+	decodeStructured(t, linkRes, &linkState)
+	if linkState.Worktree == nil || !linkState.Worktree.IsLinked || linkState.Worktree.Repo != "myrepo" || linkState.Worktree.Branch != "feat/worktree-test" {
+		t.Fatalf("unexpected linked worktree info: %+v", linkState.Worktree)
+	}
+	if linkState.WorkspaceConfig.Keyword != "worktree-inherited" || linkState.WorkspaceConfig.ModelOverride != "gemini-4-hydrogen" {
+		t.Fatalf("expected linked worktree to inherit Layer 2 repo config, got %+v", linkState.WorkspaceConfig)
+	}
+}
+
+func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
+	ctx := context.Background()
+	session, rt, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GCP_PROJECT", "")
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing-adc.json"))
+
+	// 1. app_configure_enterprise_auth writes ${PLUGIN_DATA}/.env with mode 0600 and reloads in-process.
+	cfgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_configure_enterprise_auth",
+		Arguments: map[string]any{
+			"project":  "demo-enterprise-proj",
+			"location": "global",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_configure_enterprise_auth: %v", err)
+	}
+	var cfgOut ConfigureEnterpriseAuthResult
+	decodeStructured(t, cfgRes, &cfgOut)
+	wantEnvPath := filepath.Join(rt.cfg.DataDir, ".env")
+	if !cfgOut.Saved || cfgOut.EnvPath != wantEnvPath {
+		t.Fatalf("unexpected app_configure_enterprise_auth output: %+v", cfgOut)
+	}
+	st, err := os.Stat(wantEnvPath)
+	if err != nil {
+		t.Fatalf("stat .env: %v", err)
+	}
+	if st.Mode().Perm() != 0600 {
+		t.Errorf(".env mode = %o, want 0600", st.Mode().Perm())
+	}
+
+	// 1b. app_refresh_auth with expected_backend="gemini_api" fails fast when .env is configured for enterprise.
+	mismatchRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_refresh_auth",
+		Arguments: map[string]any{
+			"expected_backend": "gemini_api",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_refresh_auth mismatch: %v", err)
+	}
+	var mismatchOut AuthProbeResult
+	decodeStructured(t, mismatchRes, &mismatchOut)
+	if mismatchOut.OK || mismatchOut.Backend != "gemini_enterprise" {
+		t.Fatalf("expected backend mismatch failure, got %+v", mismatchOut)
+	}
+
+	// 2. Writing GOOGLE_GENAI_USE_ENTERPRISE=false + GEMINI_API_KEY into ${PLUGIN_DATA}/.env hot-reloads via app_refresh_auth.
+	rt.ai.httpClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"models":[{"name":"models/gemini-4-hydrogen"}]}`)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+	if err := os.WriteFile(wantEnvPath, []byte("GOOGLE_GENAI_USE_ENTERPRISE=false\nGEMINI_API_KEY=AIzaSyFromDotEnv123456\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	refreshRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_refresh_auth",
+		Arguments: map[string]any{
+			"expected_backend": "gemini_api",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_refresh_auth api key: %v", err)
+	}
+	var refreshOut AuthProbeResult
+	decodeStructured(t, refreshRes, &refreshOut)
+	if !refreshOut.OK || refreshOut.Backend != "gemini_api" || !refreshOut.AISettings.Configured {
+		t.Fatalf("expected successful gemini_api probe, got %+v", refreshOut)
+	}
+	stateRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_state",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("app_get_state: %v", err)
+	}
+	var stateOut AppStateResult
+	decodeStructured(t, stateRes, &stateOut)
+	if !stateOut.AISettings.Configured || stateOut.AISettings.EnvPath != wantEnvPath || stateOut.AISettings.Backend != "gemini_api" {
+		t.Fatalf("expected Layer 1 auth from .env, got %+v", stateOut.AISettings)
+	}
+	if !stateOut.NeedsWorkspace {
+		t.Errorf("expected NeedsWorkspace=true when workspace is omitted in app_get_state")
+	}
+
+	// 3. Process env takes precedence over .env.
+	t.Setenv("GEMINI_API_KEY", "AIzaSyFromProcessEnv999")
+	stateRes2, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_state",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("app_get_state (process env): %v", err)
+	}
+	var stateOut2 AppStateResult
+	decodeStructured(t, stateRes2, &stateOut2)
+	if stateOut2.AISettings.CredentialSource != "process env" || stateOut2.AISettings.APIKeyMask != "••••999" && stateOut2.AISettings.APIKeyMask != "••••v999" {
+		t.Fatalf("expected process env precedence, got source=%q mask=%q", stateOut2.AISettings.CredentialSource, stateOut2.AISettings.APIKeyMask)
+	}
+
+	// 4. Layer 3 preferences persist to ${PLUGIN_DATA}/preferences.json (including when UI injects workspace: "").
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_settings",
+		Arguments: map[string]any{
+			"workspace": "",
+			"ui": map[string]any{
+				"studioMode": "editor",
+				"themeMode":  "dark",
+			},
+		},
+	}); err != nil || res.IsError {
+		t.Fatalf("app_save_settings UI-only: err=%v res=%+v", err, res)
+	}
+	prefsPath := filepath.Join(rt.cfg.DataDir, "preferences.json")
+	if _, err := os.Stat(prefsPath); err != nil {
+		t.Fatalf("expected Layer 3 preferences at %s: %v", prefsPath, err)
+	}
+}
+
+func TestPathConfinementAndSymlinkEscape(t *testing.T) {
+	ctx := context.Background()
+	session, _, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+
+	boundWS := t.TempDir()
+	outsideWS := t.TempDir()
+	outsideDoc := filepath.Join(outsideWS, "secret.md")
+	if err := os.WriteFile(outsideDoc, []byte("# Secret\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(boundWS, "escape.md")
+	if err := os.Symlink(outsideDoc, escapeLink); err != nil {
+		t.Skipf("symlink creation unsupported: %v", err)
+	}
+
+	// Direct outside path rejected.
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_open_doc",
+		Arguments: map[string]any{"path": outsideDoc, "workspace": boundWS},
+	}); err == nil && !res.IsError {
+		t.Fatalf("expected app_open_doc to block path outside bound workspace")
+	}
+
+	// Symlink escaping bound workspace rejected.
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_open_doc",
+		Arguments: map[string]any{"path": escapeLink, "workspace": boundWS},
+	}); err == nil && !res.IsError {
+		t.Fatalf("expected app_open_doc to block symlink escaping bound workspace")
+	}
+
+	// Listing outside directory rejected.
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_list_dir",
+		Arguments: map[string]any{"dir": outsideWS, "workspace": boundWS},
+	}); err == nil && !res.IsError {
+		t.Fatalf("expected app_list_dir to block directory outside bound workspace")
+	}
+
+	// Creating doc inside symlinked dir escaping bound workspace rejected.
+	escapeDir := filepath.Join(boundWS, "escapedir")
+	if err := os.Symlink(outsideWS, escapeDir); err == nil {
+		if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "app_create_doc",
+			Arguments: map[string]any{"filename": "new.md", "dir": escapeDir, "workspace": boundWS},
+		}); err == nil && !res.IsError {
+			t.Fatalf("expected app_create_doc to block symlinked directory escaping bound workspace")
+		}
 	}
 }

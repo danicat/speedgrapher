@@ -433,6 +433,9 @@ export async function loadValeRulesAndVocab(scopeOverride = undefined) {
   state.valeRulesData.scope = targetScope;
   renderValeRulesTab();
   renderVocabTab();
+  if (state.needsWorkspace || !state.workspacePath) {
+    return;
+  }
   try {
     const res = await callMcpTool('app_vale_rules', {
       action: 'list',
@@ -480,6 +483,7 @@ export async function setValeSettingsScope(scope) {
 }
 
 export async function setValeRuleEnabled(ruleId, enabled, scopeOverride = undefined) {
+  if (state.needsWorkspace || !state.workspacePath) return;
   const targetScope =
     scopeOverride === 'global' || scopeOverride === 'local'
       ? scopeOverride
@@ -518,6 +522,7 @@ export async function setValeRuleEnabled(ruleId, enabled, scopeOverride = undefi
 }
 
 export async function resetValeRuleToGlobal(ruleId) {
+  if (state.needsWorkspace || !state.workspacePath) return;
   const currentScope = state.valeRulesData.scope === 'global' ? 'global' : 'local';
   try {
     clearError();
@@ -540,6 +545,7 @@ export async function resetValeRuleToGlobal(ruleId) {
 }
 
 export async function addTermToValeVocab(term, scopeOverride = undefined) {
+  if (state.needsWorkspace || !state.workspacePath) return;
   const clean = (term || '').trim();
   if (!clean) return;
   const targetScope =
@@ -579,6 +585,7 @@ export async function addTermToValeVocab(term, scopeOverride = undefined) {
 }
 
 export async function removeTermFromValeVocab(term, scopeOverride = undefined) {
+  if (state.needsWorkspace || !state.workspacePath) return;
   const clean = (term || '').trim();
   if (!clean) return;
   const uiScope = state.valeRulesData.scope === 'global' ? 'global' : 'local';
@@ -652,6 +659,10 @@ export function renderValeRulesTab() {
   });
 
   listEl.innerHTML = '';
+  if (state.needsWorkspace || !state.workspacePath) {
+    listEl.innerHTML = `<div class="settings-empty-msg">Connect a workspace to view or edit grammar rules.</div>`;
+    return;
+  }
   if (filtered.length === 0) {
     listEl.innerHTML = `<div class="settings-empty-msg">No matching Vale rules found.</div>`;
     return;
@@ -812,6 +823,8 @@ export function updateHeaderTelemetry() {
   updateFilePickerLabel();
 
   const isReaderMode = state.studioMode === 'reader';
+  const aiConfigured = Boolean(state.aiSettings?.configured);
+  const aiSetupHint = 'Configure AI in Settings to enable local AI';
   const totalReviews = getTotalReviewComments();
   const revBtn = document.getElementById('btn-send-review-agent');
   const revLabel = document.getElementById('review-count-label');
@@ -826,10 +839,49 @@ export function updateHeaderTelemetry() {
   } else {
     if (revLabel) revLabel.textContent = `${totalReviews}`;
     if (revBtn) {
-      revBtn.disabled = totalReviews === 0;
+      revBtn.disabled = !aiConfigured || totalReviews === 0;
       revBtn.classList.remove('is-dispatched');
+      setElementTooltip(
+        revBtn,
+        aiConfigured ? 'Resolve review notes (Local AI)' : aiSetupHint,
+        '',
+        'bottom'
+      );
     }
     setHidden('btn-send-review-agent', isReaderMode || totalReviews === 0);
+  }
+
+  const localRewriteBtn = document.getElementById('btn-local-ai-rewrite');
+  if (localRewriteBtn) {
+    localRewriteBtn.disabled = !aiConfigured;
+    setElementTooltip(
+      localRewriteBtn,
+      aiConfigured ? 'Local AI Rewrite' : aiSetupHint,
+      aiConfigured ? '⇧⌘K' : '',
+      'bottom'
+    );
+  }
+
+  const seoFixBtn = document.getElementById('btn-seo-agent-fix');
+  if (seoFixBtn) {
+    seoFixBtn.disabled = !aiConfigured;
+    setElementTooltip(
+      seoFixBtn,
+      aiConfigured ? 'Stage frontmatter fixes with local Gemini' : aiSetupHint,
+      '',
+      'bottom'
+    );
+  }
+
+  const tourneyBtn = document.getElementById('fmt-btn-tourney');
+  if (tourneyBtn) {
+    tourneyBtn.disabled = !aiConfigured;
+    setElementTooltip(
+      tourneyBtn,
+      aiConfigured ? 'Local AI: 3 Angles' : aiSetupHint,
+      '',
+      'bottom'
+    );
   }
 
   renderSeoAndGeoPopover();
@@ -840,7 +892,7 @@ export function updateHeaderTelemetry() {
 export function closeAllPopovers() {
   state.cmdOpen = false;
   state.cmdMode = 'default';
-  state.cmdSkill = 'draft';
+  state.cmdSkill = 'editor';
   state.cmdReviewId = null;
   state.seoPopoverOpen = false;
   setHidden('local-ai-bar', true);
@@ -878,7 +930,9 @@ export async function refreshSettingsState() {
     delete badge.dataset.status;
   }
   try {
-    const res = await callMcpTool('app_get_state', {});
+    const res = await callMcpTool('app_get_state', {
+      workspace: state.workspacePath || '',
+    });
     if (res?.aiSettings) {
       state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
     }
@@ -887,11 +941,20 @@ export async function refreshSettingsState() {
     }
     if (res?.workspaceDir && !state.workspacePath) {
       state.workspacePath = res.workspaceDir;
+      state.needsWorkspace = false;
+    }
+    if (res?.worktree && typeof res.worktree === 'object') {
+      state.worktree = {
+        isLinked: Boolean(res.worktree.isLinked),
+        branch: String(res.worktree.branch || ''),
+        repo: String(res.worktree.repo || ''),
+      };
     }
   } catch (err) {
     showError(err.message);
   }
   renderSettingsPopover();
+  updateHeaderTelemetry();
 }
 
 export function toggleSettingsPopover(forceOpen = undefined) {
@@ -904,7 +967,12 @@ export function toggleSettingsPopover(forceOpen = undefined) {
     state.settingsPopoverOpen = true;
     renderSettingsPopover();
     refreshSettingsState();
-    loadValeRulesAndVocab(state.workspaceConfig?.valeScope || state.valeRulesData.scope || 'local');
+    if (!state.needsWorkspace && state.workspacePath) {
+      loadValeRulesAndVocab(state.workspaceConfig?.valeScope || state.valeRulesData.scope || 'local');
+    } else {
+      renderValeRulesTab();
+      renderVocabTab();
+    }
     if (!dialog.open) {
       dialog.showModal();
     }
@@ -933,11 +1001,66 @@ export function flashSettingsSaved(scope = 'plugin') {
   }
 }
 
+export function setAISetupTab(tab = 'enterprise') {
+  const isEnt = tab !== 'apikey';
+  const entTab = document.getElementById('ai-tab-enterprise');
+  const apiTab = document.getElementById('ai-tab-apikey');
+  const entPanel = document.getElementById('ai-panel-enterprise');
+  const apiPanel = document.getElementById('ai-panel-apikey');
+  entTab?.classList.toggle('active', isEnt);
+  entTab?.setAttribute('aria-selected', isEnt ? 'true' : 'false');
+  apiTab?.classList.toggle('active', !isEnt);
+  apiTab?.setAttribute('aria-selected', !isEnt ? 'true' : 'false');
+  if (entPanel) setHidden(entPanel, !isEnt);
+  if (apiPanel) setHidden(apiPanel, isEnt);
+}
+
+export function setAISetupStatus(panel, text, tone = 'info') {
+  const el = document.getElementById(panel === 'apikey' ? 'ai-setup-api-status' : 'ai-setup-ent-status');
+  if (!el) return;
+  if (!text) {
+    el.textContent = '';
+    delete el.dataset.tone;
+    setHidden(el, true);
+    return;
+  }
+  el.textContent = text;
+  el.dataset.tone = tone;
+  setHidden(el, false);
+}
+
+export function openAISetupView(tab = null) {
+  const summaryCard = document.getElementById('settings-ai-summary-card');
+  const setupScreen = document.getElementById('ai-setup-screen');
+  if (summaryCard) setHidden(summaryCard, true);
+  if (setupScreen) setHidden(setupScreen, false);
+  const s = state.aiSettings || {};
+  const defaultTab = tab || (s.backend === 'gemini_api' ? 'apikey' : 'enterprise');
+  setAISetupTab(defaultTab);
+  const projInput = document.getElementById('ai-setup-project');
+  const locInput = document.getElementById('ai-setup-location');
+  if (projInput && !projInput.value && s.project) projInput.value = s.project;
+  if (locInput && !locInput.value) locInput.value = s.location || 'global';
+  setAISetupStatus('enterprise', '');
+  setAISetupStatus('apikey', '');
+  const entCont = document.getElementById('btn-ai-ent-continue');
+  const apiCont = document.getElementById('btn-ai-api-continue');
+  if (entCont) entCont.disabled = !(s.configured && s.backend === 'gemini_enterprise');
+  if (apiCont) apiCont.disabled = !(s.configured && s.backend === 'gemini_api');
+}
+
+export function closeAISetupView() {
+  const summaryCard = document.getElementById('settings-ai-summary-card');
+  const setupScreen = document.getElementById('ai-setup-screen');
+  if (setupScreen) setHidden(setupScreen, true);
+  if (summaryCard) setHidden(summaryCard, false);
+}
+
 export function renderSettingsPopover() {
   const s = state.aiSettings || {};
   const ws = state.workspaceConfig || {};
 
-  // Layer 1: Read-Only AI Connection
+  // AI Authentication status card
   const badge = document.getElementById('settings-status-badge');
   if (badge) {
     badge.textContent = s.configured ? 'Connected' : 'Not connected';
@@ -963,6 +1086,11 @@ export function renderSettingsPopover() {
     } else {
       setHidden(projRow, true);
     }
+  }
+
+  const envPathEl = document.getElementById('ai-setup-env-path');
+  if (envPathEl) {
+    envPathEl.textContent = s.envPath || '~/.gemini/antigravity/plugin_data/speedgrapher/.env';
   }
 
   const remEl = document.getElementById('settings-ro-remediation');

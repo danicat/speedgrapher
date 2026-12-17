@@ -104,3 +104,26 @@ test('assertPlainTextEnvelope throws when raw Markdown syntax slips in', () => {
     true
   );
 });
+
+test('Worktree line is emitted ONLY for linked worktrees', () => {
+  const linked = buildSpeedgrapherEnvelope({
+    filePath: '/Users/dev/.gemini/antigravity/worktrees/speedgrapher/feat-ui/README.md',
+    worktree: { isLinked: true, branch: 'feat-ui', repo: 'speedgrapher' },
+    note: 'Review the intro.',
+  });
+  assert.equal(assertPlainTextEnvelope(linked), true);
+  assert.match(linked, /^Worktree: feat-ui \(linked\)$/m);
+
+  const primary = buildSpeedgrapherEnvelope({
+    filePath: '/Users/dev/projects/speedgrapher/README.md',
+    worktree: { isLinked: false, branch: 'main', repo: 'speedgrapher' },
+    note: 'Review the intro.',
+  });
+  assert.equal(assertPlainTextEnvelope(primary), true);
+  assert.equal(primary.includes('Worktree:'), false);
+
+  const none = buildSpeedgrapherEnvelope({
+    filePath: '/Users/dev/projects/speedgrapher/README.md',
+  });
+  assert.equal(none.includes('Worktree:'), false);
+});

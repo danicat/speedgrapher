@@ -165,4 +165,14 @@ export const ICONS = {
       '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>',
       size
     ),
+  gitBranch: (size = 14) =>
+    svgIcon(
+      '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+      size
+    ),
+  refresh: (size = 14) =>
+    svgIcon(
+      '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>',
+      size
+    ),
 };

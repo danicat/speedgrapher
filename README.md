@@ -1,20 +1,18 @@
 # Speedgrapher
 
-![Speedgrapher logo: pastel notebook and fountain pen](assets/logo.svg)
+![Speedgrapher: Cat-Verse plain-English writing studio banner](assets/banner.png)
 
-Speedgrapher is an open source writing tool for Antigravity. It pairs a side-pane Markdown editor with a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server and four writing skills.
+Speedgrapher is an open source writing tool for Antigravity. It pairs a side-pane Markdown editor with a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server, two editorial skills (`editor` and `readability`), and an AI setup skill (`setup-ai`).
 
 ## Quick start
 
-You need **Go 1.26+**, **Node.js 20+**, and **[Vale](https://vale.sh) v3** (`brew install vale` or `go install github.com/errata-ai/vale/v3/cmd/vale@latest`).
+Install Speedgrapher directly in Antigravity with one command (no Go toolchain required; the first launch verifies and caches the platform binary automatically via SHA-256):
 
 ```bash
-git clone https://github.com/danicat/speedgrapher.git
-cd speedgrapher
-make install-plugin
+agy plugin install https://github.com/danicat/speedgrapher
 ```
 
-`make install-plugin` bundles the embedded UI, builds `bin/speedgrapher`, installs `speedgrapher` to `$GOPATH/bin`, and copies the plugin into `~/.gemini/config/plugins/speedgrapher`.
+Optional: install **[Vale](https://vale.sh) v3** (`brew install vale` or `go install github.com/vale-cli/vale/v3/cmd/vale@latest`) for grammar linting.
 
 Next, turn it on in Antigravity:
 
@@ -45,14 +43,17 @@ Speedgrapher splits sign-in settings, project choices, and display options into 
 
 | Layer | Where it lives | What it controls | Editable in Settings (`⌘,`)? |
 | :--- | :--- | :--- | :--- |
-| **1. AI Connection** | [`mcp_config.json`](mcp_config.json) `env` or Application Default Credentials (ADC) | Sign-in (`GEMINI_API_KEY`, or `gcloud auth application-default login` with `GOOGLE_CLOUD_PROJECT`) and default model (`SPEEDGRAPHER_GEMINI_MODEL`, `SPEEDGRAPHER_THINKING_LEVEL`). | **Read-only.** Keys and sign-in files stay in your host setup. |
+| **1. AI Authentication** | `${PLUGIN_DATA}/.env` (`0600`) and Google Cloud ADC | Sign-in (`GOOGLE_GENAI_USE_ENTERPRISE=true` + `GOOGLE_CLOUD_PROJECT`/`GOOGLE_CLOUD_LOCATION` with ADC, or `GOOGLE_GENAI_USE_ENTERPRISE=false` + `GEMINI_API_KEY`). | **Configure AI support** in Settings (non-secret Enterprise fields) or `speedgrapher setup auth`. |
 | **2. Workspace** | `.vale.ini`, `accept.txt`, and `${PLUGIN_DATA}/studio-state/workspaces/<hash>.json` | Optional workspace model, thinking depth, SEO page type (`Auto`, `Page`, `Docs`), target keyword, and project vs. global grammar rules and allowed words. | **Yes.** Saves right away, with a **Reset** button to return to defaults. |
-| **3. Appearance & Chat** | `${PLUGIN_DATA}/studio-state/ui-state.json` | Theme (`Match app`, `Light`, `Dark`), line numbers in chat handoff, last opened file, and active lenses. | **Yes.** Saves right away. |
+| **3. Appearance & Chat** | `${PLUGIN_DATA}/preferences.json` | Theme (`Match app`, `Light`, `Dark`), line numbers in chat handoff, and active lenses. | **Yes.** Saves right away. |
 
-To turn on local in-pane Gemini rewrites and **3 Angles**, pick either sign-in option and restart the server:
+To turn on local in-pane Gemini rewrites and **3 Angles**, open **Settings -> Configure AI support** in the side pane, or run the cross-platform CLI:
 
-- **Google Cloud Vertex AI**: Run `gcloud auth application-default login` and set your project (via `GOOGLE_CLOUD_PROJECT`, your ADC quota project, or `gcloud config set project`).
-- **Gemini API key**: Set `GEMINI_API_KEY` in [`mcp_config.json`](mcp_config.json) `env` or your shell environment.
+```bash
+speedgrapher setup auth --enterprise <gcp-project-id> --location global   # Vertex AI / ADC
+speedgrapher setup auth --set-secret GEMINI_API_KEY                       # Gemini Developer API
+speedgrapher setup auth --check                                           # Secret-free status check
+```
 
 ## MCP tools and CLI
 
@@ -60,7 +61,7 @@ Antigravity launches `speedgrapher mcp` automatically through [`mcp_config.json`
 
 | MCP tool | Purpose | Reference / alarm |
 | :--- | :--- | :--- |
-| `open_speedgrapher` | Opens a Markdown file in the side pane or restores your last draft. | Side-pane UI |
+| `open_speedgrapher` | Opens a Markdown file or binds the active workspace in the side pane. | Side-pane UI |
 | `fog` | Measures Gunning Fog grade level, complex word spans, undefined acronyms, and corporate jargon. | Alarm `> 16` (`12–14` rough ref) |
 | `slop` | Scores canned phrases, AI buzzwords, filler words, and rhythm variance (0 to 100). | `< 20` clean, alarm `>= 25` |
 | `vale` | Runs [Vale](https://vale.sh) grammar and style rules (`Google`, `proselint`, `write-good`). | Grammar clean; style optional |
@@ -77,16 +78,15 @@ speedgrapher call seo '{"path": "/absolute/path/to/article.md", "doc_type": "pag
 speedgrapher version
 ```
 
-## Writing skills
+## Skills
 
-Speedgrapher bundles four skills in [`skills/`](skills/) and workspace rules in [`rules/AGENTS.md`](rules/AGENTS.md):
+Speedgrapher bundles three skills in [`skills/`](skills/) and workspace rules in [`rules/AGENTS.md`](rules/AGENTS.md):
 
 | Skill | What it does | File |
 | :--- | :--- | :--- |
-| `ideate` | Interviews you one question at a time and builds an inverted-pyramid outline. | [`skills/ideate/SKILL.md`](skills/ideate/SKILL.md) |
-| `draft` | Drafts clear technical prose in your voice with an outcome lead and why-before-how code examples. | [`skills/draft/SKILL.md`](skills/draft/SKILL.md) |
-| `readability` | Cuts corporate jargon and AI phrasing, then cleans up dense paragraphs and grammar issues. | [`skills/readability/SKILL.md`](skills/readability/SKILL.md) |
-| `publish` | Resolves or inserts inline review notes, runs all four audits, and checks metadata before release. | [`skills/publish/SKILL.md`](skills/publish/SKILL.md) |
+| `editor` | Senior developmental editor: contrasting openings, structural cuts, reframing, format adaptation, and cold-reader margin notes. | [`skills/editor/SKILL.md`](skills/editor/SKILL.md) |
+| `readability` | Copyeditor and advisory metrics guide using `fog`, `slop`, `vale`, and `seo` without flattening voice. | [`skills/readability/SKILL.md`](skills/readability/SKILL.md) |
+| `setup-ai` | Configures local AI credentials in `${PLUGIN_DATA}/.env` (`0600`) safely without pasting secrets into chat. | [`skills/setup-ai/SKILL.md`](skills/setup-ai/SKILL.md) |
 
 ## Build and test from source
 
@@ -100,7 +100,7 @@ make check           # Build UI, run wire tests, go vet, go test -race, and lice
 make clean           # Remove build artifacts
 ```
 
-> **Windows note**: [`mcp_config.json`](mcp_config.json) starts `${PLUGIN_ROOT}/bin/speedgrapher` through `sh -c` on macOS and Linux. On Windows, point `command` directly at `speedgrapher.exe` with `args: ["mcp", "--data-dir", "${PLUGIN_DATA}"]`.
+> **Cross-platform launch**: [`mcp_config.json`](mcp_config.json) launches Speedgrapher via `node ${PLUGIN_ROOT}/bin/launch.mjs`, which resolves a local dev build in `bin/` first and otherwise downloads and SHA-256-verifies the matching release binary for macOS, Linux, or Windows.
 
 See [`llms.txt`](llms.txt) for a compact project index aimed at coding agents and AI search crawlers.
 

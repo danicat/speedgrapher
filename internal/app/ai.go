@@ -48,22 +48,25 @@ var (
 	reviewStripRe    = regexp.MustCompile(`(?is)<!--\s*review(?:\((?:[^")]|"(?:\\.|[^"\\])*")*\))?:[\s\S]*?-->`)
 )
 
-// AISettingsSummary is the secret-free Layer 1 (read-only host env/ADC) + Layer 2 (workspace model override) payload sent to the UI.
+// AISettingsSummary is the secret-free Layer 1 (host env / ${PLUGIN_DATA}/.env / ADC) + Layer 2 (repo model override) payload sent to the UI.
 type AISettingsSummary struct {
-	Configured    bool   `json:"configured"`
-	AuthMode      string `json:"authMode"`
-	ProviderLabel string `json:"providerLabel"`
-	Project       string `json:"project"`
-	Location      string `json:"location"`
-	DefaultModel  string `json:"defaultModel"`
-	ModelOverride string `json:"modelOverride,omitempty"`
-	Model         string `json:"model"`
-	ThinkingLevel string `json:"thinkingLevel"`
-	HasAPIKey     bool   `json:"hasApiKey"`
-	APIKeyMask    string `json:"apiKeyMask"`
-	ADCAvailable  bool   `json:"adcAvailable"`
-	ADCPath       string `json:"adcPath"`
-	Remediation   string `json:"remediation,omitempty"`
+	Configured       bool   `json:"configured"`
+	Backend          string `json:"backend"` // "gemini_enterprise" | "gemini_api" | "none"
+	AuthMode         string `json:"authMode"`
+	ProviderLabel    string `json:"providerLabel"`
+	CredentialSource string `json:"credentialSource"`
+	EnvPath          string `json:"envPath"`
+	Project          string `json:"project"`
+	Location         string `json:"location"`
+	DefaultModel     string `json:"defaultModel"`
+	ModelOverride    string `json:"modelOverride,omitempty"`
+	Model            string `json:"model"`
+	ThinkingLevel    string `json:"thinkingLevel"`
+	HasAPIKey        bool   `json:"hasApiKey"`
+	APIKeyMask       string `json:"apiKeyMask"`
+	ADCAvailable     bool   `json:"adcAvailable"`
+	ADCPath          string `json:"adcPath"`
+	Remediation      string `json:"remediation,omitempty"`
 }
 
 // TargetBlockInput represents a single Markdown block submitted for AI rewrite.
@@ -112,6 +115,10 @@ type AIClient struct {
 	pluginRoot string
 	httpClient *http.Client
 	adcCache   adcTokenCache
+
+	prewarmMu       sync.RWMutex
+	prewarmed       *AISettingsSummary
+	prewarmedAt     time.Time
 }
 
 // NewAIClient constructs an AIClient backed by store.
@@ -122,6 +129,23 @@ func NewAIClient(store *Store, logger *Logger, pluginRoot string) *AIClient {
 		pluginRoot: pluginRoot,
 		httpClient: &http.Client{Timeout: modelCallTimeout},
 	}
+}
+
+// PrewarmAuth runs the credential discovery check in the background at server startup
+// using the exact same lookup path as live API calls.
+func (c *AIClient) PrewarmAuth() {
+	if c == nil || c.store == nil {
+		return
+	}
+	settings, err := c.store.LoadAISettingsForWorkspace("")
+	if err != nil {
+		return
+	}
+	summary := FormatSummary(settings)
+	c.prewarmMu.Lock()
+	c.prewarmed = &summary
+	c.prewarmedAt = time.Now()
+	c.prewarmMu.Unlock()
 }
 
 func normalizeThinkingLevel(raw string) string {
@@ -164,7 +188,7 @@ func loadADCCredentials() (adcFile, string, error) {
 	raw, err := os.ReadFile(adcPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return adcFile{}, adcPath, fmt.Errorf("Google Cloud credentials not found at %q; run \"gcloud auth application-default login\" or set GEMINI_API_KEY in mcp_config.json", adcPath)
+			return adcFile{}, adcPath, fmt.Errorf("Google Cloud credentials not found at %q; run \"gcloud auth application-default login\" or configure %s", adcPath, "${PLUGIN_DATA}/.env")
 		}
 		return adcFile{}, adcPath, fmt.Errorf("failed to read Google Cloud credentials at %q: %w", adcPath, err)
 	}
@@ -178,41 +202,8 @@ func loadADCCredentials() (adcFile, string, error) {
 	return creds, adcPath, nil
 }
 
-// readGcloudConfigProject reads the active gcloud CLI project from ~/.config/gcloud
-// when GOOGLE_CLOUD_PROJECT and ADC quota_project_id are unset.
-func readGcloudConfigProject() string {
-	cfgDir := resolveGcloudConfigDir()
-	activeName := "default"
-	if rawActive, err := os.ReadFile(filepath.Join(cfgDir, "active_config")); err == nil {
-		if trimmed := strings.TrimSpace(string(rawActive)); trimmed != "" {
-			activeName = trimmed
-		}
-	}
-	rawCfg, err := os.ReadFile(filepath.Join(cfgDir, "configurations", "config_"+activeName))
-	if err != nil {
-		return ""
-	}
-	inCore := false
-	for _, line := range strings.Split(string(rawCfg), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
-			continue
-		}
-		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-			inCore = strings.EqualFold(strings.TrimSpace(trimmed[1:len(trimmed)-1]), "core")
-			continue
-		}
-		if !inCore {
-			continue
-		}
-		if k, v, ok := strings.Cut(trimmed, "="); ok && strings.EqualFold(strings.TrimSpace(k), "project") {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
-}
-
-// FormatSummary returns a secret-free summary of Layer 1 (host env/ADC) and Layer 2 (workspace model override) AI config.
+// FormatSummary returns a secret-free summary of Layer 1 (process env / ${PLUGIN_DATA}/.env / ADC)
+// and Layer 2 (repo model override) AI config.
 // Both Settings status and runtime Gemini calls (validateConfigured + callGeminiJSON) resolve credentials through this function.
 func FormatSummary(s AISettings) AISettingsSummary {
 	adcCreds, adcPath, adcErr := loadADCCredentials()
@@ -229,58 +220,76 @@ func FormatSummary(s AISettings) AISettingsSummary {
 		resolvedAuthMode = "vertex"
 	}
 	resolvedProject := strings.TrimSpace(s.Project)
-	if resolvedAuthMode == "vertex" && resolvedProject == "" {
-		resolvedProject = firstNonEmpty(adcCreds.QuotaProjectID, readGcloudConfigProject())
+	projectSource := s.ProjectSource
+	if resolvedAuthMode == "vertex" && resolvedProject == "" && adcAvailable && strings.TrimSpace(adcCreds.QuotaProjectID) != "" {
+		resolvedProject = strings.TrimSpace(adcCreds.QuotaProjectID)
+		projectSource = "Google Cloud ADC"
 	}
 	resolvedLocation := firstNonEmpty(s.Location, defaultVertexLocation)
+	envLabel := firstNonEmpty(s.EnvPath, "${PLUGIN_DATA}/.env")
 
 	configured := false
+	backend := "none"
 	providerLabel := "Not connected"
+	credentialSource := "Not configured"
 	remediation := ""
 	if resolvedAuthMode == "apikey" {
 		configured = hasAPIKey
 		if configured {
-			providerLabel = "Gemini API key"
+			backend = "gemini_api"
+			providerLabel = "Gemini API Key"
+			credentialSource = firstNonEmpty(s.APIKeySource, "process env")
 		} else {
-			remediation = "Set GEMINI_API_KEY in mcp_config.json or your terminal and restart Speedgrapher."
+			remediation = fmt.Sprintf("Set GEMINI_API_KEY in %s or run \"speedgrapher setup auth --set-secret GEMINI_API_KEY\".", envLabel)
 		}
 	} else {
 		if adcAvailable && resolvedProject != "" {
 			configured = true
-			providerLabel = fmt.Sprintf("Google Cloud Vertex AI (%s · %s)", resolvedProject, resolvedLocation)
-		} else if hasAPIKey {
+			backend = "gemini_enterprise"
+			providerLabel = fmt.Sprintf("Gemini Enterprise (%s · %s)", resolvedProject, resolvedLocation)
+			if projectSource == "process env" || projectSource == s.EnvPath {
+				credentialSource = fmt.Sprintf("Google Cloud ADC (%s)", projectSource)
+			} else {
+				credentialSource = "Google Cloud ADC"
+			}
+		} else if s.ExplicitBackend != "gemini_enterprise" && hasAPIKey {
 			resolvedAuthMode = "apikey"
 			resolvedProject = ""
 			configured = true
-			providerLabel = "Gemini API key"
+			backend = "gemini_api"
+			providerLabel = "Gemini API Key"
+			credentialSource = firstNonEmpty(s.APIKeySource, "process env")
 		} else if resolvedProject != "" && !adcAvailable {
-			providerLabel = "Google Cloud (sign-in needed)"
-			remediation = fmt.Sprintf("Google Cloud sign-in not found at %s. Run \"gcloud auth application-default login\" or set GEMINI_API_KEY in mcp_config.json.", adcPath)
+			providerLabel = "Gemini Enterprise (sign-in needed)"
+			remediation = fmt.Sprintf("Google Cloud sign-in not found at %s. Run \"gcloud auth application-default login\".", adcPath)
 		} else if adcAvailable && resolvedProject == "" {
-			providerLabel = "Google Cloud (project missing)"
-			remediation = "Set GOOGLE_CLOUD_PROJECT in mcp_config.json or run \"gcloud config set project <PROJECT_ID>\"."
+			providerLabel = "Gemini Enterprise (project missing)"
+			remediation = fmt.Sprintf("Set GOOGLE_CLOUD_PROJECT in %s or configure Gemini Enterprise in Settings.", envLabel)
 		} else {
-			remediation = "Set GEMINI_API_KEY in mcp_config.json, or run \"gcloud auth application-default login\" with a Google Cloud project."
+			remediation = fmt.Sprintf("Configure Gemini Enterprise or set GEMINI_API_KEY in %s.", envLabel)
 		}
 	}
 
 	defaultModel := firstNonEmpty(s.DefaultModel, defaultGeminiModel)
 	effectiveModel := firstNonEmpty(s.ModelOverride, s.Model, defaultModel)
 	return AISettingsSummary{
-		Configured:    configured,
-		AuthMode:      resolvedAuthMode,
-		ProviderLabel: providerLabel,
-		Project:       resolvedProject,
-		Location:      resolvedLocation,
-		DefaultModel:  defaultModel,
-		ModelOverride: strings.TrimSpace(s.ModelOverride),
-		Model:         effectiveModel,
-		ThinkingLevel: normalizeThinkingLevel(s.ThinkingLevel),
-		HasAPIKey:     hasAPIKey,
-		APIKeyMask:    mask,
-		ADCAvailable:  adcAvailable,
-		ADCPath:       adcPath,
-		Remediation:   remediation,
+		Configured:       configured,
+		Backend:          backend,
+		AuthMode:         resolvedAuthMode,
+		ProviderLabel:    providerLabel,
+		CredentialSource: credentialSource,
+		EnvPath:          s.EnvPath,
+		Project:          resolvedProject,
+		Location:         resolvedLocation,
+		DefaultModel:     defaultModel,
+		ModelOverride:    strings.TrimSpace(s.ModelOverride),
+		Model:            effectiveModel,
+		ThinkingLevel:    normalizeThinkingLevel(s.ThinkingLevel),
+		HasAPIKey:        hasAPIKey,
+		APIKeyMask:       mask,
+		ADCAvailable:     adcAvailable,
+		ADCPath:          adcPath,
+		Remediation:      remediation,
 	}
 }
 
@@ -301,7 +310,7 @@ type SaveSettingsParams struct {
 func (c *AIClient) validateConfigured(s AISettings) (AISettingsSummary, error) {
 	summary := FormatSummary(s)
 	if !summary.Configured {
-		return summary, fmt.Errorf("local AI is not configured: %s", firstNonEmpty(summary.Remediation, "configure GEMINI_API_KEY or GOOGLE_CLOUD_PROJECT + ADC in mcp_config.json env"))
+		return summary, fmt.Errorf("local AI is not configured: %s", firstNonEmpty(summary.Remediation, "configure GEMINI_API_KEY or GOOGLE_CLOUD_PROJECT + ADC in ${PLUGIN_DATA}/.env"))
 	}
 	if !geminiModelIDRe.MatchString(summary.Model) {
 		return summary, fmt.Errorf("invalid Gemini model identifier %q", summary.Model)
@@ -499,12 +508,12 @@ func (c *AIClient) callGeminiJSON(ctx context.Context, s AISettings, summary AIS
 	return parsed, nil
 }
 
-func (c *AIClient) loadSkillGuide(rawSkill string) (string, string, error) {
+func (c *AIClient) loadSkillGuide(rawSkill string, workspaceDir string) (string, string, error) {
 	skillName := strings.ToLower(strings.TrimSpace(rawSkill))
 	switch skillName {
-	case "readability", "draft", "publish":
+	case "editor", "readability":
 	default:
-		skillName = "readability"
+		skillName = "editor"
 	}
 
 	candidates := []string{}
@@ -533,13 +542,51 @@ func (c *AIClient) loadSkillGuide(rawSkill string) (string, string, error) {
 		candidates = append(candidates, filepath.Join(home, ".gemini", "config", "plugins", "speedgrapher"))
 	}
 
+	var primaryGuide string
 	for _, root := range candidates {
 		p := filepath.Join(root, "skills", skillName, "SKILL.md")
 		if data, err := os.ReadFile(p); err == nil {
-			return skillName, string(data), nil
+			primaryGuide = string(data)
+			break
 		}
 	}
-	return "", "", fmt.Errorf("speedgrapher skill file skills/%s/SKILL.md not found", skillName)
+	if primaryGuide == "" {
+		return "", "", fmt.Errorf("speedgrapher skill file skills/%s/SKILL.md not found", skillName)
+	}
+
+	// Supplement with active user clarity and voice skills (plain-english, my-voice) when present.
+	var sections []string
+	sections = append(sections, primaryGuide)
+	for _, auxSkill := range []string{"plain-english", "my-voice"} {
+		if auxContent := loadUserSkill(auxSkill, workspaceDir); auxContent != "" {
+			sections = append(sections, fmt.Sprintf("### Active %q Skill Reference:\n%s", auxSkill, auxContent))
+		}
+	}
+	return skillName, strings.Join(sections, "\n\n"), nil
+}
+
+func loadUserSkill(skillName, workspaceDir string) string {
+	var paths []string
+	if ws := strings.TrimSpace(workspaceDir); ws != "" {
+		paths = append(paths,
+			filepath.Join(ws, ".gemini", "skills", skillName, "SKILL.md"),
+			filepath.Join(ws, ".agents", "skills", skillName, "SKILL.md"),
+		)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		paths = append(paths,
+			filepath.Join(home, ".gemini", "config", "skills", skillName, "SKILL.md"),
+			filepath.Join(home, ".gemini", "antigravity", "skills", skillName, "SKILL.md"),
+		)
+	}
+	for _, p := range paths {
+		if data, err := os.ReadFile(p); err == nil {
+			if trimmed := strings.TrimSpace(string(data)); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
 }
 
 func buildCompactContextWindow(fullDoc string, targetBlocks []TargetBlockInput) string {
@@ -573,6 +620,7 @@ func buildCompactContextWindow(fullDoc string, targetBlocks []TargetBlockInput) 
 
 // RewriteParams specifies inputs for app_ai_rewrite.
 type RewriteParams struct {
+	Workspace        string             `json:"workspace,omitempty"`
 	WorkspaceDir     string             `json:"workspaceDir,omitempty"`
 	FullDocument     string             `json:"fullDocument,omitempty"`
 	Skill            string             `json:"skill,omitempty"`
@@ -603,7 +651,7 @@ func (c *AIClient) Rewrite(ctx context.Context, in RewriteParams) (*RewriteResul
 	if err != nil {
 		return nil, err
 	}
-	skillName, skillMD, err := c.loadSkillGuide(in.Skill)
+	skillName, skillMD, err := c.loadSkillGuide(in.Skill, in.WorkspaceDir)
 	if err != nil {
 		return nil, err
 	}
@@ -676,7 +724,7 @@ func (c *AIClient) Rewrite(ctx context.Context, in RewriteParams) (*RewriteResul
 		}
 		return &RewriteResult{
 			Model:     summary.Model,
-			AuthMode:  settings.AuthMode,
+			AuthMode:  summary.AuthMode,
 			Proposals: proposals,
 		}, nil
 	}
@@ -719,7 +767,7 @@ func (c *AIClient) Rewrite(ctx context.Context, in RewriteParams) (*RewriteResul
 	}
 	return &RewriteResult{
 		Model:        summary.Model,
-		AuthMode:     settings.AuthMode,
+		AuthMode:     summary.AuthMode,
 		FullMarkdown: fullMD,
 		Summary:      getStringField(parsed, "summary"),
 	}, nil
@@ -727,11 +775,36 @@ func (c *AIClient) Rewrite(ctx context.Context, in RewriteParams) (*RewriteResul
 
 // TournamentParams specifies inputs for app_tournament.
 type TournamentParams struct {
+	Workspace          string `json:"workspace,omitempty"`
 	WorkspaceDir       string `json:"workspaceDir,omitempty"`
 	Passage            string `json:"passage"`
 	BlockType          string `json:"blockType,omitempty"`
+	Preset             string `json:"preset,omitempty"`
 	Keyword            string `json:"keyword,omitempty"`
 	SurroundingContext string `json:"surroundingContext,omitempty"`
+}
+
+func tournamentAnglePromptLines(preset string) []string {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "openings":
+		return []string{
+			"1. Angle A (\"Angle A: Live Incident\"): Open inside a concrete moment, failure, or scene so the reader feels the problem immediately before any explanation.",
+			"2. Angle B (\"Angle B: Sharp Thesis\"): Open with the single boldest claim or verdict in plain English, then back it up cleanly.",
+			"3. Angle C (\"Angle C: Quiet Observation\"): Open with an understated, candid human observation that earns curiosity without hype or rhetorical tricks.",
+		}
+	case "copyedit":
+		return []string{
+			"1. Angle A (\"Angle A: Plain & Direct\"): Cut synthetic filler and inflated verbs while preserving the author's natural cadence and technical terms.",
+			"2. Angle B (\"Angle B: Verdict-First\"): Front-load the key takeaway in the opening sentence, followed by supporting mechanics.",
+			"3. Angle C (\"Angle C: Natural Cadence\"): Vary sentence rhythm organically, pairing crisp short lines with clear technical detail.",
+		}
+	default: // "editorial" (creative developmental default)
+		return []string{
+			"1. Angle A (\"Angle A: Cut to the Bone\"): Trim throat-clearing, repetition, and soft qualifiers so every remaining word earns its place without losing the author's voice.",
+			"2. Angle B (\"Angle B: Sharpen the Hook\"): Surface the most interesting insight, tension, or concrete detail in the passage and build the paragraph around it.",
+			"3. Angle C (\"Angle C: Reframe the Angle\"): Approach the exact same point from a fresh perspective or framing (for example, flipping from implementation detail to reader payoff or lived story).",
+		}
+	}
 }
 
 // TournamentResult is returned by app_tournament.
@@ -760,18 +833,25 @@ func (c *AIClient) Tournament(ctx context.Context, in TournamentParams) (*Tourna
 	}
 
 	blockType := firstNonEmpty(in.BlockType, "paragraph")
-	sysInstr := strings.Join([]string{
-		"You are a principal technical editor in Speedgrapher.",
-		"Your task is to generate a 3-Angle Variant Tournament for a target Markdown block.",
-		"Rewrite the target passage into 3 genuinely distinct, high-craft editorial proposals so the author can compare them side-by-side or cherry-pick individual sentences:",
-		"1. Angle A (\"Angle A: Direct & Deslopified\"): Strip all AI writing tropes, inflated vocabulary (utilize, leverage, paradigm, delve, seamless, robust, landscape), and filler throat-clearing. Use crisp, concrete engineering prose, and keep natural passive voice when the actor is obvious, secondary, or irrelevant.",
-		"2. Angle B (\"Angle B: Conclusion-First (Pyramid)\"): Apply the Inverted Pyramid. Front-load the most important conclusion, takeaway, or concrete metric in the opening sentence, followed by supporting mechanics.",
-		"3. Angle C (\"Angle C: High-Contrast Cadence\"): Vary sentence lengths deliberately: pair short, punchy declarative statements with detailed technical explanations for natural human rhythm.",
+	angleLines := tournamentAnglePromptLines(in.Preset)
+	sysParts := []string{
+		"You are a senior developmental editor in Speedgrapher.",
+		"Your task is to generate 3 genuinely contrasting editorial angles for a target Markdown block so the writer can compare them side-by-side or cherry-pick lines.",
+		"Preserve the author's authentic voice and dialect; never flatten casual prose into corporate boilerplate.",
+	}
+	sysParts = append(sysParts, angleLines...)
+	sysParts = append(sysParts,
 		"Rules:",
 		"- Preserve the Markdown structure of the block (if it is a heading, keep the # prefix; if a list, keep bullet items; keep inline `code` and [links](url) intact).",
 		"- Never shuffle words mechanically or repeat the original text verbatim; write genuine, thoughtful editorial alternatives.",
 		"- Do not invent unverified facts or metrics that are not present in the passage.",
-	}, "\n")
+	)
+	for _, auxSkill := range []string{"plain-english", "my-voice"} {
+		if auxContent := loadUserSkill(auxSkill, in.WorkspaceDir); auxContent != "" {
+			sysParts = append(sysParts, "", fmt.Sprintf("### Active %q Skill Reference:\n%s", auxSkill, auxContent))
+		}
+	}
+	sysInstr := strings.Join(sysParts, "\n")
 
 	header := fmt.Sprintf("Block Type: %s", blockType)
 	if kw := strings.TrimSpace(in.Keyword); kw != "" {
@@ -854,12 +934,166 @@ func (c *AIClient) Tournament(ctx context.Context, in TournamentParams) (*Tourna
 	res := &TournamentResult{
 		Model:         summary.Model,
 		ThinkingLevel: summary.ThinkingLevel,
-		AuthMode:      settings.AuthMode,
+		AuthMode:      summary.AuthMode,
 		Angles:        angles,
 	}
-	if settings.AuthMode == "vertex" {
-		res.Project = settings.Project
+	if summary.AuthMode == "vertex" {
+		res.Project = summary.Project
 		res.Location = summary.Location
 	}
 	return res, nil
+}
+
+// AuthProbeResult is returned by app_refresh_auth after reloading .env and probing the Gemini Models API.
+type AuthProbeResult struct {
+	OK         bool              `json:"ok"`
+	Backend    string            `json:"backend"`
+	Message    string            `json:"message"`
+	AISettings AISettingsSummary `json:"aiSettings"`
+}
+
+// ProbeAuth reloads ${PLUGIN_DATA}/.env, validates the expected backend, and runs a 15-second
+// live Gemini Models API probe (ListModels) to verify end-to-end credentials.
+func (c *AIClient) ProbeAuth(ctx context.Context, workspaceDir, expectedBackend string) (*AuthProbeResult, error) {
+	if err := c.store.ReloadDotEnv(); err != nil {
+		return nil, err
+	}
+	settings, err := c.store.LoadAISettingsForWorkspace(workspaceDir)
+	if err != nil {
+		return nil, err
+	}
+	summary := FormatSummary(settings)
+	want := strings.ToLower(strings.TrimSpace(expectedBackend))
+
+	if want == "gemini_api" {
+		if !settings.DotEnvExists && settings.APIKey == "" {
+			return &AuthProbeResult{
+				OK:         false,
+				Backend:    summary.Backend,
+				Message:    fmt.Sprintf("No credentials file found at %s. Add GOOGLE_GENAI_USE_ENTERPRISE=false and GEMINI_API_KEY, then click Refresh.", settings.EnvPath),
+				AISettings: summary,
+			}, nil
+		}
+		if settings.ExplicitBackend == "gemini_enterprise" {
+			return &AuthProbeResult{
+				OK:         false,
+				Backend:    "gemini_enterprise",
+				Message:    fmt.Sprintf("%s is configured for Gemini Enterprise (GOOGLE_GENAI_USE_ENTERPRISE=true), not API Key. Set GOOGLE_GENAI_USE_ENTERPRISE=false and GEMINI_API_KEY.", settings.EnvPath),
+				AISettings: summary,
+			}, nil
+		}
+		if settings.APIKey == "" {
+			return &AuthProbeResult{
+				OK:         false,
+				Backend:    "none",
+				Message:    fmt.Sprintf("GEMINI_API_KEY is missing in %s.", settings.EnvPath),
+				AISettings: summary,
+			}, nil
+		}
+	} else if want == "gemini_enterprise" {
+		if settings.ExplicitBackend == "gemini_api" {
+			return &AuthProbeResult{
+				OK:         false,
+				Backend:    "gemini_api",
+				Message:    fmt.Sprintf("%s is configured for API Key (GOOGLE_GENAI_USE_ENTERPRISE=false). Save your Project ID and Location first.", settings.EnvPath),
+				AISettings: summary,
+			}, nil
+		}
+		if summary.Project == "" {
+			return &AuthProbeResult{
+				OK:         false,
+				Backend:    "none",
+				Message:    "Google Cloud project ID is missing. Enter your Project ID and click Save first.",
+				AISettings: summary,
+			}, nil
+		}
+		if !summary.ADCAvailable {
+			return &AuthProbeResult{
+				OK:         false,
+				Backend:    "none",
+				Message:    fmt.Sprintf("Google Cloud ADC not found at %s. Run \"gcloud auth application-default login\" in your terminal.", summary.ADCPath),
+				AISettings: summary,
+			}, nil
+		}
+	}
+
+	if !summary.Configured {
+		return &AuthProbeResult{
+			OK:         false,
+			Backend:    summary.Backend,
+			Message:    firstNonEmpty(summary.Remediation, "AI credentials are not configured."),
+			AISettings: summary,
+		}, nil
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	var probeURL string
+	headers := http.Header{}
+	if summary.Backend == "gemini_api" {
+		probeURL = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
+		headers.Set("x-goog-api-key", settings.APIKey)
+	} else {
+		token, tokenErr := c.getVertexAccessToken(probeCtx)
+		if tokenErr != nil {
+			return &AuthProbeResult{
+				OK:         false,
+				Backend:    summary.Backend,
+				Message:    fmt.Sprintf("Google Cloud ADC token refresh failed: %v", tokenErr),
+				AISettings: summary,
+			}, nil
+		}
+		loc := firstNonEmpty(summary.Location, defaultVertexLocation)
+		host := "aiplatform.googleapis.com"
+		if loc != "global" {
+			host = fmt.Sprintf("%s-aiplatform.googleapis.com", loc)
+		}
+		probeURL = fmt.Sprintf("https://%s/v1beta1/projects/%s/locations/%s/publishers/google/models?pageSize=1",
+			host, url.PathEscape(summary.Project), url.PathEscape(loc))
+		headers.Set("Authorization", "Bearer "+token)
+		headers.Set("x-goog-user-project", summary.Project)
+	}
+
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, probeURL, nil)
+	if err != nil {
+		return &AuthProbeResult{
+			OK:         false,
+			Backend:    summary.Backend,
+			Message:    fmt.Sprintf("Failed to create probe request: %v", err),
+			AISettings: summary,
+		}, nil
+	}
+	req.Header = headers
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return &AuthProbeResult{
+			OK:         false,
+			Backend:    summary.Backend,
+			Message:    fmt.Sprintf("Gemini API probe failed: %v", err),
+			AISettings: summary,
+		}, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail := strings.TrimSpace(string(rawBody))
+		if len(detail) > 220 {
+			detail = detail[:220] + "…"
+		}
+		return &AuthProbeResult{
+			OK:         false,
+			Backend:    summary.Backend,
+			Message:    fmt.Sprintf("Gemini API returned HTTP %d: %s", resp.StatusCode, detail),
+			AISettings: summary,
+		}, nil
+	}
+
+	return &AuthProbeResult{
+		OK:         true,
+		Backend:    summary.Backend,
+		Message:    fmt.Sprintf("Connected to %s.", summary.ProviderLabel),
+		AISettings: summary,
+	}, nil
 }

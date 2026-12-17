@@ -15,14 +15,17 @@
 package app
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -91,13 +94,186 @@ type DirEntry struct {
 }
 
 var blockedDotSegments = map[string]bool{
-	".ssh":    true,
-	".gnupg":  true,
-	".aws":    true,
-	".kube":   true,
-	".docker": true,
-	".netrc":  true,
-	".npmrc":  true,
+	".ssh":             true,
+	".gnupg":           true,
+	".aws":             true,
+	".kube":            true,
+	".docker":          true,
+	".azure":           true,
+	".gcp":             true,
+	".git-credentials": true,
+	".netrc":           true,
+	".npmrc":           true,
+	"keychains":        true,
+}
+
+// WorktreeInfo describes Git worktree status for a bound workspace.
+type WorktreeInfo struct {
+	IsLinked bool   `json:"isLinked"`
+	Branch   string `json:"branch"`
+	Repo     string `json:"repo"`
+}
+
+// resolveSymlinksWithAncestor resolves symlinks for targetPath, falling back to resolving
+// symlinks on the deepest existing ancestor directory for not-yet-created paths.
+func resolveSymlinksWithAncestor(targetPath string) (string, error) {
+	cleaned := filepath.Clean(strings.TrimSpace(targetPath))
+	if cleaned == "" {
+		return "", fmt.Errorf("empty path")
+	}
+	absPath, err := filepath.Abs(cleaned)
+	if err != nil {
+		return "", err
+	}
+	if canon, err := filepath.EvalSymlinks(absPath); err == nil {
+		return filepath.Clean(canon), nil
+	}
+
+	var missing []string
+	curr := absPath
+	for {
+		parent := filepath.Dir(curr)
+		if parent == curr {
+			return absPath, nil
+		}
+		missing = append(missing, filepath.Base(curr))
+		curr = parent
+		if canonParent, err := filepath.EvalSymlinks(curr); err == nil {
+			parts := make([]string, 0, len(missing)+1)
+			parts = append(parts, filepath.Clean(canonParent))
+			for i := len(missing) - 1; i >= 0; i-- {
+				parts = append(parts, missing[i])
+			}
+			return filepath.Join(parts...), nil
+		}
+	}
+}
+
+func detectGitWorktree(dir string) (*WorktreeInfo, string) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return nil, ""
+	}
+	canonDir, err := resolveSymlinksWithAncestor(trimmed)
+	if err != nil {
+		canonDir = filepath.Clean(trimmed)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "git", "-C", canonDir, "rev-parse", "--git-dir", "--git-common-dir", "--show-toplevel", "--abbrev-ref", "HEAD")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, canonDir
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) < 4 {
+		return nil, canonDir
+	}
+
+	resolveGitPath := func(raw string) string {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return ""
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(canonDir, p)
+		}
+		if resolved, rErr := resolveSymlinksWithAncestor(p); rErr == nil {
+			return resolved
+		}
+		return filepath.Clean(p)
+	}
+
+	gitDir := resolveGitPath(lines[0])
+	commonDir := resolveGitPath(lines[1])
+	topLevel := resolveGitPath(lines[2])
+	branch := strings.TrimSpace(lines[3])
+
+	isLinked := gitDir != "" && commonDir != "" && gitDir != commonDir
+	repo := ""
+	if commonDir != "" {
+		if filepath.Base(commonDir) == ".git" {
+			repo = filepath.Base(filepath.Dir(commonDir))
+		} else {
+			repo = strings.TrimSuffix(filepath.Base(commonDir), ".git")
+		}
+	}
+	if repo == "" && topLevel != "" {
+		repo = filepath.Base(topLevel)
+	}
+	if repo == "" {
+		repo = filepath.Base(canonDir)
+	}
+
+	repoIdentity := commonDir
+	if repoIdentity == "" {
+		repoIdentity = canonDir
+	}
+
+	return &WorktreeInfo{
+		IsLinked: isLinked,
+		Branch:   branch,
+		Repo:     repo,
+	}, repoIdentity
+}
+
+func detectGitTopLevel(dir string) string {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", trimmed, "rev-parse", "--show-toplevel")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	top := strings.TrimSpace(string(out))
+	if top == "" {
+		return ""
+	}
+	if canon, cErr := resolveSymlinksWithAncestor(top); cErr == nil {
+		return canon
+	}
+	return filepath.Clean(top)
+}
+
+func validateWorkspaceDir(rawWorkspace string) (string, error) {
+	trimmed := strings.TrimSpace(rawWorkspace)
+	if trimmed == "" {
+		return "", fmt.Errorf("missing required workspace directory")
+	}
+	norm, err := normalizeTargetPath(trimmed, "", "")
+	if err != nil {
+		return "", fmt.Errorf("invalid workspace directory %q: %w", rawWorkspace, err)
+	}
+	if norm == "" {
+		return "", fmt.Errorf("missing required workspace directory")
+	}
+	if isBlockedSystemPath(norm) || isBareHomePath(norm) {
+		return "", fmt.Errorf("access to protected system or home path is blocked: %s", norm)
+	}
+	st, err := os.Stat(norm)
+	if err != nil {
+		return "", fmt.Errorf("workspace directory not found on disk: %s: %w", norm, err)
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("workspace path is not a directory: %s", norm)
+	}
+	canon, err := resolveSymlinksWithAncestor(norm)
+	if err != nil {
+		canon = filepath.Clean(norm)
+	}
+	if isBlockedSystemPath(canon) || isBareHomePath(canon) {
+		return "", fmt.Errorf("access to protected system or home path is blocked: %s", canon)
+	}
+	if err := checkAllowedRoots(canon); err != nil {
+		return "", err
+	}
+	return canon, nil
 }
 
 func isBlockedSystemPath(candidatePath string) bool {
@@ -105,7 +281,7 @@ func isBlockedSystemPath(candidatePath string) bool {
 	if cleaned == "" || cleaned == "." {
 		return false
 	}
-	if canon, err := filepath.EvalSymlinks(cleaned); err == nil {
+	if canon, err := resolveSymlinksWithAncestor(cleaned); err == nil {
 		cleaned = filepath.Clean(canon)
 	}
 	slashPath := filepath.ToSlash(cleaned)
@@ -436,6 +612,10 @@ func configuredAllowedRoots() []string {
 			add(abs)
 		}
 	}
+	// Always allow Antigravity linked worktrees alongside configured allowed roots.
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		add(filepath.Join(home, ".gemini", "antigravity", "worktrees"))
+	}
 	return dirs
 }
 
@@ -503,6 +683,9 @@ func resolveMarkdownEntryPath(rawInput, baseDocPath, workspaceDir string) (strin
 	}
 	if err := checkAllowedRoots(canonical); err != nil {
 		return "", err
+	}
+	if strings.TrimSpace(workspaceDir) != "" && !isPathInsideRoot(canonical, workspaceDir) {
+		return "", fmt.Errorf("access denied: path %q is outside bound workspace %q", canonical, workspaceDir)
 	}
 	return canonical, nil
 }
@@ -592,6 +775,9 @@ func resolveNewMarkdownPath(rawFilename, rawDir, baseDocPath, workspaceDir strin
 	if err := checkAllowedRoots(finalPath); err != nil {
 		return "", err
 	}
+	if strings.TrimSpace(workspaceDir) != "" && !isPathInsideRoot(finalPath, workspaceDir) {
+		return "", fmt.Errorf("access denied: path %q is outside bound workspace %q", finalPath, workspaceDir)
+	}
 	return finalPath, nil
 }
 
@@ -619,9 +805,18 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 		}
 		if !st.IsDir() {
 			if isAllowedMarkdownExt(norm) {
-				canonical, cErr := filepath.EvalSymlinks(norm)
+				canonical, cErr := resolveSymlinksWithAncestor(norm)
 				if cErr != nil {
 					canonical = norm
+				}
+				if isBlockedSystemPath(canonical) {
+					return nil, fmt.Errorf("browsing protected system path is blocked: %s", canonical)
+				}
+				if err := checkAllowedRoots(canonical); err != nil {
+					return nil, err
+				}
+				if strings.TrimSpace(workspaceDir) != "" && !isPathInsideRoot(canonical, workspaceDir) {
+					return nil, fmt.Errorf("access denied: path %q is outside bound workspace %q", canonical, workspaceDir)
 				}
 				return map[string]any{
 					"isFile":     true,
@@ -654,15 +849,25 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 			targetDir = workspaceDir
 		}
 	}
-	if targetDir == "" && home != "" {
-		targetDir = home
+	if targetDir == "" {
+		return nil, fmt.Errorf("missing required workspace or directory path")
 	}
 
-	canonicalDir, err := filepath.EvalSymlinks(targetDir)
+	canonicalDir, err := resolveSymlinksWithAncestor(targetDir)
 	if err != nil {
 		canonicalDir = targetDir
 	}
 	canonicalDir = filepath.Clean(canonicalDir)
+
+	if isBlockedSystemPath(canonicalDir) || isBareHomePath(canonicalDir) {
+		return nil, fmt.Errorf("browsing protected system or home path is blocked: %s", canonicalDir)
+	}
+	if err := checkAllowedRoots(canonicalDir); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(workspaceDir) != "" && !isPathInsideRoot(canonicalDir, workspaceDir) {
+		return nil, fmt.Errorf("access denied: directory %q is outside bound workspace %q", canonicalDir, workspaceDir)
+	}
 
 	entries, err := os.ReadDir(canonicalDir)
 	if err != nil {
@@ -719,7 +924,9 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 
 	parentDir := ""
 	if p := filepath.Dir(canonicalDir); p != canonicalDir {
-		parentDir = p
+		if strings.TrimSpace(workspaceDir) == "" || isPathInsideRoot(p, workspaceDir) {
+			parentDir = p
+		}
 	}
 
 	return map[string]any{
@@ -846,6 +1053,9 @@ func readLocalImageBytes(rawSrc, rawDocPath, rawWsPath string) (canonicalPath st
 	}
 	if err := checkAllowedRoots(canonical); err != nil {
 		return "", nil, "", err
+	}
+	if wsPath != "" && !isPathInsideRoot(canonical, wsPath) {
+		return "", nil, "", fmt.Errorf("access denied: image path %q is outside bound workspace %q", canonical, wsPath)
 	}
 
 	ext := strings.ToLower(filepath.Ext(canonical))

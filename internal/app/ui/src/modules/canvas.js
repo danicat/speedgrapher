@@ -149,17 +149,6 @@ export function setStudioMode(mode, options = {}) {
   setHidden('btn-undo', !showUndoRedo);
   setHidden('btn-redo', !showUndoRedo);
 
-  const modeLabels = {
-    reader: 'Reader Mode',
-    editor: 'Editor Mode',
-    reviewer: 'Reviewer Mode',
-    raw: 'Raw Mode',
-  };
-  const footerMode = document.getElementById('footer-mode-badge');
-  if (footerMode) {
-    footerMode.textContent = modeLabels[next] || 'Reader Mode';
-  }
-
   if (next === 'reader' || next === 'raw') {
     hideLensPopover();
     if (state.seoPopoverOpen || state.cmdOpen) {
@@ -235,6 +224,29 @@ export function performRedo() {
   restoreHistorySnapshot(next, 'Redo');
 }
 
+export function renderUnboundState() {
+  const canMsg = hasMessageCapability();
+  const actionsEl = document.getElementById('unbound-actions');
+  const connectBtn = document.getElementById('btn-connect-workspace');
+  const noChatEl = document.getElementById('unbound-no-chat-msg');
+  const statusEl = document.getElementById('unbound-status-msg');
+
+  setHidden(actionsEl, !canMsg);
+  setHidden(noChatEl, canMsg);
+
+  if (connectBtn) {
+    connectBtn.disabled = Boolean(state.connectingWorkspace);
+    connectBtn.textContent = state.connectingWorkspace ? 'Connecting…' : 'Connect Workspace';
+  }
+
+  if (statusEl) {
+    const msg = String(state.bindStatusText || '').trim();
+    statusEl.textContent = msg;
+    statusEl.classList.toggle('is-error', Boolean(state.bindStatusIsError));
+    setHidden(statusEl, !msg);
+  }
+}
+
 export function renderEmptyState() {
   const subtitleEl = document.getElementById('empty-state-subtitle');
   if (subtitleEl) {
@@ -263,7 +275,8 @@ export function renderEmptyState() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'empty-file-item';
-    btn.title = fp;
+    btn.setAttribute('data-tip', fp);
+    btn.setAttribute('data-axis', 'top');
     const parentName = pathBasename(pathDirname(fp));
     btn.innerHTML = `
       <span class="empty-file-name">${escapeHtml(pathBasename(fp))}</span>
@@ -302,6 +315,22 @@ export function renderCanvas(options = {}) {
     });
   }
 
+  if (state.needsWorkspace || !state.workspacePath) {
+    setHidden('canvas-unbound', false);
+    setHidden('canvas-empty', true);
+    setHidden('block-canvas', true);
+    if (wysiwygWrapEl) setHidden(wysiwygWrapEl, true);
+    setHidden('editor-format-toolbar', true);
+    setHidden('editor-link-popover', true);
+    setHidden('editor-image-popover', true);
+    if (rawWrapEl) setHidden(rawWrapEl, true);
+    setHidden('sheet-footer', true);
+    renderUnboundState();
+    return;
+  }
+
+  setHidden('canvas-unbound', true);
+
   if (!state.filePath && state.blocks.length === 0) {
     setHidden('canvas-empty', false);
     setHidden('block-canvas', true);
@@ -326,11 +355,6 @@ export function renderCanvas(options = {}) {
     const fullMd = serializeBlocksToMarkdown(state.blocks);
     if (rawTextareaEl && document.activeElement !== rawTextareaEl) {
       rawTextareaEl.value = fullMd;
-    }
-    const statsEl = document.getElementById('raw-line-count-badge');
-    if (statsEl) {
-      const lineCount = fullMd ? fullMd.split('\n').length : 0;
-      statsEl.textContent = `${lineCount} lines · ${countWordsInText(fullMd)} words`;
     }
     return;
   }
@@ -425,11 +449,11 @@ export function renderCanvas(options = {}) {
 
       const commentTriggerHtml =
         revCount > 0
-          ? `<button class="block-comment-trigger" type="button" data-action="comment" data-tooltip="Comments" data-tooltip-pos="top">${commentIconSvg}<span>${revCount}</span></button>`
-          : `<button class="block-mini-icon" type="button" data-action="comment" data-tooltip="Comment" data-tooltip-pos="top">${commentIconSvg}</button>`;
+          ? `<button class="block-comment-trigger" type="button" data-action="comment" data-tip="Comments" data-axis="top">${commentIconSvg}<span>${revCount}</span></button>`
+          : `<button class="block-mini-icon" type="button" data-action="comment" data-tip="Comment" data-axis="top">${commentIconSvg}</button>`;
 
       const diagPillHtml = diag
-        ? `<button class="block-heatmap-pill" type="button" data-action="block-diag" data-health="${diag.health}" data-tooltip="Diagnostics" data-tooltip-pos="top">${formatDiagPillLabel(diag)}</button>`
+        ? `<button class="block-heatmap-pill" type="button" data-action="block-diag" data-health="${diag.health}" data-tip="Diagnostics" data-axis="top">${formatDiagPillLabel(diag)}</button>`
         : '';
 
       const sendChatBtnHtml = canMessage || state.hostCapabilities?.updateModelContext
@@ -688,7 +712,7 @@ export function renderCanvas(options = {}) {
           <span class="busy-spinner"></span>
           <span>${escapeHtml(block.busyLabel)}</span>
         </div>
-        <button class="btn-secondary block-busy-cancel-btn" type="button" data-action="cancel-ai" title="Cancel in-flight AI request">✕ Cancel</button>
+        <button class="btn-secondary block-busy-cancel-btn" type="button" data-action="cancel-ai" data-tip="Cancel in-flight AI request" data-axis="top">${ICONS.close(12)}<span>Cancel</span></button>
       `;
       busyBanner.querySelector('[data-action="cancel-ai"]')?.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1145,7 +1169,7 @@ export function createBusyBannerElement(block) {
       <span class="busy-spinner"></span>
       <span>${escapeHtml(block.busyLabel)}</span>
     </div>
-    <button class="btn-secondary block-busy-cancel-btn" type="button" data-action="cancel-ai" title="Cancel in-flight AI request">✕ Cancel</button>
+    <button class="btn-secondary block-busy-cancel-btn" type="button" data-action="cancel-ai" data-tip="Cancel in-flight AI request" data-axis="top">${ICONS.close(12)}<span>Cancel</span></button>
   `;
   busyBanner.querySelector('[data-action="cancel-ai"]')?.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1164,8 +1188,8 @@ export function createInlineDiffCard(block, diffObj) {
   const totalPendingDiffs = state.blocks.filter((b) => Boolean(b.diff)).length;
   const batchButtonsHtml =
     totalPendingDiffs > 1
-      ? `<button class="btn-secondary" type="button" data-action="accept-all" title="Accept all ${totalPendingDiffs} pending changes">Accept All (${totalPendingDiffs})</button>
-         <button class="btn-secondary" type="button" data-action="reject-all" title="Reject all ${totalPendingDiffs} pending changes">Reject All</button>`
+      ? `<button class="btn-secondary" type="button" data-action="accept-all" data-tip="Accept all ${totalPendingDiffs} pending changes" data-axis="top">Accept All (${totalPendingDiffs})</button>
+         <button class="btn-secondary" type="button" data-action="reject-all" data-tip="Reject all ${totalPendingDiffs} pending changes" data-axis="top">Reject All</button>`
       : '';
   card.innerHTML = `
     <div class="diff-card-header">
@@ -1258,7 +1282,7 @@ export function createTournamentCard(block) {
   header.innerHTML = `
     <span class="diff-source-badge" data-tip="Click sentences from any angle to combine into a composite paragraph" data-axis="top">Local AI · 3 Angles${escapeHtml(modelBadge)}</span>
     <div class="diff-actions">
-      <button class="btn-secondary" type="button" data-action="regenerate-tourney" aria-label="Generate 3 fresh angles" data-tip="Regenerate 3 angles" data-axis="top">↻</button>
+      <button class="btn-secondary" type="button" data-action="regenerate-tourney" aria-label="Generate 3 fresh angles" data-tip="Regenerate 3 angles" data-axis="top">${ICONS.refresh(13)}</button>
       <button class="btn-success" type="button" data-action="accept-composite">Accept</button>
       <button class="btn-secondary" type="button" data-action="cancel-tourney">Cancel</button>
     </div>

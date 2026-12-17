@@ -118,7 +118,7 @@ export function renderAgentDock() {
   setHidden(attachBtn, !canAttach);
   setHidden(sendBtn, !canSend);
 
-  const hasDoc = Boolean(state.filePath || (state.blocks && state.blocks.length > 0));
+  const hasDoc = Boolean(!state.needsWorkspace && (state.filePath || (state.blocks && state.blocks.length > 0)));
   if (attachBtn) attachBtn.disabled = !hasDoc;
   if (sendBtn) sendBtn.disabled = !hasDoc;
 
@@ -231,7 +231,7 @@ export function renderAgentDock() {
   });
 }
 
-function buildCurrentEnvelopeAndSummary() {
+function buildCurrentEnvelopeAndSummary(mode = 'send') {
   const input = document.getElementById('dock-composer-input');
   const note = (input?.value || '').trim();
   const reviewItems = collectReviewItems();
@@ -241,7 +241,8 @@ function buildCurrentEnvelopeAndSummary() {
 
   const envelope = buildSpeedgrapherEnvelope({
     filePath: state.filePath || '',
-    note,
+    worktree: state.worktree,
+    note: mode === 'attach' ? (note ? `Context note: ${note}` : 'Passive context for my next chat message.') : note,
     includeLineRanges: state.includeLineRanges !== false,
     includeReviewNotes: notesActive,
     reviewItems,
@@ -262,6 +263,7 @@ function buildCurrentEnvelopeAndSummary() {
 
   return {
     envelope,
+    note,
     summaryLabel: parts.join(' + '),
     shouldFlushDisk: notesActive && Boolean(state.filePath),
   };
@@ -272,13 +274,14 @@ async function handleDockAttach() {
     showError('Attach to next chat message is unavailable on this surface.');
     return;
   }
-  const { envelope, summaryLabel, shouldFlushDisk } = buildCurrentEnvelopeAndSummary();
+  const { envelope, summaryLabel, shouldFlushDisk } = buildCurrentEnvelopeAndSummary('attach');
   try {
     if (shouldFlushDisk && dockCallbacks.onFlushDisk) {
       await dockCallbacks.onFlushDisk('Synced review notes before attaching context');
     }
     await attachContextToModel(envelope);
     state.attachedContextSummary = summaryLabel;
+    state.lastAttachedEnvelope = envelope;
     renderAgentDock();
     setSyncStatus('synced', 'Attached to next message');
     showStudioToast(`Attached ${summaryLabel} to next chat message`);
@@ -293,7 +296,18 @@ async function handleDockSend() {
     return;
   }
   const input = document.getElementById('dock-composer-input');
-  const { envelope, summaryLabel, shouldFlushDisk } = buildCurrentEnvelopeAndSummary();
+  let { envelope, note, summaryLabel, shouldFlushDisk } = buildCurrentEnvelopeAndSummary('send');
+  // Never pass identical text to both updateModelContext and sendMessage.
+  if (state.attachedContextSummary && state.lastAttachedEnvelope && envelope === state.lastAttachedEnvelope) {
+    envelope = buildSpeedgrapherEnvelope({
+      filePath: state.filePath || '',
+      worktree: state.worktree,
+      note: note || `Please use the attached context (${state.attachedContextSummary}) to help with this document.`,
+      includeLineRanges: state.includeLineRanges !== false,
+      includeReviewNotes: false,
+      includeSelection: false,
+    });
+  }
   try {
     if (shouldFlushDisk && dockCallbacks.onFlushDisk) {
       await dockCallbacks.onFlushDisk('Synced review notes before sending to chat');
@@ -315,6 +329,7 @@ async function handleClearAttached() {
   try {
     await clearModelContext();
     state.attachedContextSummary = '';
+    state.lastAttachedEnvelope = '';
     renderAgentDock();
     showStudioToast('Cleared attached chat context');
   } catch (err) {

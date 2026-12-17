@@ -16,6 +16,7 @@ package seo
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -750,6 +751,52 @@ Click [here](https://example.com) or [https://example.com/raw](https://example.c
 		}
 		if res.GEOScore >= 100 {
 			t.Errorf("expected GEOScore < 100, got %d", res.GEOScore)
+		}
+	})
+
+	t.Run("UTF-8 rune counts, prose essays, and Hugo markdown canonical", func(t *testing.T) {
+		// 34 Japanese runes (>90 bytes in UTF-8); must pass 30-60 rune title check!
+		jpTitle := "日本語のマルチバイト文字列を正しくカウントするテストタイトルです"
+		// 125 Portuguese runes with accents (>130 bytes)
+		ptDesc := "Este resumo em português usa acentuação e caracteres multibyte para garantir que a contagem de caracteres use runas Unicode corretamente."
+		md := fmt.Sprintf(`---
+title: %q
+summary: "Um resumo curto e distinto para o cartão do blog."
+description: %q
+---
+
+# %s
+
+`, jpTitle, ptDesc, jpTitle) + strings.Repeat("Escrevemos um ensaio claro sem listas ou tabelas artificiais para validar a análise editorial. ", 30)
+
+		res, err := Analyze(context.Background(), SEOParams{
+			HTML:    md,
+			DocType: "page",
+		}, Config{WorkspaceDir: tempDir})
+		if err != nil {
+			t.Fatalf("Analyze() unexpected error: %v", err)
+		}
+		if res.Metadata.TitleLength != len([]rune(jpTitle)) {
+			t.Errorf("expected TitleLength=%d runes, got %d", len([]rune(jpTitle)), res.Metadata.TitleLength)
+		}
+		if res.Metadata.DescriptionLength != len([]rune(ptDesc)) {
+			t.Errorf("expected DescriptionLength=%d runes, got %d", len([]rune(ptDesc)), res.Metadata.DescriptionLength)
+		}
+		for _, chk := range res.Checks {
+			if chk.Name == "Title Tag" && chk.Status != "pass" {
+				t.Errorf("expected Japanese title to pass rune length check, got %+v", chk)
+			}
+			if chk.Name == "Meta Description" && chk.Status != "pass" {
+				t.Errorf("expected Portuguese description to pass rune length check, got %+v", chk)
+			}
+			if chk.Name == "Canonical Tag" && chk.Status != "pass" {
+				t.Errorf("expected Markdown source without canonical frontmatter to pass, got %+v", chk)
+			}
+		}
+		for _, chk := range res.GEOChecks {
+			if chk.Name == "Quotability & Code Hygiene" && chk.Status != "pass" {
+				t.Errorf("expected prose essay without lists/numbers to pass quotability check, got %+v", chk)
+			}
 		}
 	})
 }

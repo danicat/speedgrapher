@@ -54,6 +54,7 @@ import { renderCanvas, exitBlockEditMode } from './canvas.js';
 import { syncDocumentToDisk } from './sync.js';
 import { buildSpeedgrapherEnvelope } from './wire.js';
 import { stagePassageToAgentDock } from './agent-dock.js';
+import { ICONS } from './icons.js';
 
 export function openReviewResolutionPrompt(blockId = null, reviewId = null) {
   const input = document.getElementById('cmd-input');
@@ -177,7 +178,7 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
     toggleSettingsPopover(true);
     showError(
       state.aiSettings?.remediation ||
-        'Local AI is not configured. Set GOOGLE_CLOUD_PROJECT + ADC or GEMINI_API_KEY in mcp_config.json env.'
+        'Local AI is not configured. Open Settings to check your .env file, or run the setup-ai skill in chat.'
     );
     return;
   }
@@ -356,6 +357,7 @@ export async function sendAnnotatedReviewFileToChat() {
 
     const prompt = buildSpeedgrapherEnvelope({
       filePath: state.filePath,
+      worktree: state.worktree,
       note: 'Resolve these inline review notes on disk while preserving technical accuracy and author voice, then remove the resolved review comment tags.',
       includeLineRanges: state.includeLineRanges !== false,
       includeReviewNotes: true,
@@ -611,7 +613,7 @@ export function renderCommandPaletteContextPreview(block, selectedText = '') {
   const blockSpans = state.spans.filter((s) => s.blockId === block.id);
   const findingsHtml =
     blockSpans.length === 0
-      ? `<div style="color:var(--col-good);">✓ No active Slop, Vale, or Fog findings in this paragraph.</div>`
+      ? `<div class="diag-clean-row" style="color:var(--col-good);">${ICONS.check(13)}<span>No active Slop, Vale, or Fog findings in this paragraph.</span></div>`
       : `<ul class="cmd-context-findings">${blockSpans
           .slice(0, 6)
           .map(
@@ -641,7 +643,7 @@ export function renderCommandPaletteContextPreview(block, selectedText = '') {
   `;
 }
 
-export function openCommandPaletteForBlock(blockId = null, selectedText = '', initialPrompt = '', skill = 'draft') {
+export function openCommandPaletteForBlock(blockId = null, selectedText = '', initialPrompt = '', skill = 'editor') {
   const input = document.getElementById('cmd-input');
   const scopeBadge = document.getElementById('cmd-scope-badge');
   const titleLabel = document.getElementById('cmd-title-label');
@@ -652,7 +654,7 @@ export function openCommandPaletteForBlock(blockId = null, selectedText = '', in
   closeAllPopovers();
   state.cmdOpen = true;
   state.cmdMode = 'default';
-  state.cmdSkill = skill || 'draft';
+  state.cmdSkill = skill || 'editor';
   state.cmdReviewId = null;
   state.cmdBlockId = targetBlock ? targetBlock.id : null;
   state.cmdSelectedText = selectedText || '';
@@ -713,7 +715,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
     toggleSettingsPopover(true);
     showError(
       state.aiSettings?.remediation ||
-        'Local AI is not configured. Set GOOGLE_CLOUD_PROJECT + ADC or GEMINI_API_KEY in mcp_config.json env.'
+        'Local AI is not configured. Open Settings to check your .env file, or run the setup-ai skill in chat.'
     );
     return;
   }
@@ -756,7 +758,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
         {
           workspaceDir: state.workspacePath || '',
           fullDocument,
-          skill: skillName || 'draft',
+          skill: skillName || 'editor',
           instruction: effectiveInstruction,
           telemetryContext,
           targetBlocks: [
@@ -857,7 +859,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
       {
         workspaceDir: state.workspacePath || '',
         fullDocument,
-        skill: skillName || 'publish',
+        skill: skillName || 'editor',
         instruction: effectiveInstruction,
         telemetryContext,
         targetBlocks: [],
@@ -928,6 +930,7 @@ export async function sendContextToMainChat(block, instruction = '', quote = '')
 
   const prompt = buildSpeedgrapherEnvelope({
     filePath: state.filePath || '',
+    worktree: state.worktree,
     note: cleanInstruction,
     includeLineRanges: state.includeLineRanges !== false,
     includeSelection: Boolean(selection),

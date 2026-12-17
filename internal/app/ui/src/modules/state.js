@@ -16,6 +16,13 @@ export const MAX_HISTORY_ENTRIES = 100;
 
 export const state = {
   workspacePath: '',
+  needsWorkspace: true,
+  connectingWorkspace: false,
+  worktree: {
+    isLinked: false,
+    branch: '',
+    repo: '',
+  },
   homeDir: '',
   recentFiles: [],
   files: [],
@@ -55,6 +62,7 @@ export const state = {
 
   // Zone 4 Unified Agent Dock state (Main Coding Agent ONLY)
   attachedContextSummary: '',
+  lastAttachedEnvelope: '',
   dockSelection: null,
   dockChips: {
     notes: false,
@@ -76,6 +84,8 @@ export const state = {
     configured: false,
     authMode: 'vertex',
     providerLabel: 'Not configured',
+    credentialSource: '',
+    envPath: '',
     project: '',
     location: 'global',
     defaultModel: 'gemini-4-hydrogen',
@@ -125,7 +135,7 @@ export const state = {
 
   cmdOpen: false,
   cmdMode: 'default', // 'default' | 'reviews' | 'chat'
-  cmdSkill: 'draft',
+  cmdSkill: 'editor',
   cmdBlockId: null,
   cmdReviewId: null,
   cmdSelectedText: '',
@@ -165,6 +175,7 @@ export const runtime = {
   pendingSyncRequest: null,
   reconcileBlockSeq: 0,
   imageCache: new Map(),
+  bindAbortController: null,
 };
 
 export function hasMessageCapability() {

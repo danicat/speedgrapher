@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -741,7 +742,8 @@ func seoHandler(ctx context.Context, _ *mcp.CallToolRequest, input SEOParams, cf
 	if docType == "doc" {
 		result = analyzeDocStructure(doc, headings, input.Keyword)
 	} else {
-		result = analyzeSEO(doc, input.Keyword)
+		isMarkdown := rawContent != "" && !isRawHTML(rawContent, resolvedFilePath)
+		result = analyzeSEO(doc, input.Keyword, isMarkdown)
 		result.DocType = "page"
 		result.Headings = headings
 	}
@@ -752,22 +754,24 @@ func seoHandler(ctx context.Context, _ *mcp.CallToolRequest, input SEOParams, cf
 	return nil, result, nil
 }
 
-func analyzeSEO(doc *goquery.Document, keyword string) *SEOResult {
+func analyzeSEO(doc *goquery.Document, keyword string, isMarkdownSource ...bool) *SEOResult {
+	markdownSource := len(isMarkdownSource) > 0 && isMarkdownSource[0]
 	checks := []SEOCheck{}
 	score := 100
 	keyword = strings.ToLower(keyword)
 
 	// 1. Title Check
 	title := strings.TrimSpace(doc.Find("title").Text())
+	titleRunes := utf8.RuneCountInString(title)
 	titleCheck := SEOCheck{Name: "Title Tag", Status: "pass", Description: "Title tag exists and is within optimal length."}
 	if title == "" {
 		titleCheck.Status = "fail"
 		titleCheck.Description = "Title tag is missing."
 		titleCheck.ScoreImpact -= 10
 		score -= 10
-	} else if len(title) < 30 || len(title) > 60 {
+	} else if titleRunes < 30 || titleRunes > 60 {
 		titleCheck.Status = "warning"
-		titleCheck.Description = fmt.Sprintf("Title length (%d) is not optimal (30-60 chars).", len(title))
+		titleCheck.Description = fmt.Sprintf("Title length (%d) is not optimal (30-60 chars).", titleRunes)
 		titleCheck.ScoreImpact -= 5
 		score -= 5
 	}
@@ -786,15 +790,16 @@ func analyzeSEO(doc *goquery.Document, keyword string) *SEOResult {
 			desc = strings.TrimSpace(content)
 		}
 	})
+	descRunes := utf8.RuneCountInString(desc)
 	descCheck := SEOCheck{Name: "Meta Description", Status: "pass", Description: "Meta description exists and is within optimal length."}
 	if desc == "" {
 		descCheck.Status = "fail"
 		descCheck.Description = "Meta description is missing."
 		descCheck.ScoreImpact -= 10
 		score -= 10
-	} else if len(desc) < 120 || len(desc) > 160 {
+	} else if descRunes < 120 || descRunes > 160 {
 		descCheck.Status = "warning"
-		descCheck.Description = fmt.Sprintf("Description length (%d) is not optimal (120-160 chars).", len(desc))
+		descCheck.Description = fmt.Sprintf("Description length (%d) is not optimal (120-160 chars).", descRunes)
 		descCheck.ScoreImpact -= 5
 		score -= 5
 	}
@@ -882,10 +887,14 @@ func analyzeSEO(doc *goquery.Document, keyword string) *SEOResult {
 	})
 	canonCheck := SEOCheck{Name: "Canonical Tag", Status: "pass", Description: "Canonical tag exists."}
 	if canonical == "" {
-		canonCheck.Status = "warning"
-		canonCheck.Description = "Canonical tag is missing."
-		canonCheck.ScoreImpact = -5
-		score -= 5
+		if markdownSource {
+			canonCheck.Description = "Canonical URL omitted in Markdown frontmatter (static site generators emit this at build time)."
+		} else {
+			canonCheck.Status = "warning"
+			canonCheck.Description = "Canonical tag is missing."
+			canonCheck.ScoreImpact = -5
+			score -= 5
+		}
 	}
 	checks = append(checks, canonCheck)
 
@@ -1127,11 +1136,11 @@ func enrichWithGEO(res *SEOResult, doc *goquery.Document, rawContent, filePath, 
 	summaryEqualsDesc := summary != "" && res.Description != "" && strings.EqualFold(summary, res.Description)
 	res.Metadata = SEOMetadata{
 		Title:                    res.Title,
-		TitleLength:              len(res.Title),
+		TitleLength:              utf8.RuneCountInString(res.Title),
 		Summary:                  summary,
-		SummaryLength:            len(summary),
+		SummaryLength:            utf8.RuneCountInString(summary),
 		Description:              res.Description,
-		DescriptionLength:        len(res.Description),
+		DescriptionLength:        utf8.RuneCountInString(res.Description),
 		Canonical:                canonical,
 		SummaryEqualsDescription: summaryEqualsDesc,
 	}
@@ -1406,11 +1415,6 @@ func enrichWithGEO(res *SEOResult, doc *goquery.Document, rawContent, filePath, 
 	if geo.UnlabeledCodeBlocks > 0 {
 		quotabilityCheck.Status = "warning"
 		quotabilityCheck.Description = fmt.Sprintf("%d fenced code block(s) lack a language tag; add explicit language identifiers for LLM parsing.", geo.UnlabeledCodeBlocks)
-		quotabilityCheck.ScoreImpact = -10
-		geoScore -= 10
-	} else if res.WordCount >= 300 && geo.NumericClaimCount == 0 && geo.CodeBlockCount == 0 && geo.TableCount == 0 && geo.ListCount == 0 {
-		quotabilityCheck.Status = "warning"
-		quotabilityCheck.Description = "Long-form content lacks concrete numbers, code blocks, tables, or structured lists for generative citation."
 		quotabilityCheck.ScoreImpact = -10
 		geoScore -= 10
 	}

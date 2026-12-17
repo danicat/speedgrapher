@@ -234,12 +234,11 @@ func BuildBlockHealthTelemetry(fogRes *fog.FogResult, slopRes *slop.SlopResult, 
 		}
 
 		health := 100.0
-		if effectiveFog > 14.0 {
-			health -= (effectiveFog - 14.0) * 2.2
+		if effectiveFog > 16.0 {
+			health -= (effectiveFog - 16.0) * 2.2
 		}
 		health -= slopScore * 0.45
 		health -= float64(vErrors) * 8.0
-		health -= float64(vWarnings) * 5.0
 		if health < 0.0 {
 			health = 0.0
 		}
@@ -247,7 +246,7 @@ func BuildBlockHealthTelemetry(fogRes *fog.FogResult, slopRes *slop.SlopResult, 
 
 		var tint string
 		switch {
-		case health >= 96.0 && vErrors == 0 && vWarnings == 0 && slopScore == 0 && (effectiveFog == 0 || effectiveFog <= 14.5):
+		case health >= 96.0 && vErrors == 0 && slopScore == 0 && (effectiveFog == 0 || effectiveFog <= 16.0):
 			tint = "pristine"
 		case health >= 88.0:
 			tint = "clean"
