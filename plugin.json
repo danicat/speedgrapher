@@ -1,7 +1,7 @@
 {
   "name": "speedgrapher",
   "displayName": "Speedgrapher",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "repository": "https://github.com/danicat/speedgrapher",
   "description": "AI-assisted developmental editor, copyeditor, side-panel Markdown studio, and MCP server for Antigravity with advisory Fog, Slop, Vale, and SEO/GEO lenses.",
   "logo": "assets/logo.svg",
