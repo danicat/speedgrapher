@@ -100,7 +100,7 @@ make check           # Build UI, run wire tests, go vet, go test -race, and lice
 make clean           # Remove build artifacts
 ```
 
-> **Cross-platform launch**: [`mcp_config.json`](mcp_config.json) launches Speedgrapher via `node ${PLUGIN_ROOT}/bin/launch.mjs`, which resolves a local dev build in `bin/` first and otherwise downloads and SHA-256-verifies the matching release binary for macOS, Linux, or Windows.
+> **Cross-platform launch**: [`mcp_config.json`](mcp_config.json) launches Speedgrapher via `node ${PLUGIN_ROOT}/bin/launch.mjs`, which checks for a local dev build in `${PLUGIN_ROOT}/bin/` first (read-only) and otherwise downloads, SHA-256-verifies, and caches the matching release binary in `${PLUGIN_DATA}/bin/` (never writing to `${PLUGIN_ROOT}`).
 
 See [`llms.txt`](llms.txt) for a compact project index aimed at coding agents and AI search crawlers.
 

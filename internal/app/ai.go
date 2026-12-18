@@ -523,6 +523,9 @@ func (c *AIClient) loadSkillGuide(rawSkill string, workspaceDir string) (string,
 	if envRoot := strings.TrimSpace(os.Getenv("SPEEDGRAPHER_PLUGIN_ROOT")); envRoot != "" {
 		candidates = append(candidates, envRoot)
 	}
+	if envRoot := strings.TrimSpace(os.Getenv("PLUGIN_ROOT")); envRoot != "" {
+		candidates = append(candidates, envRoot)
+	}
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		exeDir := filepath.Dir(exe)
 		candidates = append(candidates, exeDir, filepath.Dir(exeDir))

@@ -229,16 +229,40 @@ func resolveGlobalAndLocalValeConfigs(searchDirs ...string) (globalIni string, l
 		}
 	}
 
-	if exePath, exeErr := executablePathFunc(); exeErr == nil && exePath != "" {
-		if absExePath, absErr := filepath.Abs(exePath); absErr == nil {
-			exeDir := filepath.Dir(absExePath)
-			if found, ok := checkCandidateDir(exeDir); ok {
+	// 1. Check writable user-global Vale config in PLUGIN_DATA/vale first (if initialized).
+	for _, envKey := range []string{"SPEEDGRAPHER_DATA_DIR", "PLUGIN_DATA"} {
+		if dataDir := strings.TrimSpace(os.Getenv(envKey)); dataDir != "" {
+			if found, ok := checkCandidateDir(filepath.Join(dataDir, "vale")); ok {
 				globalIni = found
-			} else {
-				parentDir := filepath.Dir(exeDir)
-				if parentDir != exeDir {
-					if foundParent, okParent := checkCandidateDir(parentDir); okParent {
-						globalIni = foundParent
+				break
+			}
+		}
+	}
+
+	// 2. Check read-only PLUGIN_ROOT for bundled .vale.ini + styles/.
+	if globalIni == "" {
+		for _, envKey := range []string{"SPEEDGRAPHER_PLUGIN_ROOT", "PLUGIN_ROOT"} {
+			if pluginRoot := strings.TrimSpace(os.Getenv(envKey)); pluginRoot != "" {
+				if found, ok := checkCandidateDir(pluginRoot); ok {
+					globalIni = found
+					break
+				}
+			}
+		}
+	}
+
+	if globalIni == "" {
+		if exePath, exeErr := executablePathFunc(); exeErr == nil && exePath != "" {
+			if absExePath, absErr := filepath.Abs(exePath); absErr == nil {
+				exeDir := filepath.Dir(absExePath)
+				if found, ok := checkCandidateDir(exeDir); ok {
+					globalIni = found
+				} else {
+					parentDir := filepath.Dir(exeDir)
+					if parentDir != exeDir {
+						if foundParent, okParent := checkCandidateDir(parentDir); okParent {
+							globalIni = foundParent
+						}
 					}
 				}
 			}

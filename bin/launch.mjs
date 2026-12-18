@@ -14,8 +14,9 @@
 // limitations under the License.
 
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -56,33 +57,92 @@ export function parseChecksums(text) {
   return map;
 }
 
-export function findExistingBinary(binDir, version, { goos, goarch, ext }) {
+export function extractDataDirArg(argv = []) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = String(argv[i] || '');
+    if ((arg === '--data-dir' || arg === '--data_dir') && i + 1 < argv.length) {
+      const val = String(argv[i + 1] || '').trim();
+      if (val) return val;
+    }
+    if (arg.startsWith('--data-dir=')) {
+      const val = arg.slice('--data-dir='.length).trim();
+      if (val) return val;
+    }
+    if (arg.startsWith('--data_dir=')) {
+      const val = arg.slice('--data_dir='.length).trim();
+      if (val) return val;
+    }
+  }
+  return '';
+}
+
+export function resolveCacheDir({
+  pluginDataDir = null,
+  argv = [],
+  env = process.env,
+  platform = process.platform,
+  homeDir = os.homedir(),
+} = {}) {
+  const explicit =
+    String(pluginDataDir || '').trim() ||
+    String(env.PLUGIN_DATA || '').trim() ||
+    String(env.SPEEDGRAPHER_DATA_DIR || '').trim() ||
+    extractDataDirArg(argv);
+
+  if (explicit) {
+    return path.join(explicit, 'bin');
+  }
+
+  if (platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Caches', BINARY_NAME, 'bin');
+  }
+  if (platform === 'win32') {
+    const localAppData = String(env.LOCALAPPDATA || '').trim() || path.join(homeDir, 'AppData', 'Local');
+    return path.join(localAppData, BINARY_NAME, 'Cache', 'bin');
+  }
+  const xdgCache = String(env.XDG_CACHE_HOME || '').trim() || path.join(homeDir, '.cache');
+  return path.join(xdgCache, BINARY_NAME, 'bin');
+}
+
+function isExistingFile(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function findDevBinary(pluginRoot, { ext }) {
+  const candidate = path.join(pluginRoot, 'bin', `${BINARY_NAME}${ext}`);
+  return isExistingFile(candidate) ? candidate : null;
+}
+
+export function findCachedBinary(cacheDir, version, { goos, goarch, ext }) {
   const candidates = [
-    path.join(binDir, `${BINARY_NAME}${ext}`),
-    path.join(binDir, `${BINARY_NAME}-v${version}-${goos}-${goarch}${ext}`),
-    path.join(binDir, `${BINARY_NAME}-${goos}-${goarch}${ext}`),
+    path.join(cacheDir, `${BINARY_NAME}-v${version}-${goos}-${goarch}${ext}`),
+    path.join(cacheDir, `${BINARY_NAME}-${goos}-${goarch}${ext}`),
   ];
   for (const candidate of candidates) {
-    try {
-      if (fs.statSync(candidate).isFile()) {
-        return candidate;
-      }
-    } catch {
-      // Not present; continue lookup.
+    if (isExistingFile(candidate)) {
+      return candidate;
     }
   }
   return null;
 }
 
-export function pruneOldCachedBinaries(binDir, keepFilename) {
+export function pruneOldCachedBinaries(cacheDir, keepFilename, { unlinkImpl = fs.unlinkSync } = {}) {
   try {
     const prefix = `${BINARY_NAME}-v`;
-    for (const entry of fs.readdirSync(binDir)) {
+    for (const entry of fs.readdirSync(cacheDir)) {
       if (entry.startsWith(prefix) && entry !== keepFilename) {
         try {
-          fs.unlinkSync(path.join(binDir, entry));
-        } catch {
-          // Best-effort cleanup.
+          unlinkImpl(path.join(cacheDir, entry));
+        } catch (err) {
+          const code = err && err.code;
+          if (code === 'ENOENT' || code === 'EBUSY' || code === 'EPERM') {
+            continue;
+          }
+          // Best-effort pruning should never block startup.
         }
       }
     }
@@ -93,12 +153,15 @@ export function pruneOldCachedBinaries(binDir, keepFilename) {
 
 export async function ensureBinary({
   pluginRoot,
+  pluginDataDir = null,
+  argv = [],
+  env = process.env,
   platform = process.platform,
   arch = process.arch,
+  homeDir = os.homedir(),
   fetchImpl = globalThis.fetch,
   releaseBaseUrl = null,
 } = {}) {
-  const binDir = path.join(pluginRoot, 'bin');
   const manifestPath = path.join(pluginRoot, 'plugin.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   const version = String(manifest.version || '').trim().replace(/^v/, '');
@@ -107,9 +170,21 @@ export async function ensureBinary({
   }
 
   const target = mapPlatform(platform, arch);
-  const existing = findExistingBinary(binDir, version, target);
-  if (existing) {
-    return existing;
+
+  // 1. Local dev override in read-only PLUGIN_ROOT/bin/ always wins without network traffic.
+  const devBin = findDevBinary(pluginRoot, target);
+  if (devBin) {
+    return devBin;
+  }
+
+  // 2. Resolve writable cacheDir under PLUGIN_DATA/bin (or OS user cache dir fallback).
+  //    Never write to PLUGIN_ROOT.
+  const cacheDir = resolveCacheDir({ pluginDataDir, argv, env, platform, homeDir });
+
+  // 3. Version-matched cache hit check.
+  const cached = findCachedBinary(cacheDir, version, target);
+  if (cached) {
+    return cached;
   }
 
   const baseUrl =
@@ -123,7 +198,7 @@ export async function ensureBinary({
   const checksumsUrl = `${baseUrl.replace(/\/$/, '')}/checksums.txt`;
   const assetUrl = `${baseUrl.replace(/\/$/, '')}/${assetName}`;
 
-  process.stderr.write(`[speedgrapher] Bootstrapping ${assetName} (v${version})...\n`);
+  process.stderr.write(`[speedgrapher] Bootstrapping ${assetName} (v${version}) into ${cacheDir}...\n`);
 
   const csResp = await fetchImpl(checksumsUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   if (!csResp.ok) {
@@ -147,17 +222,43 @@ export async function ensureBinary({
     );
   }
 
-  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(cacheDir, { recursive: true });
   const targetFilename = `${BINARY_NAME}-v${version}-${target.goos}-${target.goarch}${target.ext}`;
-  const targetPath = path.join(binDir, targetFilename);
-  const tmpPath = path.join(binDir, `.${targetFilename}.tmp-${process.pid}`);
+  const targetPath = path.join(cacheDir, targetFilename);
+  const tmpPath = path.join(
+    cacheDir,
+    `.${targetFilename}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`
+  );
 
   try {
     fs.writeFileSync(tmpPath, buf);
     if (target.goos !== 'windows') {
       fs.chmodSync(tmpPath, 0o755);
     }
-    fs.renameSync(tmpPath, targetPath);
+    try {
+      fs.renameSync(tmpPath, targetPath);
+    } catch (renameErr) {
+      const code = renameErr && renameErr.code;
+      if (
+        (code === 'EEXIST' || code === 'EPERM' || code === 'EBUSY') &&
+        isExistingFile(targetPath)
+      ) {
+        const existingHash = createHash('sha256').update(fs.readFileSync(targetPath)).digest('hex');
+        if (existingHash === expectedHash) {
+          try {
+            fs.unlinkSync(tmpPath);
+          } catch {
+            // Ignore cleanup error.
+          }
+          pruneOldCachedBinaries(cacheDir, targetFilename);
+          return targetPath;
+        }
+      }
+      throw renameErr;
+    }
+    if (target.goos !== 'windows') {
+      fs.chmodSync(targetPath, 0o755);
+    }
   } catch (err) {
     try {
       fs.unlinkSync(tmpPath);
@@ -167,19 +268,24 @@ export async function ensureBinary({
     throw err;
   }
 
-  pruneOldCachedBinaries(binDir, targetFilename);
-  process.stderr.write(`[speedgrapher] Verified and cached ${targetFilename}.\n`);
+  pruneOldCachedBinaries(cacheDir, targetFilename);
+  process.stderr.write(`[speedgrapher] Verified and cached ${targetFilename} in ${cacheDir}.\n`);
   return targetPath;
 }
 
 async function main() {
   const thisFile = fs.realpathSync(fileURLToPath(import.meta.url));
   const pluginRoot = path.dirname(path.dirname(thisFile));
-  const binPath = await ensureBinary({ pluginRoot });
+  const passthroughArgs = process.argv.slice(2);
+  const binPath = await ensureBinary({ pluginRoot, argv: passthroughArgs, env: process.env });
 
-  const child = spawn(binPath, process.argv.slice(2), {
+  const child = spawn(binPath, passthroughArgs, {
     stdio: 'inherit',
-    env: process.env,
+    env: {
+      ...process.env,
+      PLUGIN_ROOT: process.env.PLUGIN_ROOT || pluginRoot,
+      SPEEDGRAPHER_PLUGIN_ROOT: process.env.SPEEDGRAPHER_PLUGIN_ROOT || pluginRoot,
+    },
   });
 
   child.on('error', (err) => {

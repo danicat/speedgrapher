@@ -20,10 +20,18 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { ensureBinary, mapPlatform, parseChecksums, parseRepoSlug } from './launch.mjs';
+import {
+  ensureBinary,
+  extractDataDirArg,
+  mapPlatform,
+  parseChecksums,
+  parseRepoSlug,
+  pruneOldCachedBinaries,
+  resolveCacheDir,
+} from './launch.mjs';
 
-function makeTempPlugin(version = '0.16.4') {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-launch-test-'));
+function makeTempPlugin(version = '0.17.0') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-launch-root-'));
   fs.mkdirSync(path.join(root, 'bin'), { recursive: true });
   fs.writeFileSync(
     path.join(root, 'plugin.json'),
@@ -36,7 +44,49 @@ function makeTempPlugin(version = '0.16.4') {
   return root;
 }
 
-test('mapPlatform and parseRepoSlug handle standard targets', () => {
+function chmodRecursive(dir, fileMode, dirMode) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      chmodRecursive(full, fileMode, dirMode);
+      fs.chmodSync(full, dirMode);
+    } else {
+      fs.chmodSync(full, fileMode);
+    }
+  }
+  fs.chmodSync(dir, dirMode);
+}
+
+function startReleaseServer(assetName, payload, overrideSha = null) {
+  const sha = overrideSha || createHash('sha256').update(payload).digest('hex');
+  let requests = 0;
+  const server = http.createServer((req, res) => {
+    requests++;
+    if (req.url === '/checksums.txt') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end(`${sha}  ${assetName}\n`);
+      return;
+    }
+    if (req.url === `/${assetName}`) {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(payload);
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+  return {
+    server,
+    getRequests: () => requests,
+    listen: () =>
+      new Promise((resolve) => {
+        server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`));
+      }),
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+test('mapPlatform, parseRepoSlug, parseChecksums, and resolveCacheDir handle all platforms', () => {
   assert.deepEqual(mapPlatform('darwin', 'arm64'), { goos: 'darwin', goarch: 'arm64', ext: '' });
   assert.deepEqual(mapPlatform('win32', 'x64'), { goos: 'windows', goarch: 'amd64', ext: '.exe' });
   assert.deepEqual(parseRepoSlug('https://github.com/danicat/speedgrapher'), {
@@ -45,94 +95,197 @@ test('mapPlatform and parseRepoSlug handle standard targets', () => {
   });
   const cs = parseChecksums(`${'a'.repeat(64)}  speedgrapher-darwin-arm64\n`);
   assert.equal(cs.get('speedgrapher-darwin-arm64'), 'a'.repeat(64));
+
+  assert.equal(extractDataDirArg(['mcp', '--data-dir', '/tmp/d1']), '/tmp/d1');
+  assert.equal(extractDataDirArg(['mcp', '--data_dir=/tmp/d2']), '/tmp/d2');
+
+  assert.equal(
+    resolveCacheDir({ env: { PLUGIN_DATA: '/var/data/sg' }, platform: 'darwin', homeDir: '/Users/alice' }),
+    path.join('/var/data/sg', 'bin')
+  );
+  assert.equal(
+    resolveCacheDir({ env: {}, argv: ['mcp', '--data-dir', '/var/arg/sg'], platform: 'linux', homeDir: '/home/alice' }),
+    path.join('/var/arg/sg', 'bin')
+  );
+  assert.equal(
+    resolveCacheDir({ env: {}, platform: 'darwin', homeDir: '/Users/alice' }),
+    path.join('/Users/alice', 'Library', 'Caches', 'speedgrapher', 'bin')
+  );
+  assert.equal(
+    resolveCacheDir({ env: { XDG_CACHE_HOME: '/xdg' }, platform: 'linux', homeDir: '/home/alice' }),
+    path.join('/xdg', 'speedgrapher', 'bin')
+  );
+  assert.equal(
+    resolveCacheDir({ env: {}, platform: 'linux', homeDir: '/home/alice' }),
+    path.join('/home/alice', '.cache', 'speedgrapher', 'bin')
+  );
+  assert.equal(
+    resolveCacheDir({ env: { LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local' }, platform: 'win32', homeDir: 'C:\\Users\\alice' }),
+    path.join('C:\\Users\\alice\\AppData\\Local', 'speedgrapher', 'Cache', 'bin')
+  );
 });
 
-test('local dev binary wins with zero network traffic', async () => {
+test('local dev binary in read-only PLUGIN_ROOT wins with zero network traffic', async () => {
   const root = makeTempPlugin();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-launch-data-'));
   const devBin = path.join(root, 'bin', 'speedgrapher');
-  fs.writeFileSync(devBin, '#!/bin/sh\n');
-  const resolved = await ensureBinary({
-    pluginRoot: root,
-    platform: 'darwin',
-    arch: 'arm64',
-    fetchImpl: () => {
-      throw new Error('network should not be called');
-    },
-  });
-  assert.equal(resolved, devBin);
-});
-
-test('first-run bootstrap verifies SHA-256, caches atomically, and prunes old versions', async () => {
-  const root = makeTempPlugin('0.17.0');
-  const oldCached = path.join(root, 'bin', 'speedgrapher-v0.16.4-darwin-arm64');
-  fs.writeFileSync(oldCached, 'old');
-
-  const payload = Buffer.from('#!/bin/sh\necho ok\n');
-  const sha = createHash('sha256').update(payload).digest('hex');
-
-  const server = http.createServer((req, res) => {
-    if (req.url === '/checksums.txt') {
-      res.writeHead(200, { 'Content-Type': 'text/plain' });
-      res.end(`${sha}  speedgrapher-darwin-arm64\n`);
-      return;
-    }
-    if (req.url === '/speedgrapher-darwin-arm64') {
-      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
-      res.end(payload);
-      return;
-    }
-    res.writeHead(404);
-    res.end('not found');
-  });
-
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
+  fs.writeFileSync(devBin, '#!/bin/sh\n', { mode: 0o755 });
+  chmodRecursive(root, 0o555, 0o555);
   try {
     const resolved = await ensureBinary({
       pluginRoot: root,
+      pluginDataDir: dataDir,
       platform: 'darwin',
       arch: 'arm64',
-      releaseBaseUrl: `http://127.0.0.1:${port}`,
+      fetchImpl: () => {
+        throw new Error('network should not be called');
+      },
     });
-    assert.equal(resolved, path.join(root, 'bin', 'speedgrapher-v0.17.0-darwin-arm64'));
-    assert.deepEqual(fs.readFileSync(resolved), payload);
-    assert.equal(fs.existsSync(oldCached), false);
+    assert.equal(resolved, devBin);
   } finally {
-    await new Promise((resolve) => server.close(resolve));
+    chmodRecursive(root, 0o644, 0o755);
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
 
-test('bootstrap fails fast on SHA-256 mismatch and leaves no binary behind', async () => {
+test('read-only PLUGIN_ROOT caches binary in PLUGIN_DATA/bin, reuses cache on hit, and prunes old versions', async () => {
   const root = makeTempPlugin('0.17.0');
-  const server = http.createServer((req, res) => {
-    if (req.url === '/checksums.txt') {
-      res.writeHead(200, { 'Content-Type': 'text/plain' });
-      res.end(`${'0'.repeat(64)}  speedgrapher-linux-amd64\n`);
-      return;
-    }
-    if (req.url === '/speedgrapher-linux-amd64') {
-      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
-      res.end(Buffer.from('corrupted-payload'));
-      return;
-    }
-    res.writeHead(404);
-    res.end();
-  });
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-launch-data-'));
+  const cacheBinDir = path.join(dataDir, 'bin');
+  fs.mkdirSync(cacheBinDir, { recursive: true });
+  const oldCached = path.join(cacheBinDir, 'speedgrapher-v0.0.0-darwin-arm64');
+  fs.writeFileSync(oldCached, 'old');
 
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
+  chmodRecursive(root, 0o444, 0o555);
+
+  const payload = Buffer.from('#!/bin/sh\necho ok\n');
+  const srv = startReleaseServer('speedgrapher-darwin-arm64', payload);
+  const baseUrl = await srv.listen();
+
+  try {
+    const resolved = await ensureBinary({
+      pluginRoot: root,
+      env: { PLUGIN_DATA: dataDir },
+      platform: 'darwin',
+      arch: 'arm64',
+      releaseBaseUrl: baseUrl,
+    });
+    const expectedPath = path.join(cacheBinDir, 'speedgrapher-v0.17.0-darwin-arm64');
+    assert.equal(resolved, expectedPath);
+    assert.deepEqual(fs.readFileSync(resolved), payload);
+    assert.equal(fs.existsSync(oldCached), false);
+    assert.deepEqual(fs.readdirSync(path.join(root, 'bin')), []);
+
+    // Second call must hit cache with zero network requests.
+    const beforeReqs = srv.getRequests();
+    const resolvedAgain = await ensureBinary({
+      pluginRoot: root,
+      env: { PLUGIN_DATA: dataDir },
+      platform: 'darwin',
+      arch: 'arm64',
+      releaseBaseUrl: baseUrl,
+      fetchImpl: () => {
+        throw new Error('cache hit should not touch network');
+      },
+    });
+    assert.equal(resolvedAgain, expectedPath);
+    assert.equal(srv.getRequests(), beforeReqs);
+  } finally {
+    await srv.close();
+    chmodRecursive(root, 0o644, 0o755);
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('unset PLUGIN_DATA falls back to OS user cache dir when PLUGIN_ROOT is read-only', async () => {
+  const root = makeTempPlugin('0.17.0');
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-launch-home-'));
+  chmodRecursive(root, 0o444, 0o555);
+
+  const payload = Buffer.from('#!/bin/sh\necho fallback\n');
+  const srv = startReleaseServer('speedgrapher-darwin-arm64', payload);
+  const baseUrl = await srv.listen();
+
+  try {
+    const resolved = await ensureBinary({
+      pluginRoot: root,
+      env: {},
+      argv: ['mcp'],
+      platform: 'darwin',
+      arch: 'arm64',
+      homeDir: fakeHome,
+      releaseBaseUrl: baseUrl,
+    });
+    const expectedPath = path.join(
+      fakeHome,
+      'Library',
+      'Caches',
+      'speedgrapher',
+      'bin',
+      'speedgrapher-v0.17.0-darwin-arm64'
+    );
+    assert.equal(resolved, expectedPath);
+    assert.deepEqual(fs.readFileSync(resolved), payload);
+    assert.deepEqual(fs.readdirSync(path.join(root, 'bin')), []);
+  } finally {
+    await srv.close();
+    chmodRecursive(root, 0o644, 0o755);
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('bootstrap fails fast on SHA-256 mismatch and leaves no temp or binary files behind', async () => {
+  const root = makeTempPlugin('0.17.0');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-launch-data-'));
+  const srv = startReleaseServer(
+    'speedgrapher-linux-amd64',
+    Buffer.from('corrupted-payload'),
+    '0'.repeat(64)
+  );
+  const baseUrl = await srv.listen();
   try {
     await assert.rejects(
       ensureBinary({
         pluginRoot: root,
+        env: { PLUGIN_DATA: dataDir },
         platform: 'linux',
         arch: 'x64',
-        releaseBaseUrl: `http://127.0.0.1:${port}`,
+        releaseBaseUrl: baseUrl,
       }),
       /SHA-256 mismatch/
     );
-    assert.deepEqual(fs.readdirSync(path.join(root, 'bin')), []);
+    const cacheBinDir = path.join(dataDir, 'bin');
+    assert.equal(fs.existsSync(cacheBinDir) ? fs.readdirSync(cacheBinDir).length : 0, 0);
   } finally {
-    await new Promise((resolve) => server.close(resolve));
+    await srv.close();
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('pruneOldCachedBinaries ignores ENOENT, EBUSY, and EPERM during concurrent runs', () => {
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-prune-test-'));
+  fs.writeFileSync(path.join(cacheDir, 'speedgrapher-v0.16.0-darwin-arm64'), 'a');
+  fs.writeFileSync(path.join(cacheDir, 'speedgrapher-v0.16.4-darwin-arm64'), 'b');
+  fs.writeFileSync(path.join(cacheDir, 'speedgrapher-v0.17.0-darwin-arm64'), 'keep');
+
+  const codes = ['ENOENT', 'EBUSY', 'EPERM'];
+  let idx = 0;
+  try {
+    assert.doesNotThrow(() => {
+      pruneOldCachedBinaries(cacheDir, 'speedgrapher-v0.17.0-darwin-arm64', {
+        unlinkImpl: () => {
+          const err = new Error('locked');
+          err.code = codes[idx++ % codes.length];
+          throw err;
+        },
+      });
+    });
+    assert.equal(fs.existsSync(path.join(cacheDir, 'speedgrapher-v0.17.0-darwin-arm64')), true);
+  } finally {
+    fs.rmSync(cacheDir, { recursive: true, force: true });
   }
 });

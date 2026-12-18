@@ -180,6 +180,19 @@ func ManageRules(input ValeRuleActionParams, cfg ...Config) (*ValeConfigState, e
 		}
 	}
 
+	if scope == "global" && action != "list" && globalIni != "" {
+		if dataDir := writableValeGlobalDataDir(); dataDir != "" {
+			globalDataDir := filepath.Join(dataDir, "vale")
+			if absGlobal, err := filepath.Abs(filepath.Dir(globalIni)); err == nil {
+				if absData, err2 := filepath.Abs(globalDataDir); err2 == nil && filepath.Clean(absGlobal) != filepath.Clean(absData) {
+					if initIni, initErr := initializeProjectValeConfig(absData, globalIni); initErr == nil {
+						globalIni = initIni
+					}
+				}
+			}
+		}
+	}
+
 	targetIni := localIni
 	if scope == "global" && globalIni != "" {
 		targetIni = globalIni
@@ -287,6 +300,15 @@ func ManageRules(input ValeRuleActionParams, cfg ...Config) (*ValeConfigState, e
 	default:
 		return nil, fmt.Errorf("unknown vale_rules action %q (expected list, set_rule, reset_rule, add_vocab, or remove_vocab)", input.Action)
 	}
+}
+
+func writableValeGlobalDataDir() string {
+	for _, key := range []string{"SPEEDGRAPHER_DATA_DIR", "PLUGIN_DATA"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func initializeProjectValeConfig(projectDir, globalIni string) (string, error) {
