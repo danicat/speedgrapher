@@ -18,6 +18,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -55,8 +57,8 @@ func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, adve
 		},
 		store:      store,
 		logger:     NewLogger(dataDir),
-		ai:     NewAIClient(store, NewLogger(dataDir), filepath.Join("..", "..")),
-		bind:   newBindRendezvous(),
+		ai:         NewAIClient(store, NewLogger(dataDir), filepath.Join("..", ".."), nil),
+		bind:       newBindRendezvous(),
 	}
 	rt.registerResource(server)
 	rt.registerTools(server)
@@ -512,8 +514,8 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	saveRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_save_settings",
 		Arguments: map[string]any{
-			"workspaceDir": workDir,
-			"workspace": map[string]any{
+			"workspace": workDir,
+			"workspaceConfig": map[string]any{
 				"modelOverride": "gemini-4-hydrogen",
 				"thinkingLevel": "LOW",
 				"valeScope":     "project",
@@ -638,10 +640,35 @@ func TestAuthStatusParityWithADCQuotaProject(t *testing.T) {
 	t.Setenv("CLOUDSDK_CONFIG", tmpDir)
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adcPath)
 
-	// Valid ADC with quota_project_id: Settings status and runtime validator must match.
+	// Valid ADC with quota_project_id alone must NOT silently bypass first-launch setup when .env and explicit project are absent.
 	validADC := `{"client_id":"cid","client_secret":"csec","refresh_token":"rtok","quota_project_id":"demo-studio-project"}`
 	if err := os.WriteFile(adcPath, []byte(validADC), 0600); err != nil {
 		t.Fatal(err)
+	}
+
+	stateResInit, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_state",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("app_get_state (initial): %v", err)
+	}
+	var stateOutInit AppStateResult
+	decodeStructured(t, stateResInit, &stateOutInit)
+	if stateOutInit.AISettings.Configured || stateOutInit.AISettings.Project != "" {
+		t.Fatalf("expected ADC quota_project_id alone to stay unconfigured without explicit project, got %+v", stateOutInit.AISettings)
+	}
+
+	// Explicit enterprise config in .env + valid ADC: Settings status and runtime validator must match.
+	cfgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_configure_enterprise_auth",
+		Arguments: map[string]any{
+			"project":  "demo-studio-project",
+			"location": "global",
+		},
+	})
+	if err != nil || cfgRes.IsError {
+		t.Fatalf("app_configure_enterprise_auth: err=%v res=%+v", err, cfgRes)
 	}
 
 	stateRes, err := session.CallTool(ctx, &mcp.CallToolParams{
@@ -654,7 +681,7 @@ func TestAuthStatusParityWithADCQuotaProject(t *testing.T) {
 	var stateOut AppStateResult
 	decodeStructured(t, stateRes, &stateOut)
 	if !stateOut.AISettings.Configured || stateOut.AISettings.AuthMode != "vertex" || stateOut.AISettings.Project != "demo-studio-project" {
-		t.Fatalf("expected Settings to resolve ADC quota_project_id, got %+v", stateOut.AISettings)
+		t.Fatalf("expected Settings to resolve explicit enterprise project + ADC, got %+v", stateOut.AISettings)
 	}
 
 	aiSettings, err := rt.store.LoadAISettingsForWorkspace("")
@@ -711,7 +738,7 @@ func TestAppSyncDocSkipsWriteWhenUnchanged(t *testing.T) {
 		Name: "app_sync_doc",
 		Arguments: map[string]any{
 			"path":            docPath,
-			"workspaceDir":    workDir,
+			"workspace":       workDir,
 			"content":         initialMD,
 			"expectedMtimeMs": float64(oldTime.UnixNano()) / 1e6,
 			"expectedContent": initialMD,
@@ -751,6 +778,7 @@ func TestUICapabilityGate(t *testing.T) {
 	// All app-only tools must reject clients that did not advertise io.modelcontextprotocol/ui.
 	for _, toolName := range []string{
 		"app_get_state",
+		"app_get_settings",
 		"app_save_settings",
 		"app_list_dir",
 		"app_open_doc",
@@ -935,8 +963,8 @@ func TestGitWorktreeDetectionAndLayer2RepoInheritance(t *testing.T) {
 	saveRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_save_settings",
 		Arguments: map[string]any{
-			"workspaceDir": primaryDir,
-			"workspace": map[string]any{
+			"workspace": primaryDir,
+			"workspaceConfig": map[string]any{
 				"modelOverride": "gemini-4-hydrogen",
 				"keyword":       "worktree-inherited",
 			},
@@ -986,10 +1014,10 @@ func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("app_configure_enterprise_auth: %v", err)
 	}
-	var cfgOut ConfigureEnterpriseAuthResult
+	var cfgOut SettingsOutput
 	decodeStructured(t, cfgRes, &cfgOut)
 	wantEnvPath := filepath.Join(rt.cfg.DataDir, ".env")
-	if !cfgOut.Saved || cfgOut.EnvPath != wantEnvPath {
+	if !cfgOut.Saved || !cfgOut.EnvExists || cfgOut.EnvPath != wantEnvPath || cfgOut.Auth.Project != "demo-enterprise-proj" {
 		t.Fatalf("unexpected app_configure_enterprise_auth output: %+v", cfgOut)
 	}
 	st, err := os.Stat(wantEnvPath)
@@ -1055,23 +1083,26 @@ func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
 	if !stateOut.AISettings.Configured || stateOut.AISettings.EnvPath != wantEnvPath || stateOut.AISettings.Backend != "gemini_api" {
 		t.Fatalf("expected Layer 1 auth from .env, got %+v", stateOut.AISettings)
 	}
+	if !stateOut.EnvExists || stateOut.EnvPath != wantEnvPath || !stateOut.Auth.Configured || stateOut.Auth.Backend != "gemini_api" {
+		t.Fatalf("expected app_get_state to include enriched env_path/env_exists/auth, got %+v", stateOut)
+	}
 	if !stateOut.NeedsWorkspace {
 		t.Errorf("expected NeedsWorkspace=true when workspace is omitted in app_get_state")
 	}
 
-	// 3. Process env takes precedence over .env.
+	// 3. ${PLUGIN_DATA}/.env is strictly the single source of truth: ambient process env does NOT override .env.
 	t.Setenv("GEMINI_API_KEY", "AIzaSyFromProcessEnv999")
 	stateRes2, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "app_get_state",
 		Arguments: map[string]any{},
 	})
 	if err != nil {
-		t.Fatalf("app_get_state (process env): %v", err)
+		t.Fatalf("app_get_state (ambient env ignored when .env exists): %v", err)
 	}
 	var stateOut2 AppStateResult
 	decodeStructured(t, stateRes2, &stateOut2)
-	if stateOut2.AISettings.CredentialSource != "process env" || stateOut2.AISettings.APIKeyMask != "••••999" && stateOut2.AISettings.APIKeyMask != "••••v999" {
-		t.Fatalf("expected process env precedence, got source=%q mask=%q", stateOut2.AISettings.CredentialSource, stateOut2.AISettings.APIKeyMask)
+	if stateOut2.AISettings.CredentialSource != wantEnvPath || stateOut2.AISettings.APIKeyMask != "••••3456" {
+		t.Fatalf("expected .env single-source-of-truth over ambient env, got source=%q mask=%q", stateOut2.AISettings.CredentialSource, stateOut2.AISettings.APIKeyMask)
 	}
 
 	// 4. Layer 3 preferences persist to ${PLUGIN_DATA}/preferences.json (including when UI injects workspace: "").
@@ -1142,5 +1173,153 @@ func TestPathConfinementAndSymlinkEscape(t *testing.T) {
 		}); err == nil && !res.IsError {
 			t.Fatalf("expected app_create_doc to block symlinked directory escaping bound workspace")
 		}
+	}
+}
+
+func TestAppAuthToolsGetSettingsConfigureAndProbe(t *testing.T) {
+	ctx := context.Background()
+	session, rt, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+
+	t.Setenv("GEMINI_API_KEY", "AIzaSyAmbientShouldNotPassProbe12345")
+	t.Setenv("GOOGLE_API_KEY", "")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GCP_PROJECT", "")
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing-adc.json"))
+
+	wantEnvPath := filepath.Join(rt.cfg.DataDir, ".env")
+
+	// 1. app_get_settings reports env_exists=false before .env is created.
+	getRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_settings",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("app_get_settings: %v", err)
+	}
+	var settingsOut SettingsOutput
+	decodeStructured(t, getRes, &settingsOut)
+	if settingsOut.EnvExists || settingsOut.EnvPath != wantEnvPath {
+		t.Fatalf("expected env_exists=false and env_path=%q, got %+v", wantEnvPath, settingsOut)
+	}
+
+	// 2. app_refresh_auth fails fast unconditionally when ${PLUGIN_DATA}/.env is missing.
+	missingRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_refresh_auth",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("app_refresh_auth (missing .env): %v", err)
+	}
+	var missingOut AuthProbeResult
+	decodeStructured(t, missingRes, &missingOut)
+	if missingOut.OK || missingOut.EnvExists || missingOut.EnvPath != wantEnvPath {
+		t.Fatalf("expected fail-fast when .env is missing, got %+v", missingOut)
+	}
+
+	// 3. app_configure_enterprise_auth rejects invalid workspace before mutating .env.
+	badWSRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_configure_enterprise_auth",
+		Arguments: map[string]any{
+			"workspace": "/etc/passwd",
+			"project":   "valid-proj-id",
+			"location":  "global",
+		},
+	})
+	if err == nil && !badWSRes.IsError {
+		t.Fatalf("expected app_configure_enterprise_auth to reject invalid workspace")
+	}
+	if _, statErr := os.Stat(wantEnvPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected .env not to be written when workspace validation fails")
+	}
+
+	// 4. Configure injectable AuthProbe and verify save + app_get_settings + probe success + secret redaction.
+	probeCalls := 0
+	var probeErr error
+	rt.ai.authProbe = func(_ context.Context, summary AISettingsSummary, settings AISettings) error {
+		probeCalls++
+		return probeErr
+	}
+
+	validWS := t.TempDir()
+	cfgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_configure_enterprise_auth",
+		Arguments: map[string]any{
+			"workspace": validWS,
+			"project":   "demo-enterprise-proj",
+			"location":  "us-central1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_configure_enterprise_auth: %v", err)
+	}
+	var cfgOut SettingsOutput
+	decodeStructured(t, cfgRes, &cfgOut)
+	if !cfgOut.Saved || !cfgOut.EnvExists || cfgOut.Auth.Project != "demo-enterprise-proj" || cfgOut.Auth.Location != "us-central1" {
+		t.Fatalf("unexpected SettingsOutput from configure: %+v", cfgOut)
+	}
+	if probeCalls != 0 {
+		t.Fatalf("app_configure_enterprise_auth must save only without probing, got %d probe calls", probeCalls)
+	}
+
+	// app_get_settings reflects newly saved .env.
+	getRes2, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_settings",
+		Arguments: map[string]any{"workspace": validWS},
+	})
+	if err != nil {
+		t.Fatalf("app_get_settings after configure: %v", err)
+	}
+	var settingsOut2 SettingsOutput
+	decodeStructured(t, getRes2, &settingsOut2)
+	if !settingsOut2.EnvExists || settingsOut2.Auth.Project != "demo-enterprise-proj" || settingsOut2.Auth.Location != "us-central1" {
+		t.Fatalf("unexpected app_get_settings after configure: %+v", settingsOut2)
+	}
+
+	// Write API key .env and run injectable probe success.
+	const secretKey = "custom-raw-secret-key-987654"
+	if err := os.WriteFile(wantEnvPath, []byte("GOOGLE_GENAI_USE_ENTERPRISE=false\nGEMINI_API_KEY="+secretKey+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	okRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_refresh_auth",
+		Arguments: map[string]any{
+			"workspace":        validWS,
+			"expected_backend": "gemini_api",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_refresh_auth success: %v", err)
+	}
+	var okOut AuthProbeResult
+	decodeStructured(t, okRes, &okOut)
+	if !okOut.OK || okOut.Backend != "gemini_api" || !okOut.EnvExists || !okOut.Auth.Configured || probeCalls != 1 {
+		t.Fatalf("expected injectable probe success (calls=%d), got %+v", probeCalls, okOut)
+	}
+
+	// Injectable probe failure must redact settings.APIKey, Bearer tokens, and AIza... keys.
+	probeErr = fmt.Errorf("upstream rejected %s with Bearer superSecretBearer99 and AIzaShortKey123", secretKey)
+	failRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_refresh_auth",
+		Arguments: map[string]any{
+			"workspace":        validWS,
+			"expected_backend": "gemini_api",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_refresh_auth failure: %v", err)
+	}
+	var failOut AuthProbeResult
+	decodeStructured(t, failRes, &failOut)
+	if failOut.OK {
+		t.Fatalf("expected probe failure, got %+v", failOut)
+	}
+	for _, leak := range []string{secretKey, "superSecretBearer99", "AIzaShortKey123"} {
+		if strings.Contains(failOut.Message, leak) {
+			t.Errorf("app_refresh_auth leaked secret %q in message: %q", leak, failOut.Message)
+		}
+	}
+	if !strings.Contains(failOut.Message, "[REDACTED]") {
+		t.Errorf("expected [REDACTED] marker in probe error message, got %q", failOut.Message)
 	}
 }

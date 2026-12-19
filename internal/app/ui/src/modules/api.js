@@ -350,7 +350,7 @@ export async function readServerImageBlobUrl(rawSrc, docPath = '', workspaceDir 
   const res = await callMcpTool('app_read_image', {
     path: rawSrc,
     docPath: docPath || '',
-    workspaceDir: workspaceDir || '',
+    workspace: workspaceDir || '',
     includeDataUrl: true,
   });
   if (!res?.dataUrl) {

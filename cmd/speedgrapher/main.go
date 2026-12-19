@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -113,6 +114,19 @@ const usageText = `Usage:
   speedgrapher version                                         Print version
 `
 
+type exitCodeError struct {
+	code int
+	err  error
+}
+
+func (e *exitCodeError) Error() string {
+	return e.err.Error()
+}
+
+func (e *exitCodeError) Unwrap() error {
+	return e.err
+}
+
 func main() {
 	os.Exit(runMain())
 }
@@ -127,6 +141,10 @@ func runMain() int {
 			return 0
 		}
 		fmt.Fprintln(os.Stderr, err)
+		var ec *exitCodeError
+		if errors.As(err, &ec) && ec.code != 0 {
+			return ec.code
+		}
 		return 1
 	}
 	return 0
@@ -139,36 +157,15 @@ type mcpServerOptions struct {
 
 func parseMCPArgs(args []string) (mcpServerOptions, error) {
 	var opts mcpServerOptions
-	var positional []string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--data-dir" || arg == "--data_dir":
-			if i+1 >= len(args) {
-				return opts, fmt.Errorf("flag %s requires a value", arg)
-			}
-			i++
-			opts.dataDir = args[i]
-		case strings.HasPrefix(arg, "--data-dir="):
-			opts.dataDir = strings.TrimPrefix(arg, "--data-dir=")
-		case strings.HasPrefix(arg, "--data_dir="):
-			opts.dataDir = strings.TrimPrefix(arg, "--data_dir=")
-		case arg == "--plugin-root" || arg == "--plugin_root":
-			if i+1 >= len(args) {
-				return opts, fmt.Errorf("flag %s requires a value", arg)
-			}
-			i++
-			opts.pluginRoot = args[i]
-		case strings.HasPrefix(arg, "--plugin-root="):
-			opts.pluginRoot = strings.TrimPrefix(arg, "--plugin-root=")
-		case strings.HasPrefix(arg, "--plugin_root="):
-			opts.pluginRoot = strings.TrimPrefix(arg, "--plugin_root=")
-		default:
-			positional = append(positional, arg)
-		}
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&opts.dataDir, "data-dir", "", "Plugin data directory")
+	fs.StringVar(&opts.pluginRoot, "plugin-root", "", "Plugin root directory")
+	if err := fs.Parse(args); err != nil {
+		return opts, err
 	}
-	if len(positional) > 0 {
-		return opts, fmt.Errorf("unexpected arguments for mcp: %v", positional)
+	if fs.NArg() > 0 {
+		return opts, fmt.Errorf("unexpected arguments for mcp: %v", fs.Args())
 	}
 	return opts, nil
 }

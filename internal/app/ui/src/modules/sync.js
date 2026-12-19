@@ -60,7 +60,7 @@ export function scheduleSaveUiPreferences() {
 export async function persistUiPreferencesNow() {
   try {
     await callMcpTool('app_save_settings', {
-      workspaceDir: state.workspacePath || '',
+      workspace: state.workspacePath || '',
       ui: {
         studioMode: state.studioMode,
         activeLenses: Array.from(state.activeLenses),
@@ -297,7 +297,7 @@ export async function createNewDocument(rawFilename, rawDir = '', options = {}) 
       filename: cleanName,
       content: initialContent,
       baseDocPath: state.filePath || '',
-      workspaceDir: state.workspacePath || '',
+      workspace: state.workspacePath || '',
       docType: state.docType,
       keyword: state.keyword,
     });
@@ -380,7 +380,7 @@ export async function loadFileBrowserDirectory(targetDir = '') {
     const res = await callMcpTool('app_list_dir', {
       dir: targetDir,
       currentFilePath: state.filePath || '',
-      workspaceDir: state.workspacePath || '',
+      workspace: state.workspacePath || '',
     });
 
     if (res.isFile && res.filePath) {
@@ -851,7 +851,7 @@ export async function openDocument(targetPath, options = {}) {
     const res = await callMcpTool('app_open_doc', {
       path: targetPath,
       baseDocPath: options.baseDocPath ?? state.filePath ?? '',
-      workspaceDir: state.workspacePath || '',
+      workspace: state.workspacePath || '',
       docType: options.docType ?? state.docType,
       keyword: options.keyword ?? state.keyword,
     });
@@ -898,7 +898,7 @@ export async function syncDocumentToDisk(source = 'user', label = 'Edited prose'
         text: markdown,
         docType: state.docType,
         keyword: state.keyword,
-        workspaceDir: state.workspacePath || '',
+        workspace: state.workspacePath || '',
       });
       if (!runtime.pendingSyncRequest) {
         state.audit = res.audit;
@@ -919,7 +919,7 @@ export async function syncDocumentToDisk(source = 'user', label = 'Edited prose'
     const baselineMarkdown = serializeBaselineBlocksToMarkdown(state.blocks);
     const res = await callMcpTool('app_sync_doc', {
       path: state.filePath,
-      workspaceDir: state.workspacePath || '',
+      workspace: state.workspacePath || '',
       content: markdown,
       baselineContent: baselineMarkdown,
       expectedMtimeMs: state.mtimeMs || 0,
@@ -990,7 +990,7 @@ export async function pollDiskNow() {
     const currentMd = state.lastDiskContent || serializeBlocksToMarkdown(state.blocks);
     const res = await callMcpTool('app_poll_doc', {
       path: state.filePath,
-      workspaceDir: state.workspacePath || '',
+      workspace: state.workspacePath || '',
       knownMtimeMs: state.mtimeMs,
       currentContent: currentMd,
       hasPendingDiffs,

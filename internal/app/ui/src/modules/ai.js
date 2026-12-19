@@ -47,7 +47,7 @@ import {
 import {
   updateHeaderTelemetry,
   closeAllPopovers,
-  toggleSettingsPopover,
+  openAISetupView,
 } from './popovers.js';
 import { closeCommentPopover } from './comments.js';
 import { renderCanvas, exitBlockEditMode } from './canvas.js';
@@ -175,11 +175,7 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
   if (targetBlocksInfo.length === 0) return;
 
   if (!state.aiSettings?.configured) {
-    toggleSettingsPopover(true);
-    showError(
-      state.aiSettings?.remediation ||
-        'Local AI is not configured. Open Settings to check your .env file, or run the setup-ai skill in chat.'
-    );
+    openAISetupView();
     return;
   }
 
@@ -229,7 +225,7 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
     const res = await callMcpTool(
       'app_ai_rewrite',
       {
-        workspaceDir: state.workspacePath || '',
+        workspace: state.workspacePath || '',
         fullDocument: fullDocumentWithComments,
         skill: 'readability',
         instruction: effectiveInstruction,
@@ -405,7 +401,7 @@ export async function launchVariantTournamentForBlock(blockId) {
 
   if (!state.aiSettings?.configured) {
     state.pendingTournamentBlockId = initialBlock.id;
-    toggleSettingsPopover(true);
+    openAISetupView();
     return;
   }
 
@@ -434,7 +430,7 @@ export async function launchVariantTournamentForBlock(blockId) {
     const res = await callMcpTool(
       'app_tournament',
       {
-        workspaceDir: state.workspacePath || '',
+        workspace: state.workspacePath || '',
         passage: initialBlock.raw,
         blockType: initialBlock.type,
         keyword: state.keyword || '',
@@ -477,10 +473,6 @@ export async function launchVariantTournamentForBlock(blockId) {
     }
     setSyncStatus('idle', 'Tournament Error');
     renderCanvas();
-    if (String(err.message || '').includes('AI features are not configured')) {
-      state.pendingTournamentBlockId = resolvedId;
-      toggleSettingsPopover(true, 'general');
-    }
     if (!err?.isCanceled) {
       showError(`Variant Tournament failed:\n${err.message}`);
     }
@@ -712,11 +704,7 @@ export function dispatchContextualSpanFixToAgent(span) {
 
 export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction) {
   if (!state.aiSettings?.configured) {
-    toggleSettingsPopover(true);
-    showError(
-      state.aiSettings?.remediation ||
-        'Local AI is not configured. Open Settings to check your .env file, or run the setup-ai skill in chat.'
-    );
+    openAISetupView();
     return;
   }
 
@@ -756,7 +744,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
       const res = await callMcpTool(
         'app_ai_rewrite',
         {
-          workspaceDir: state.workspacePath || '',
+          workspace: state.workspacePath || '',
           fullDocument,
           skill: skillName || 'editor',
           instruction: effectiveInstruction,
@@ -857,7 +845,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
     const res = await callMcpTool(
       'app_ai_rewrite',
       {
-        workspaceDir: state.workspacePath || '',
+        workspace: state.workspacePath || '',
         fullDocument,
         skill: skillName || 'editor',
         instruction: effectiveInstruction,

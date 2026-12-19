@@ -54,6 +54,8 @@ export const state = {
 
   seoPopoverOpen: false,
   settingsPopoverOpen: false,
+  authSetupOpen: false,
+  aiStateLoaded: false,
 
   themeMode: 'light', // 'light' | 'dark'
   hostTheme: 'light', // latest theme reported by host context
@@ -82,10 +84,13 @@ export const state = {
 
   aiSettings: {
     configured: false,
+    backend: 'none',
+    detail: '',
     authMode: 'vertex',
     providerLabel: 'Not configured',
     credentialSource: '',
     envPath: '',
+    envExists: false,
     project: '',
     location: 'global',
     defaultModel: 'gemini-4-hydrogen',

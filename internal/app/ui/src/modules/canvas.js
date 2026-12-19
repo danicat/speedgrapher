@@ -59,6 +59,7 @@ import {
   hideLensPopover,
   updateHeaderTelemetry,
   closeAllPopovers,
+  syncAISetupGateVisibility,
 } from './popovers.js';
 import {
   openCommentPopoverForBlock,
@@ -302,6 +303,7 @@ export function setHighlightedBlock(blockId) {
 }
 
 export function renderCanvas(options = {}) {
+  syncAISetupGateVisibility();
   const canvasEl = document.getElementById('block-canvas');
   const wysiwygWrapEl = document.getElementById('wysiwyg-editor-wrap');
   const rawWrapEl = document.getElementById('raw-editor-wrap');

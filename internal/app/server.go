@@ -20,7 +20,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -202,6 +201,7 @@ type Config struct {
 	PluginRoot   string
 	ValeBinPath  string
 	AppHTMLPath  string
+	AuthProbe    func(ctx context.Context, summary AISettingsSummary, settings AISettings) error
 }
 
 type runtimeApp struct {
@@ -301,11 +301,14 @@ func Register(server *mcp.Server, cfg Config) error {
 		dataDir = strings.TrimSpace(os.Getenv("SPEEDGRAPHER_DATA_DIR"))
 	}
 	if dataDir == "" {
-		cfgDir, err := os.UserConfigDir()
+		dataDir = strings.TrimSpace(os.Getenv("PLUGIN_DATA"))
+	}
+	if dataDir == "" {
+		home, err := os.UserHomeDir()
 		if err != nil {
 			return fmt.Errorf("failed to resolve default Speedgrapher data directory: %w", err)
 		}
-		dataDir = filepath.Join(cfgDir, "speedgrapher")
+		dataDir = filepath.Join(home, ".gemini", "antigravity", "plugin_data", "speedgrapher")
 	}
 
 	store, err := NewStore(dataDir)
@@ -317,13 +320,10 @@ func Register(server *mcp.Server, cfg Config) error {
 		cfg:       cfg,
 		store:     store,
 		logger:    logger,
-		ai:        NewAIClient(store, logger, cfg.PluginRoot),
+		ai:        NewAIClient(store, logger, cfg.PluginRoot, cfg.AuthProbe),
 		bind:      newBindRendezvous(),
 		fileLocks: make(map[string]*sync.Mutex),
 	}
-
-	_ = store.ReloadDotEnv()
-	go rt.ai.PrewarmAuth()
 
 	rt.registerResource(server)
 	rt.registerTools(server)
@@ -490,6 +490,12 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) {
 	}, rt.handleAppWaitWorkspaceBind)
 
 	mcp.AddTool(server, &mcp.Tool{
+		Name:        "app_get_settings",
+		Description: "App-only tool: returns secret-free AI authentication status and ${PLUGIN_DATA}/.env metadata.",
+		Meta:        appOnlyMeta,
+	}, rt.handleAppGetSettings)
+
+	mcp.AddTool(server, &mcp.Tool{
 		Name:        "app_configure_enterprise_auth",
 		Description: "App-only tool: writes Gemini Enterprise / Vertex AI project and location to ${PLUGIN_DATA}/.env (mode 0600) and reloads in-process.",
 		Meta:        appOnlyMeta,
@@ -503,7 +509,7 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "app_get_state",
-		Description: "App-only tool: loads persisted UI state, AI settings summary, and workspace roots.",
+		Description: "App-only tool: loads persisted UI state, AI settings summary, and auth status.",
 		Meta:        appOnlyMeta,
 	}, rt.handleAppGetState)
 
@@ -574,12 +580,6 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) {
 	}, rt.handleAppTournament)
 }
 
-// queryClientRoots returns configured SPEEDGRAPHER_ALLOWED_ROOTS directories.
-// Deprecated MCP roots/list (SEP-2577) is intentionally not queried.
-func (rt *runtimeApp) queryClientRoots(_ context.Context, _ *mcp.CallToolRequest) []string {
-	return configuredAllowedRoots()
-}
-
 func isPathInsideRoot(targetPath, rootDir string) bool {
 	if targetPath == "" || rootDir == "" {
 		return false
@@ -619,17 +619,15 @@ type OpenResult struct {
 	Mode           string        `json:"mode,omitempty"`
 	DocType        string        `json:"docType,omitempty"`
 	Keyword        string        `json:"keyword,omitempty"`
-	Roots          []string      `json:"roots,omitempty"`
 }
 
-func (rt *runtimeApp) handleOpenSpeedgrapher(ctx context.Context, req *mcp.CallToolRequest, in OpenParams) (*mcp.CallToolResult, OpenResult, error) {
+func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolRequest, in OpenParams) (*mcp.CallToolResult, OpenResult, error) {
 	uiState, err := rt.store.LoadUIState()
 	if err != nil {
 		rt.logger.Warnf("failed to load UI preferences in open_speedgrapher: %v", err)
 		uiState = defaultUIState()
 	}
 
-	roots := rt.queryClientRoots(ctx, req)
 	requestedWorkspace := strings.TrimSpace(in.Workspace)
 	requestedPath := firstNonEmpty(in.Path, in.File)
 	mode := firstNonEmpty(strings.ToLower(strings.TrimSpace(in.Mode)), uiState.StudioMode, "reader")
@@ -645,7 +643,6 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(ctx context.Context, req *mcp.CallT
 			Mode:           mode,
 			DocType:        docType,
 			Keyword:        keyword,
-			Roots:          roots,
 		}
 		return okTextResult("Speedgrapher opened without an active workspace. Click Connect Workspace in the panel or call open_speedgrapher with a workspace directory or Markdown file path."), out, nil
 	}
@@ -703,7 +700,6 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(ctx context.Context, req *mcp.CallT
 		Mode:           mode,
 		DocType:        docType,
 		Keyword:        keyword,
-		Roots:          roots,
 	}
 
 	summary := fmt.Sprintf("Opened Speedgrapher side pane for workspace %s. Choose or create a Markdown file in the panel.", workspaceDir)
@@ -727,12 +723,11 @@ type WaitWorkspaceBindResult struct {
 	State        *AppStateResult `json:"state,omitempty"`
 }
 
-func (rt *runtimeApp) buildAppState(ctx context.Context, req *mcp.CallToolRequest, workspaceDir string) (AppStateResult, error) {
+func (rt *runtimeApp) buildAppState(workspaceDir string) (AppStateResult, error) {
 	uiState, err := rt.store.LoadUIState()
 	if err != nil {
 		return AppStateResult{}, err
 	}
-	roots := rt.queryClientRoots(ctx, req)
 
 	var wt *WorktreeInfo
 	needsWorkspace := true
@@ -749,15 +744,18 @@ func (rt *runtimeApp) buildAppState(ctx context.Context, req *mcp.CallToolReques
 	if err != nil {
 		return AppStateResult{}, err
 	}
+	settingsOut := buildSettingsOutput(aiSettings, false, "")
 
 	return AppStateResult{
 		NeedsWorkspace:  needsWorkspace,
 		UIState:         uiState,
 		WorkspaceConfig: wsCfg,
-		AISettings:      FormatSummary(aiSettings),
+		EnvPath:         settingsOut.EnvPath,
+		EnvExists:       settingsOut.EnvExists,
+		Auth:            settingsOut.Auth,
+		AISettings:      settingsOut.AISettings,
 		WorkspaceDir:    workspaceDir,
 		Worktree:        wt,
-		Roots:           roots,
 	}, nil
 }
 
@@ -784,7 +782,7 @@ func (rt *runtimeApp) handleAppWaitWorkspaceBind(ctx context.Context, req *mcp.C
 	if !bound {
 		return okTextResult("waiting"), WaitWorkspaceBindResult{Bound: false}, nil
 	}
-	state, err := rt.buildAppState(ctx, req, ws)
+	state, err := rt.buildAppState(ws)
 	if err != nil {
 		return nil, WaitWorkspaceBindResult{}, err
 	}
@@ -799,47 +797,64 @@ func (rt *runtimeApp) handleAppWaitWorkspaceBind(ctx context.Context, req *mcp.C
 	}, nil
 }
 
-// ConfigureEnterpriseAuthParams specifies non-secret Gemini Enterprise settings for app_configure_enterprise_auth.
-type ConfigureEnterpriseAuthParams struct {
-	Workspace    string `json:"workspace,omitempty"`
-	WorkspaceDir string `json:"workspaceDir,omitempty"`
-	Project      string `json:"project"`
-	Location     string `json:"location,omitempty"`
+// GetSettingsParams specifies optional workspace scope for app_get_settings.
+type GetSettingsParams struct {
+	Workspace string `json:"workspace,omitempty"`
 }
 
-// ConfigureEnterpriseAuthResult is returned by app_configure_enterprise_auth.
-type ConfigureEnterpriseAuthResult struct {
-	Saved      bool              `json:"saved"`
-	EnvPath    string            `json:"envPath"`
-	Message    string            `json:"message"`
-	AISettings AISettingsSummary `json:"aiSettings"`
-}
-
-func (rt *runtimeApp) handleAppConfigureEnterpriseAuth(_ context.Context, req *mcp.CallToolRequest, in ConfigureEnterpriseAuthParams) (*mcp.CallToolResult, ConfigureEnterpriseAuthResult, error) {
+func (rt *runtimeApp) handleAppGetSettings(_ context.Context, req *mcp.CallToolRequest, in GetSettingsParams) (*mcp.CallToolResult, SettingsOutput, error) {
 	if err := requireUICapability(req); err != nil {
-		return nil, ConfigureEnterpriseAuthResult{}, err
+		return nil, SettingsOutput{}, err
 	}
-	if err := rt.store.WriteEnterpriseDotEnv(in.Project, in.Location); err != nil {
-		return nil, ConfigureEnterpriseAuthResult{}, err
+	ws := ""
+	if rawWS := strings.TrimSpace(in.Workspace); rawWS != "" {
+		var err error
+		ws, err = validateWorkspaceDir(rawWS)
+		if err != nil {
+			return nil, SettingsOutput{}, err
+		}
 	}
-	ws := firstNonEmpty(in.Workspace, in.WorkspaceDir)
 	settings, err := rt.store.LoadAISettingsForWorkspace(ws)
 	if err != nil {
-		return nil, ConfigureEnterpriseAuthResult{}, err
+		return nil, SettingsOutput{}, err
 	}
-	summary := FormatSummary(settings)
-	return okTextResult("saved"), ConfigureEnterpriseAuthResult{
-		Saved:      true,
-		EnvPath:    rt.store.EnvFilePath(),
-		Message:    fmt.Sprintf("Saved Gemini Enterprise config (%s · %s). Click Test to verify connection.", strings.TrimSpace(in.Project), firstNonEmpty(strings.TrimSpace(in.Location), defaultVertexLocation)),
-		AISettings: summary,
-	}, nil
+	return okTextResult("ok"), buildSettingsOutput(settings, false, ""), nil
+}
+
+// ConfigureEnterpriseAuthParams specifies non-secret Gemini Enterprise settings for app_configure_enterprise_auth.
+type ConfigureEnterpriseAuthParams struct {
+	Workspace string `json:"workspace,omitempty"`
+	Project   string `json:"project"`
+	Location  string `json:"location,omitempty"`
+}
+
+func (rt *runtimeApp) handleAppConfigureEnterpriseAuth(_ context.Context, req *mcp.CallToolRequest, in ConfigureEnterpriseAuthParams) (*mcp.CallToolResult, SettingsOutput, error) {
+	if err := requireUICapability(req); err != nil {
+		return nil, SettingsOutput{}, err
+	}
+	ws := ""
+	if rawWS := strings.TrimSpace(in.Workspace); rawWS != "" {
+		var err error
+		ws, err = validateWorkspaceDir(rawWS)
+		if err != nil {
+			return nil, SettingsOutput{}, err
+		}
+	}
+	if err := rt.store.WriteEnterpriseDotEnv(in.Project, in.Location); err != nil {
+		return nil, SettingsOutput{}, err
+	}
+	rt.ai.ResetAuthCache()
+	settings, err := rt.store.LoadAISettingsForWorkspace(ws)
+	if err != nil {
+		return nil, SettingsOutput{}, err
+	}
+	msg := fmt.Sprintf("Saved Gemini Enterprise config (%s · %s). Click Test to verify connection.", strings.TrimSpace(in.Project), firstNonEmpty(strings.TrimSpace(in.Location), defaultVertexLocation))
+	return okTextResult("saved"), buildSettingsOutput(settings, true, msg), nil
 }
 
 // RefreshAuthParams specifies options for app_refresh_auth.
 type RefreshAuthParams struct {
 	Workspace       string `json:"workspace,omitempty"`
-	WorkspaceDir    string `json:"workspaceDir,omitempty"`
 	ExpectedBackend string `json:"expected_backend,omitempty"`
 }
 
@@ -847,7 +862,15 @@ func (rt *runtimeApp) handleAppRefreshAuth(ctx context.Context, req *mcp.CallToo
 	if err := requireUICapability(req); err != nil {
 		return nil, AuthProbeResult{}, err
 	}
-	ws := firstNonEmpty(in.Workspace, in.WorkspaceDir)
+	ws := ""
+	if rawWS := strings.TrimSpace(in.Workspace); rawWS != "" {
+		var err error
+		ws, err = validateWorkspaceDir(rawWS)
+		if err != nil {
+			return nil, AuthProbeResult{}, err
+		}
+	}
+	rt.ai.ResetAuthCache()
 	res, err := rt.ai.ProbeAuth(ctx, ws, in.ExpectedBackend)
 	if err != nil {
 		return nil, AuthProbeResult{}, err
@@ -857,8 +880,7 @@ func (rt *runtimeApp) handleAppRefreshAuth(ctx context.Context, req *mcp.CallToo
 
 // GetStateParams specifies optional workspace scope for app_get_state.
 type GetStateParams struct {
-	Workspace    string `json:"workspace,omitempty"`
-	WorkspaceDir string `json:"workspaceDir,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // AppStateResult is returned by app_get_state.
@@ -866,19 +888,20 @@ type AppStateResult struct {
 	NeedsWorkspace  bool              `json:"needsWorkspace"`
 	UIState         UIState           `json:"uiState"`
 	WorkspaceConfig WorkspaceConfig   `json:"workspaceConfig"`
+	EnvPath         string            `json:"env_path"`
+	EnvExists       bool              `json:"env_exists"`
+	Auth            AuthStatus        `json:"auth"`
 	AISettings      AISettingsSummary `json:"aiSettings"`
 	WorkspaceDir    string            `json:"workspaceDir"`
 	Worktree        *WorktreeInfo     `json:"worktree,omitempty"`
-	Roots           []string          `json:"roots,omitempty"`
 }
 
-func (rt *runtimeApp) handleAppGetState(ctx context.Context, req *mcp.CallToolRequest, in GetStateParams) (*mcp.CallToolResult, AppStateResult, error) {
+func (rt *runtimeApp) handleAppGetState(_ context.Context, req *mcp.CallToolRequest, in GetStateParams) (*mcp.CallToolResult, AppStateResult, error) {
 	if err := requireUICapability(req); err != nil {
 		return nil, AppStateResult{}, err
 	}
-	rawWS := firstNonEmpty(in.Workspace, in.WorkspaceDir)
 	workspaceDir := ""
-	if rawWS != "" {
+	if rawWS := strings.TrimSpace(in.Workspace); rawWS != "" {
 		var err error
 		workspaceDir, err = validateWorkspaceDir(rawWS)
 		if err != nil {
@@ -886,7 +909,7 @@ func (rt *runtimeApp) handleAppGetState(ctx context.Context, req *mcp.CallToolRe
 			return nil, AppStateResult{}, err
 		}
 	}
-	state, err := rt.buildAppState(ctx, req, workspaceDir)
+	state, err := rt.buildAppState(workspaceDir)
 	if err != nil {
 		rt.logger.Errorf("app_get_state failed: %v", err)
 		return nil, AppStateResult{}, err
@@ -914,14 +937,16 @@ type WorkspaceConfigPatch struct {
 }
 
 // SaveAppSettingsParams combines Layer 2 workspace overrides and Layer 3 UI preference updates.
-// Workspace may be either a workspace path string (injected by UI transport) or a WorkspaceConfigPatch object.
+// Credential fields are kept only to fail fast if an untrusted iframe attempts to submit them.
 type SaveAppSettingsParams struct {
-	SaveSettingsParams
-	WorkspacePath string        `json:"workspacePath,omitempty"`
-	WorkspaceDir  string        `json:"workspaceDir,omitempty"`
-	SaveAI        bool          `json:"saveAi,omitempty"`
-	Workspace     any           `json:"workspace,omitempty"`
-	UI            *UIStatePatch `json:"ui,omitempty"`
+	Workspace       string                `json:"workspace,omitempty"`
+	WorkspaceConfig *WorkspaceConfigPatch `json:"workspaceConfig,omitempty"`
+	UI              *UIStatePatch         `json:"ui,omitempty"`
+	AuthMode        string                `json:"authMode,omitempty"`
+	Project         string                `json:"project,omitempty"`
+	Location        string                `json:"location,omitempty"`
+	APIKey          string                `json:"apiKey,omitempty"`
+	ClearAPIKey     bool                  `json:"clearApiKey,omitempty"`
 }
 
 // SaveAppSettingsResult returns updated AI summary, workspace config, and UI state.
@@ -945,37 +970,16 @@ func (rt *runtimeApp) handleAppSaveSettings(_ context.Context, req *mcp.CallTool
 		return nil, SaveAppSettingsResult{}, fmt.Errorf("authentication credentials belong in ${PLUGIN_DATA}/.env, process env, or ADC and cannot be modified from the UI")
 	}
 
-	var wsPatch *WorkspaceConfigPatch
-	wsFromField := ""
-	switch v := in.Workspace.(type) {
-	case string:
-		wsFromField = strings.TrimSpace(v)
-	case map[string]any:
-		raw, mErr := json.Marshal(v)
-		if mErr != nil {
-			return nil, SaveAppSettingsResult{}, fmt.Errorf("invalid workspace settings payload: %w", mErr)
-		}
-		var patch WorkspaceConfigPatch
-		if uErr := json.Unmarshal(raw, &patch); uErr != nil {
-			return nil, SaveAppSettingsResult{}, fmt.Errorf("invalid workspace settings payload: %w", uErr)
-		}
-		wsPatch = &patch
-	case nil:
-	default:
-		return nil, SaveAppSettingsResult{}, fmt.Errorf("invalid workspace parameter type")
-	}
-
-	rawWS := firstNonEmpty(in.WorkspaceDir, in.WorkspacePath, wsFromField)
 	ws := ""
-	if rawWS != "" {
+	if rawWS := strings.TrimSpace(in.Workspace); rawWS != "" {
 		ws, err = validateWorkspaceDir(rawWS)
 		if err != nil {
 			return nil, SaveAppSettingsResult{}, err
 		}
 	}
 
-	wantsWorkspaceWrite := wsPatch != nil || in.Model != "" || in.ModelOverride != "" || in.ResetModelOverride || in.ThinkingLevel != ""
-	if wantsWorkspaceWrite && ws == "" {
+	wsPatch := in.WorkspaceConfig
+	if wsPatch != nil && ws == "" {
 		return nil, SaveAppSettingsResult{}, fmt.Errorf("missing required workspace directory to save workspace settings")
 	}
 
@@ -1021,22 +1025,6 @@ func (rt *runtimeApp) handleAppSaveSettings(_ context.Context, req *mcp.CallTool
 		}
 		if wsPatch.Keyword != nil {
 			wsCfg.Keyword = strings.TrimSpace(*wsPatch.Keyword)
-			wsChanged = true
-		}
-	}
-	if in.Model != "" || in.ModelOverride != "" || in.ResetModelOverride || in.ThinkingLevel != "" {
-		if in.ResetModelOverride {
-			wsCfg.ModelOverride = ""
-			wsChanged = true
-		} else if ov := firstNonEmpty(in.ModelOverride, in.Model); ov != "" {
-			if !geminiModelIDRe.MatchString(ov) {
-				return nil, SaveAppSettingsResult{}, fmt.Errorf("invalid Gemini model identifier %q", ov)
-			}
-			wsCfg.ModelOverride = ov
-			wsChanged = true
-		}
-		if in.ThinkingLevel != "" {
-			wsCfg.ThinkingLevel = normalizeThinkingLevel(in.ThinkingLevel)
 			wsChanged = true
 		}
 	}
@@ -1099,14 +1087,13 @@ type ListDirParams struct {
 	Dir             string `json:"dir,omitempty"`
 	CurrentFilePath string `json:"currentFilePath,omitempty"`
 	Workspace       string `json:"workspace,omitempty"`
-	WorkspaceDir    string `json:"workspaceDir,omitempty"`
 }
 
 func (rt *runtimeApp) handleAppListDir(_ context.Context, req *mcp.CallToolRequest, in ListDirParams) (*mcp.CallToolResult, map[string]any, error) {
 	if err := requireUICapability(req); err != nil {
 		return nil, nil, err
 	}
-	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	ws, err := validateWorkspaceDir(in.Workspace)
 	if err != nil {
 		rt.logger.Errorf("app_list_dir invalid workspace: %v", err)
 		return nil, nil, err
@@ -1122,12 +1109,11 @@ func (rt *runtimeApp) handleAppListDir(_ context.Context, req *mcp.CallToolReque
 
 // OpenDocParams specifies inputs for app_open_doc.
 type OpenDocParams struct {
-	Path         string `json:"path"`
-	BaseDocPath  string `json:"baseDocPath,omitempty"`
-	Workspace    string `json:"workspace,omitempty"`
-	WorkspaceDir string `json:"workspaceDir,omitempty"`
-	DocType      string `json:"docType,omitempty"`
-	Keyword      string `json:"keyword,omitempty"`
+	Path        string `json:"path"`
+	BaseDocPath string `json:"baseDocPath,omitempty"`
+	Workspace   string `json:"workspace,omitempty"`
+	DocType     string `json:"docType,omitempty"`
+	Keyword     string `json:"keyword,omitempty"`
 }
 
 // DocResult is the payload returned by open, create, and sync operations.
@@ -1181,7 +1167,7 @@ func (rt *runtimeApp) handleAppOpenDoc(ctx context.Context, req *mcp.CallToolReq
 	if strings.TrimSpace(in.Path) == "" {
 		return nil, DocResult{}, fmt.Errorf("missing required \"path\" parameter to open document")
 	}
-	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	ws, err := validateWorkspaceDir(in.Workspace)
 	if err != nil {
 		return nil, DocResult{}, err
 	}
@@ -1241,15 +1227,14 @@ func (rt *runtimeApp) handleAppOpenDoc(ctx context.Context, req *mcp.CallToolReq
 
 // CreateDocParams specifies inputs for app_create_doc.
 type CreateDocParams struct {
-	Filename     string `json:"filename,omitempty"`
-	Path         string `json:"path,omitempty"`
-	Dir          string `json:"dir,omitempty"`
-	Content      string `json:"content,omitempty"`
-	BaseDocPath  string `json:"baseDocPath,omitempty"`
-	Workspace    string `json:"workspace,omitempty"`
-	WorkspaceDir string `json:"workspaceDir,omitempty"`
-	DocType      string `json:"docType,omitempty"`
-	Keyword      string `json:"keyword,omitempty"`
+	Filename    string `json:"filename,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Dir         string `json:"dir,omitempty"`
+	Content     string `json:"content,omitempty"`
+	BaseDocPath string `json:"baseDocPath,omitempty"`
+	Workspace   string `json:"workspace,omitempty"`
+	DocType     string `json:"docType,omitempty"`
+	Keyword     string `json:"keyword,omitempty"`
 }
 
 func (rt *runtimeApp) handleAppCreateDoc(ctx context.Context, req *mcp.CallToolRequest, in CreateDocParams) (*mcp.CallToolResult, DocResult, error) {
@@ -1264,7 +1249,7 @@ func (rt *runtimeApp) handleAppCreateDoc(ctx context.Context, req *mcp.CallToolR
 		return nil, DocResult{}, fmt.Errorf("document content (%d bytes) exceeds %d-byte limit", len(in.Content), MaxDocBytes)
 	}
 
-	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	ws, err := validateWorkspaceDir(in.Workspace)
 	if err != nil {
 		return nil, DocResult{}, err
 	}
@@ -1330,7 +1315,6 @@ func (rt *runtimeApp) handleAppCreateDoc(ctx context.Context, req *mcp.CallToolR
 type SyncDocParams struct {
 	Path            string  `json:"path"`
 	Workspace       string  `json:"workspace,omitempty"`
-	WorkspaceDir    string  `json:"workspaceDir,omitempty"`
 	Content         string  `json:"content"`
 	BaselineContent *string `json:"baselineContent,omitempty"`
 	ExpectedMtimeMs float64 `json:"expectedMtimeMs,omitempty"`
@@ -1352,7 +1336,7 @@ func (rt *runtimeApp) handleAppSyncDoc(ctx context.Context, req *mcp.CallToolReq
 		return nil, DocResult{}, fmt.Errorf("document content (%d bytes) exceeds %d-byte limit", len(in.Content), MaxDocBytes)
 	}
 
-	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	ws, err := validateWorkspaceDir(in.Workspace)
 	if err != nil {
 		return nil, DocResult{}, err
 	}
@@ -1463,7 +1447,6 @@ func (rt *runtimeApp) handleAppSyncDoc(ctx context.Context, req *mcp.CallToolReq
 type PollDocParams struct {
 	Path            string  `json:"path"`
 	Workspace       string  `json:"workspace,omitempty"`
-	WorkspaceDir    string  `json:"workspaceDir,omitempty"`
 	KnownMtimeMs    float64 `json:"knownMtimeMs,omitempty"`
 	CurrentContent  *string `json:"currentContent,omitempty"`
 	HasPendingDiffs bool    `json:"hasPendingDiffs,omitempty"`
@@ -1490,7 +1473,7 @@ func (rt *runtimeApp) handleAppPollDoc(ctx context.Context, req *mcp.CallToolReq
 	if strings.TrimSpace(in.Path) == "" {
 		return nil, PollDocResult{}, fmt.Errorf("missing required \"path\" parameter")
 	}
-	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	ws, err := validateWorkspaceDir(in.Workspace)
 	if err != nil {
 		return nil, PollDocResult{}, err
 	}
@@ -1569,12 +1552,11 @@ func (rt *runtimeApp) handleAppPollDoc(ctx context.Context, req *mcp.CallToolReq
 
 // AuditTextParams specifies inputs for app_audit_text.
 type AuditTextParams struct {
-	Text         string `json:"text,omitempty"`
-	Path         string `json:"path,omitempty"`
-	Workspace    string `json:"workspace,omitempty"`
-	WorkspaceDir string `json:"workspaceDir,omitempty"`
-	DocType      string `json:"docType,omitempty"`
-	Keyword      string `json:"keyword,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	DocType   string `json:"docType,omitempty"`
+	Keyword   string `json:"keyword,omitempty"`
 }
 
 // AuditTextResult is returned by app_audit_text.
@@ -1622,7 +1604,7 @@ func (rt *runtimeApp) handleAppAuditText(ctx context.Context, req *mcp.CallToolR
 	if len(in.Text) > MaxDocBytes {
 		return nil, AuditTextResult{}, fmt.Errorf("text (%d bytes) exceeds %d-byte limit", len(in.Text), MaxDocBytes)
 	}
-	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	ws, err := validateWorkspaceDir(in.Workspace)
 	if err != nil {
 		return nil, AuditTextResult{}, err
 	}
@@ -1663,15 +1645,14 @@ func (rt *runtimeApp) handleAppAuditText(ctx context.Context, req *mcp.CallToolR
 // AppValeRulesParams wraps vale.ValeRuleActionParams with workspace scope.
 type AppValeRulesParams struct {
 	vale.ValeRuleActionParams
-	Workspace    string `json:"workspace,omitempty"`
-	WorkspaceDir string `json:"workspaceDir,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
 }
 
 func (rt *runtimeApp) handleAppValeRules(_ context.Context, req *mcp.CallToolRequest, in AppValeRulesParams) (*mcp.CallToolResult, *vale.ValeConfigState, error) {
 	if err := requireUICapability(req); err != nil {
 		return nil, nil, err
 	}
-	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	ws, err := validateWorkspaceDir(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1692,7 +1673,6 @@ type ReadImageParams struct {
 	Path           string `json:"path"`
 	DocPath        string `json:"docPath,omitempty"`
 	Workspace      string `json:"workspace,omitempty"`
-	WorkspaceDir   string `json:"workspaceDir,omitempty"`
 	IncludeDataURL bool   `json:"includeDataUrl,omitempty"`
 }
 
@@ -1708,7 +1688,7 @@ func (rt *runtimeApp) handleAppReadImage(_ context.Context, req *mcp.CallToolReq
 	if err := requireUICapability(req); err != nil {
 		return nil, ReadImageResult{}, err
 	}
-	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	ws, err := validateWorkspaceDir(in.Workspace)
 	if err != nil {
 		return nil, ReadImageResult{}, err
 	}
@@ -1736,11 +1716,11 @@ func (rt *runtimeApp) handleAppAIRewrite(ctx context.Context, req *mcp.CallToolR
 	if err := requireUICapability(req); err != nil {
 		return nil, nil, err
 	}
-	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	ws, err := validateWorkspaceDir(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
-	in.WorkspaceDir = ws
+	in.Workspace = ws
 
 	stopProgress := startProgressHeartbeat(ctx, req, "Generating AI rewrite…")
 	defer stopProgress()
@@ -1758,11 +1738,11 @@ func (rt *runtimeApp) handleAppTournament(ctx context.Context, req *mcp.CallTool
 	if err := requireUICapability(req); err != nil {
 		return nil, nil, err
 	}
-	ws, err := validateWorkspaceDir(firstNonEmpty(in.Workspace, in.WorkspaceDir))
+	ws, err := validateWorkspaceDir(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
-	in.WorkspaceDir = ws
+	in.Workspace = ws
 
 	stopProgress := startProgressHeartbeat(ctx, req, "Generating 3-Angle Variant Tournament…")
 	defer stopProgress()

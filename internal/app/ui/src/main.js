@@ -67,6 +67,8 @@ import {
   hideLensPopover,
   openAISetupView,
   closeAISetupView,
+  syncAISetupGateVisibility,
+  applyAuthSettingsPayload,
   setAISetupTab,
   setAISetupStatus,
 } from './modules/popovers.js';
@@ -376,8 +378,9 @@ async function applyToolPayload(payload, options = {}) {
 function applyAppStateResponse(res) {
   if (!res || typeof res !== 'object') return;
 
-  if (res.aiSettings) {
-    state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
+  if (res.aiSettings || res.auth || res.env_path) {
+    applyAuthSettingsPayload(res);
+    state.aiStateLoaded = true;
   }
   if (res.workspaceConfig) {
     state.workspaceConfig = { ...state.workspaceConfig, ...res.workspaceConfig };
@@ -443,6 +446,7 @@ function applyAppStateResponse(res) {
   updateHeaderTelemetry();
   renderAgentDock();
   renderCanvas();
+  syncAISetupGateVisibility();
 }
 
 async function loadInitialAppState() {
@@ -450,6 +454,8 @@ async function loadInitialAppState() {
     const res = await callMcpTool('app_get_state', {
       workspace: state.workspacePath || '',
     });
+    applyAuthSettingsPayload(res);
+    state.aiStateLoaded = true;
     applyAppStateResponse(res);
   } catch (err) {
     showError(`Failed to load Speedgrapher state: ${err.message}`);
@@ -762,24 +768,26 @@ function initStudioEvents() {
   });
 
   document.getElementById('btn-settings')?.addEventListener('click', () => {
-    closeAISetupView();
     toggleSettingsPopover();
   });
   document.getElementById('btn-close-settings')?.addEventListener('click', () => {
-    closeAISetupView();
     toggleSettingsPopover(false);
   });
   document.getElementById('btn-done-settings')?.addEventListener('click', () => {
-    closeAISetupView();
     toggleSettingsPopover(false);
   });
 
-  // Configure AI support (2-tab Dreams auth flow)
+  // Configure AI support (2-tab centered gate with anti-auto-close guard)
   document.getElementById('btn-configure-ai')?.addEventListener('click', () => openAISetupView());
+  document.getElementById('btn-ai-setup-close')?.addEventListener('click', () => {
+    if (!state.aiSettings?.configured) return;
+    closeAISetupView();
+  });
   document.getElementById('ai-tab-enterprise')?.addEventListener('click', () => setAISetupTab('enterprise'));
   document.getElementById('ai-tab-apikey')?.addEventListener('click', () => setAISetupTab('apikey'));
 
   document.getElementById('btn-ai-ent-save')?.addEventListener('click', async () => {
+    state.authSetupOpen = true;
     const project = (document.getElementById('ai-setup-project')?.value || '').trim();
     const location = (document.getElementById('ai-setup-location')?.value || 'global').trim() || 'global';
     const saveBtn = document.getElementById('btn-ai-ent-save');
@@ -796,11 +804,11 @@ function initStudioEvents() {
         project,
         location,
       });
-      if (res?.aiSettings) {
-        state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
-      }
+      applyAuthSettingsPayload(res);
+      state.aiStateLoaded = true;
       renderSettingsPopover();
       updateHeaderTelemetry();
+      syncAISetupGateVisibility();
       setAISetupStatus('enterprise', res?.message || 'Saved. Click Test to verify connection.', 'info');
     } catch (err) {
       setAISetupStatus('enterprise', err.message || 'Failed to save configuration.', 'error');
@@ -809,39 +817,58 @@ function initStudioEvents() {
     }
   });
 
-  document.getElementById('btn-ai-ent-test')?.addEventListener('click', async () => {
-    const testBtn = document.getElementById('btn-ai-ent-test');
-    const contBtn = document.getElementById('btn-ai-ent-continue');
-    if (testBtn) testBtn.disabled = true;
+  async function runAuthProbe({ panel, expectedBackend, triggerBtnId, continueBtnId, pendingMsg, okMsg, failMsg }) {
+    state.authSetupOpen = true;
+    const triggerBtn = document.getElementById(triggerBtnId);
+    const contBtn = document.getElementById(continueBtnId);
+    if (triggerBtn) triggerBtn.disabled = true;
     if (contBtn) contBtn.disabled = true;
-    setAISetupStatus('enterprise', 'Testing Gemini Enterprise connection…', 'info');
+    setAISetupStatus(panel, pendingMsg, 'info');
     try {
       const res = await callMcpTool('app_refresh_auth', {
         workspace: state.workspacePath || '',
-        expected_backend: 'gemini_enterprise',
+        expected_backend: expectedBackend,
       }, { timeoutMs: 20000 });
-      if (res?.aiSettings) {
-        state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
-      }
+      applyAuthSettingsPayload(res);
+      state.aiStateLoaded = true;
       renderSettingsPopover();
       updateHeaderTelemetry();
+      syncAISetupGateVisibility();
       if (res?.ok) {
-        setAISetupStatus('enterprise', res.message || 'Connected to Gemini Enterprise.', 'ok');
+        setAISetupStatus(panel, res.message || okMsg, 'ok');
         if (contBtn) contBtn.disabled = false;
       } else {
-        setAISetupStatus('enterprise', res?.message || 'Connection test failed.', 'error');
+        setAISetupStatus(panel, res?.message || failMsg, 'error');
       }
     } catch (err) {
-      setAISetupStatus('enterprise', err.message || 'Connection test failed.', 'error');
+      setAISetupStatus(panel, err.message || failMsg, 'error');
     } finally {
-      if (testBtn) testBtn.disabled = false;
+      if (triggerBtn) triggerBtn.disabled = false;
     }
-  });
+  }
 
-  document.getElementById('btn-ai-ent-continue')?.addEventListener('click', () => {
+  document.getElementById('btn-ai-ent-test')?.addEventListener('click', () =>
+    runAuthProbe({
+      panel: 'enterprise',
+      expectedBackend: 'gemini_enterprise',
+      triggerBtnId: 'btn-ai-ent-test',
+      continueBtnId: 'btn-ai-ent-continue',
+      pendingMsg: 'Testing Gemini Enterprise connection…',
+      okMsg: 'Connected to Gemini Enterprise.',
+      failMsg: 'Connection test failed.',
+    })
+  );
+
+  const handleAISetupContinue = () => {
     closeAISetupView();
-    toggleSettingsPopover(false);
-  });
+    if (state.pendingTournamentBlockId && state.aiSettings?.configured) {
+      const pendingId = state.pendingTournamentBlockId;
+      state.pendingTournamentBlockId = null;
+      launchVariantTournamentForBlock(pendingId);
+    }
+  };
+
+  document.getElementById('btn-ai-ent-continue')?.addEventListener('click', handleAISetupContinue);
 
   document.getElementById('btn-ai-copy-env-path')?.addEventListener('click', async () => {
     const pathText = (document.getElementById('ai-setup-env-path')?.textContent || '').trim();
@@ -854,39 +881,19 @@ function initStudioEvents() {
     }
   });
 
-  document.getElementById('btn-ai-api-refresh')?.addEventListener('click', async () => {
-    const refreshBtn = document.getElementById('btn-ai-api-refresh');
-    const contBtn = document.getElementById('btn-ai-api-continue');
-    if (refreshBtn) refreshBtn.disabled = true;
-    if (contBtn) contBtn.disabled = true;
-    setAISetupStatus('apikey', 'Checking API key connection…', 'info');
-    try {
-      const res = await callMcpTool('app_refresh_auth', {
-        workspace: state.workspacePath || '',
-        expected_backend: 'gemini_api',
-      }, { timeoutMs: 20000 });
-      if (res?.aiSettings) {
-        state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
-      }
-      renderSettingsPopover();
-      updateHeaderTelemetry();
-      if (res?.ok) {
-        setAISetupStatus('apikey', res.message || 'Connected with Gemini API key.', 'ok');
-        if (contBtn) contBtn.disabled = false;
-      } else {
-        setAISetupStatus('apikey', res?.message || 'API key check failed.', 'error');
-      }
-    } catch (err) {
-      setAISetupStatus('apikey', err.message || 'API key check failed.', 'error');
-    } finally {
-      if (refreshBtn) refreshBtn.disabled = false;
-    }
-  });
+  document.getElementById('btn-ai-api-refresh')?.addEventListener('click', () =>
+    runAuthProbe({
+      panel: 'apikey',
+      expectedBackend: 'gemini_api',
+      triggerBtnId: 'btn-ai-api-refresh',
+      continueBtnId: 'btn-ai-api-continue',
+      pendingMsg: 'Checking API key connection…',
+      okMsg: 'Connected with Gemini API key.',
+      failMsg: 'API key check failed.',
+    })
+  );
 
-  document.getElementById('btn-ai-api-continue')?.addEventListener('click', () => {
-    closeAISetupView();
-    toggleSettingsPopover(false);
-  });
+  document.getElementById('btn-ai-api-continue')?.addEventListener('click', handleAISetupContinue);
 
   document.getElementById('btn-close-seo')?.addEventListener('click', () => closeAllPopovers());
   document.getElementById('btn-close-cmd')?.addEventListener('click', () => closeAllPopovers());
@@ -1157,6 +1164,13 @@ function initStudioEvents() {
         syncDocumentToDisk('user', 'Saved');
       }
     } else if (e.key === 'Escape') {
+      const gate = document.getElementById('ai-setup-gate');
+      if (gate && !gate.hidden) {
+        if (state.aiSettings?.configured) {
+          closeAISetupView();
+        }
+        return;
+      }
       if (state.activeBlockId) {
         exitBlockEditMode(state.activeBlockId);
       }

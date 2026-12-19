@@ -23,6 +23,7 @@ import test from 'node:test';
 import {
   ensureBinary,
   extractDataDirArg,
+  findCachedBinary,
   mapPlatform,
   parseChecksums,
   parseRepoSlug,
@@ -97,7 +98,8 @@ test('mapPlatform, parseRepoSlug, parseChecksums, and resolveCacheDir handle all
   assert.equal(cs.get('speedgrapher-darwin-arm64'), 'a'.repeat(64));
 
   assert.equal(extractDataDirArg(['mcp', '--data-dir', '/tmp/d1']), '/tmp/d1');
-  assert.equal(extractDataDirArg(['mcp', '--data_dir=/tmp/d2']), '/tmp/d2');
+  assert.equal(extractDataDirArg(['mcp', '--data-dir=/tmp/d2']), '/tmp/d2');
+  assert.equal(extractDataDirArg(['mcp', '--data_dir=/tmp/d3']), '');
 
   assert.equal(
     resolveCacheDir({ env: { PLUGIN_DATA: '/var/data/sg' }, platform: 'darwin', homeDir: '/Users/alice' }),
@@ -255,7 +257,14 @@ test('bootstrap fails fast on SHA-256 mismatch and leaves no temp or binary file
         arch: 'x64',
         releaseBaseUrl: baseUrl,
       }),
-      /SHA-256 mismatch/
+      (err) => {
+        assert.match(err.message, /SHA-256 mismatch/);
+        assert.match(err.message, new RegExp(baseUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+        assert.match(err.message, /speedgrapher-linux-amd64/);
+        assert.match(err.message, /make build/);
+        assert.match(err.message, /go build -o bin\/speedgrapher \.\/cmd\/speedgrapher/);
+        return true;
+      }
     );
     const cacheBinDir = path.join(dataDir, 'bin');
     assert.equal(fs.existsSync(cacheBinDir) ? fs.readdirSync(cacheBinDir).length : 0, 0);
@@ -287,5 +296,127 @@ test('pruneOldCachedBinaries ignores ENOENT, EBUSY, and EPERM during concurrent 
     assert.equal(fs.existsSync(path.join(cacheDir, 'speedgrapher-v0.17.0-darwin-arm64')), true);
   } finally {
     fs.rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test('findCachedBinary matches only version-pinned binaries and ignores unversioned files', () => {
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-cache-pin-'));
+  try {
+    const unversioned = path.join(cacheDir, 'speedgrapher-darwin-arm64');
+    fs.writeFileSync(unversioned, 'stale');
+    assert.equal(
+      findCachedBinary(cacheDir, '0.17.1', { goos: 'darwin', goarch: 'arm64', ext: '' }),
+      null
+    );
+
+    const pinned = path.join(cacheDir, 'speedgrapher-v0.17.1-darwin-arm64');
+    fs.writeFileSync(pinned, 'fresh');
+    assert.equal(
+      findCachedBinary(cacheDir, '0.17.1', { goos: 'darwin', goarch: 'arm64', ext: '' }),
+      pinned
+    );
+  } finally {
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test('ensureBinary recovers from concurrent rename errors (EEXIST/EPERM/EBUSY) when target has expected SHA-256', async () => {
+  const payload = Buffer.from('#!/bin/sh\necho concurrent\n');
+  const srv = startReleaseServer('speedgrapher-darwin-arm64', payload);
+  const baseUrl = await srv.listen();
+
+  try {
+    for (const code of ['EEXIST', 'EPERM', 'EBUSY']) {
+      const root = makeTempPlugin('0.17.1');
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), `sg-launch-race-${code}-`));
+      const cacheBinDir = path.join(dataDir, 'bin');
+      const expectedTarget = path.join(cacheBinDir, 'speedgrapher-v0.17.1-darwin-arm64');
+
+      try {
+        const resolved = await ensureBinary({
+          pluginRoot: root,
+          env: { PLUGIN_DATA: dataDir },
+          platform: 'darwin',
+          arch: 'arm64',
+          releaseBaseUrl: baseUrl,
+          renameImpl: (_tmpPath, targetPath) => {
+            // Simulate a concurrent winner placing the verified binary right before our rename.
+            fs.writeFileSync(targetPath, payload);
+            const err = new Error(`simulated ${code}`);
+            err.code = code;
+            throw err;
+          },
+        });
+
+        assert.equal(resolved, expectedTarget);
+        assert.deepEqual(fs.readFileSync(expectedTarget), payload);
+        // Temp file must be cleaned up, leaving only the target binary.
+        assert.deepEqual(fs.readdirSync(cacheBinDir), ['speedgrapher-v0.17.1-darwin-arm64']);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test('error messages include URL, HTTP status, and local build hint for offline, HTTP, and platform errors', async () => {
+  assert.throws(
+    () => mapPlatform('freebsd', 'riscv64'),
+    (err) => {
+      assert.match(err.message, /freebsd\/riscv64/);
+      assert.match(err.message, /make build/);
+      assert.match(err.message, /go build -o bin\/speedgrapher \.\/cmd\/speedgrapher/);
+      return true;
+    }
+  );
+
+  const root = makeTempPlugin('0.17.1');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-launch-err-'));
+  const baseUrl = 'https://example.invalid/releases/download/v0.17.1';
+
+  try {
+    await assert.rejects(
+      ensureBinary({
+        pluginRoot: root,
+        env: { PLUGIN_DATA: dataDir },
+        platform: 'darwin',
+        arch: 'arm64',
+        releaseBaseUrl: baseUrl,
+        fetchImpl: async () => {
+          throw new Error('ENOTFOUND example.invalid');
+        },
+      }),
+      (err) => {
+        assert.match(err.message, /https:\/\/example\.invalid\/releases\/download\/v0\.17\.1\/checksums\.txt/);
+        assert.match(err.message, /ENOTFOUND/);
+        assert.match(err.message, /make build/);
+        assert.match(err.message, /go build -o bin\/speedgrapher \.\/cmd\/speedgrapher/);
+        return true;
+      }
+    );
+
+    await assert.rejects(
+      ensureBinary({
+        pluginRoot: root,
+        env: { PLUGIN_DATA: dataDir },
+        platform: 'darwin',
+        arch: 'arm64',
+        releaseBaseUrl: baseUrl,
+        fetchImpl: async () => ({ ok: false, status: 404 }),
+      }),
+      (err) => {
+        assert.match(err.message, /https:\/\/example\.invalid\/releases\/download\/v0\.17\.1\/checksums\.txt/);
+        assert.match(err.message, /HTTP 404/);
+        assert.match(err.message, /make build/);
+        assert.match(err.message, /go build -o bin\/speedgrapher \.\/cmd\/speedgrapher/);
+        return true;
+      }
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });

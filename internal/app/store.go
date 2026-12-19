@@ -191,53 +191,11 @@ func (s *Store) SaveUIState(st UIState) error {
 }
 
 func (s *Store) saveUIStateLocked(st UIState) error {
-	if err := os.MkdirAll(s.dataDir, 0700); err != nil {
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
 		return err
 	}
-	return writeJSONFile0600(s.preferencesPath(), st)
-}
-
-const dotEnvTemplate = `# Speedgrapher Layer 1 AI credentials (mode 0600).
-# Process environment variables take precedence over values in this file.
-#
-# Option A: Gemini API key
-# GEMINI_API_KEY=
-#
-# Option B: Google Cloud Vertex AI (with gcloud auth application-default login)
-# GOOGLE_GENAI_USE_ENTERPRISE=true
-# GOOGLE_CLOUD_PROJECT=
-# GOOGLE_CLOUD_LOCATION=global
-#
-# Optional defaults:
-# SPEEDGRAPHER_GEMINI_MODEL=gemini-4-hydrogen
-# SPEEDGRAPHER_THINKING_LEVEL=LOW
-`
-
-// EnsureDotEnvTemplate ensures ${PLUGIN_DATA}/.env exists with owner-only 0600 permissions.
-func (s *Store) EnsureDotEnvTemplate() (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if err := os.MkdirAll(s.dataDir, 0700); err != nil {
-		return "", fmt.Errorf("failed to create plugin data directory %q: %w", s.dataDir, err)
-	}
-	envPath := s.EnvFilePath()
-	f, err := os.OpenFile(envPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return envPath, nil
-		}
-		return "", fmt.Errorf("failed to create %q: %w", envPath, err)
-	}
-	_, writeErr := f.WriteString(dotEnvTemplate)
-	closeErr := f.Close()
-	if writeErr != nil {
-		return "", fmt.Errorf("failed to write template %q: %w", envPath, writeErr)
-	}
-	if closeErr != nil {
-		return "", fmt.Errorf("failed to close %q: %w", envPath, closeErr)
-	}
-	return envPath, nil
+	return writeFile0600Atomic(s.preferencesPath(), append(data, '\n'))
 }
 
 func parseDotEnv(raw string) map[string]string {
@@ -269,42 +227,6 @@ func parseDotEnv(raw string) map[string]string {
 	return values
 }
 
-// managedAuthEnvVars are cleared and re-loaded from ${PLUGIN_DATA}/.env on ReloadDotEnv.
-var managedAuthEnvVars = []string{
-	"GOOGLE_GENAI_USE_ENTERPRISE",
-	"GOOGLE_GENAI_USE_VERTEXAI",
-	"GOOGLE_CLOUD_PROJECT",
-	"GOOGLE_CLOUD_LOCATION",
-	"GOOGLE_CLOUD_REGION",
-	"GOOGLE_API_KEY",
-	"GEMINI_API_KEY",
-}
-
-// ReloadDotEnv clears all managed auth env vars and re-parses ${PLUGIN_DATA}/.env
-// so switching backends or removing keys hot-reloads cleanly without restarting the server.
-func (s *Store) ReloadDotEnv() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.reloadDotEnvLocked()
-}
-
-func (s *Store) reloadDotEnvLocked() error {
-	for _, k := range managedAuthEnvVars {
-		_ = os.Unsetenv(k)
-	}
-	data, err := os.ReadFile(s.EnvFilePath())
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("failed to read %s: %w", s.EnvFilePath(), err)
-	}
-	for k, v := range parseDotEnv(string(data)) {
-		_ = os.Setenv(k, v)
-	}
-	return nil
-}
-
 // InitDotEnvTemplate creates ${PLUGIN_DATA}/.env (mode 0600) with a documented template if absent.
 func (s *Store) InitDotEnvTemplate() (string, bool, error) {
 	s.mu.Lock()
@@ -328,14 +250,29 @@ func (s *Store) InitDotEnvTemplate() (string, bool, error) {
 		"# GOOGLE_CLOUD_LOCATION=global",
 		"",
 	}, "\n")
-	if err := writeTextFile0600(envPath, tmpl); err != nil {
+	if err := writeFile0600Atomic(envPath, []byte(tmpl)); err != nil {
 		return envPath, false, err
 	}
 	return envPath, true, nil
 }
 
-// WriteEnterpriseDotEnv writes Gemini Enterprise / Vertex AI config to ${PLUGIN_DATA}/.env (mode 0600)
-// and reloads managed auth env vars in-process.
+func (s *Store) writeDotEnvLocked(kvPairs [][2]string) error {
+	existing := s.loadDotEnvLocked()
+	lines := make([]string, 0, len(kvPairs)+4)
+	lines = append(lines, "# Speedgrapher AI credentials (mode 0600)")
+	for _, kv := range kvPairs {
+		lines = append(lines, fmt.Sprintf("%s=%s", kv[0], kv[1]))
+	}
+	for _, extraKey := range []string{"SPEEDGRAPHER_GEMINI_MODEL", "SPEEDGRAPHER_THINKING_LEVEL"} {
+		if v := strings.TrimSpace(existing[extraKey]); v != "" {
+			lines = append(lines, fmt.Sprintf("%s=%s", extraKey, v))
+		}
+	}
+	lines = append(lines, "")
+	return writeFile0600Atomic(s.EnvFilePath(), []byte(strings.Join(lines, "\n")))
+}
+
+// WriteEnterpriseDotEnv writes Gemini Enterprise / Vertex AI config to ${PLUGIN_DATA}/.env (mode 0600).
 func (s *Store) WriteEnterpriseDotEnv(project, location string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -347,29 +284,15 @@ func (s *Store) WriteEnterpriseDotEnv(project, location string) error {
 	if !vertexLocationRe.MatchString(loc) {
 		return fmt.Errorf("invalid Google Cloud location %q (expected 'global' or a region like 'us-central1')", loc)
 	}
-
-	existing := s.loadDotEnvLocked()
-	var lines []string
-	lines = append(lines,
-		"# Speedgrapher AI credentials (mode 0600)",
-		"GOOGLE_GENAI_USE_ENTERPRISE=true",
-		fmt.Sprintf("GOOGLE_CLOUD_PROJECT=%s", proj),
-		fmt.Sprintf("GOOGLE_CLOUD_LOCATION=%s", loc),
-	)
-	for _, extraKey := range []string{"SPEEDGRAPHER_GEMINI_MODEL", "SPEEDGRAPHER_THINKING_LEVEL"} {
-		if v := strings.TrimSpace(existing[extraKey]); v != "" {
-			lines = append(lines, fmt.Sprintf("%s=%s", extraKey, v))
-		}
-	}
-	lines = append(lines, "")
-	if err := writeTextFile0600(s.EnvFilePath(), strings.Join(lines, "\n")); err != nil {
-		return err
-	}
-	return s.reloadDotEnvLocked()
+	return s.writeDotEnvLocked([][2]string{
+		{"GOOGLE_GENAI_USE_ENTERPRISE", "true"},
+		{"GOOGLE_CLOUD_PROJECT", proj},
+		{"GOOGLE_CLOUD_LOCATION", loc},
+	})
 }
 
-// WriteAPIKeyDotEnv writes Gemini Developer API key config to ${PLUGIN_DATA}/.env (mode 0600)
-// and reloads managed auth env vars in-process. Used by the native CLI (`speedgrapher setup auth`).
+// WriteAPIKeyDotEnv writes Gemini Developer API key config to ${PLUGIN_DATA}/.env (mode 0600).
+// Used by the native CLI (`speedgrapher setup auth`).
 func (s *Store) WriteAPIKeyDotEnv(keyName, apiKey string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -381,39 +304,48 @@ func (s *Store) WriteAPIKeyDotEnv(keyName, apiKey string) error {
 	if varName != "GEMINI_API_KEY" && varName != "GOOGLE_API_KEY" {
 		return fmt.Errorf("unsupported secret key %q (expected GEMINI_API_KEY or GOOGLE_API_KEY)", keyName)
 	}
-	existing := s.loadDotEnvLocked()
-	var lines []string
-	lines = append(lines,
-		"# Speedgrapher AI credentials (mode 0600)",
-		"GOOGLE_GENAI_USE_ENTERPRISE=false",
-		fmt.Sprintf("%s=%s", varName, key),
-	)
-	for _, extraKey := range []string{"SPEEDGRAPHER_GEMINI_MODEL", "SPEEDGRAPHER_THINKING_LEVEL"} {
-		if v := strings.TrimSpace(existing[extraKey]); v != "" {
-			lines = append(lines, fmt.Sprintf("%s=%s", extraKey, v))
-		}
-	}
-	lines = append(lines, "")
-	if err := writeTextFile0600(s.EnvFilePath(), strings.Join(lines, "\n")); err != nil {
-		return err
-	}
-	return s.reloadDotEnvLocked()
+	return s.writeDotEnvLocked([][2]string{
+		{"GOOGLE_GENAI_USE_ENTERPRISE", "false"},
+		{varName, key},
+	})
 }
 
-func writeTextFile0600(path, content string) error {
+func writeFile0600Atomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, []byte(content), 0600); err != nil {
+	tmp, err := os.CreateTemp(dir, ".sg-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpPath, 0600); err != nil {
-		_ = os.Remove(tmpPath)
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	return os.Rename(tmpPath, path)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func (s *Store) loadDotEnvLocked() map[string]string {
@@ -467,10 +399,11 @@ func (s *Store) SaveWorkspaceConfig(workspaceDir string, cfg WorkspaceConfig) er
 		return fmt.Errorf("workspace directory cannot be empty")
 	}
 	cfg.WorkspaceDir = ws
-	if err := os.MkdirAll(s.workspacesDir(), 0700); err != nil {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
 		return err
 	}
-	return writeJSONFile0600(s.workspaceConfigPath(ws), cfg)
+	return writeFile0600Atomic(s.workspaceConfigPath(ws), append(data, '\n'))
 }
 
 // LoadAISettings reads Layer 1 host environment/ADC config without a workspace override.
@@ -478,7 +411,8 @@ func (s *Store) LoadAISettings() (AISettings, error) {
 	return s.LoadAISettingsForWorkspace("")
 }
 
-// LoadAISettingsForWorkspace resolves Layer 1 (process env > ${PLUGIN_DATA}/.env > ADC) + Layer 2 per-repo model override.
+// LoadAISettingsForWorkspace resolves Layer 1 (${PLUGIN_DATA}/.env as single source of truth when present,
+// otherwise process env) + Layer 2 per-repo model override.
 func (s *Store) LoadAISettingsForWorkspace(workspaceDir string) (AISettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -487,14 +421,17 @@ func (s *Store) LoadAISettingsForWorkspace(workspaceDir string) (AISettings, err
 	dotEnvExists := dotEnv != nil
 	envPath := s.EnvFilePath()
 	lookup := func(keys ...string) (string, string) {
+		if dotEnvExists {
+			for _, k := range keys {
+				if v := strings.TrimSpace(dotEnv[k]); v != "" {
+					return v, envPath
+				}
+			}
+			return "", ""
+		}
 		for _, k := range keys {
 			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
 				return v, "process env"
-			}
-		}
-		for _, k := range keys {
-			if v := strings.TrimSpace(dotEnv[k]); v != "" {
-				return v, envPath
 			}
 		}
 		return "", ""
@@ -570,31 +507,16 @@ func (s *Store) WriteBaseline(canonicalPath, content string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := os.MkdirAll(s.baselinesDir(), 0700); err != nil {
-		return err
-	}
 	rec := baselineRecord{
 		Path:            canonicalPath,
 		BaselineContent: content,
 		UpdatedAt:       time.Now().UTC().Format(time.RFC3339),
 	}
-	return writeJSONFile0600(s.baselineFilePath(canonicalPath), rec)
-}
-
-func writeJSONFile0600(path string, v any) error {
-	data, err := json.MarshalIndent(v, "", "  ")
+	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d", path, time.Now().UnixNano())
-	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return writeFile0600Atomic(s.baselineFilePath(canonicalPath), append(data, '\n'))
 }
 
 func getStringField(m map[string]any, key string) string {

@@ -45,8 +45,69 @@ var (
 	gcpProjectIDRe   = regexp.MustCompile(`^[a-z][a-z0-9.:-]{4,61}[a-z0-9]$`)
 	geminiModelIDRe  = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 	markdownHeadingRe = regexp.MustCompile(`(?m)^#{1,3}\s+.+$`)
-	reviewStripRe    = regexp.MustCompile(`(?is)<!--\s*review(?:\((?:[^")]|"(?:\\.|[^"\\])*")*\))?:[\s\S]*?-->`)
+	reviewStripRe     = regexp.MustCompile(`(?is)<!--\s*review(?:\((?:[^")]|"(?:\\.|[^"\\])*")*\))?:[\s\S]*?-->`)
+	aizaSecretRe      = regexp.MustCompile(`AIza[0-9A-Za-z_-]+`)
 )
+
+// AuthStatus is the canonical secret-free authentication status payload for MCP App UIs.
+type AuthStatus struct {
+	Configured bool   `json:"configured"`
+	Backend    string `json:"backend"`
+	Source     string `json:"source"`
+	Project    string `json:"project,omitempty"`
+	Location   string `json:"location,omitempty"`
+	Detail     string `json:"detail"`
+}
+
+// SettingsOutput is returned by app_get_settings and app_configure_enterprise_auth.
+type SettingsOutput struct {
+	EnvPath    string            `json:"env_path"`
+	EnvExists  bool              `json:"env_exists"`
+	Auth       AuthStatus        `json:"auth"`
+	AISettings AISettingsSummary `json:"aiSettings"`
+	Saved      bool              `json:"saved,omitempty"`
+	Message    string            `json:"message,omitempty"`
+}
+
+func buildAuthStatus(summary AISettingsSummary) AuthStatus {
+	detail := summary.ProviderLabel
+	if !summary.Configured {
+		detail = firstNonEmpty(summary.Remediation, summary.ProviderLabel)
+	}
+	loc := ""
+	if summary.Backend == "gemini_enterprise" || summary.Project != "" {
+		loc = summary.Location
+	}
+	return AuthStatus{
+		Configured: summary.Configured,
+		Backend:    summary.Backend,
+		Source:     summary.CredentialSource,
+		Project:    summary.Project,
+		Location:   loc,
+		Detail:     detail,
+	}
+}
+
+func buildSettingsOutput(settings AISettings, saved bool, message string) SettingsOutput {
+	summary := FormatSummary(settings)
+	return SettingsOutput{
+		EnvPath:    settings.EnvPath,
+		EnvExists:  settings.DotEnvExists,
+		Auth:       buildAuthStatus(summary),
+		AISettings: summary,
+		Saved:      saved,
+		Message:    message,
+	}
+}
+
+func redactProbeSecrets(msg, apiKey string) string {
+	out := msg
+	if k := strings.TrimSpace(apiKey); k != "" {
+		out = strings.ReplaceAll(out, k, "[REDACTED]")
+	}
+	out = aizaSecretRe.ReplaceAllString(out, "[REDACTED]")
+	return redactSecrets(out)
+}
 
 // AISettingsSummary is the secret-free Layer 1 (host env / ${PLUGIN_DATA}/.env / ADC) + Layer 2 (repo model override) payload sent to the UI.
 type AISettingsSummary struct {
@@ -114,38 +175,30 @@ type AIClient struct {
 	logger     *Logger
 	pluginRoot string
 	httpClient *http.Client
+	authProbe  func(ctx context.Context, summary AISettingsSummary, settings AISettings) error
 	adcCache   adcTokenCache
-
-	prewarmMu       sync.RWMutex
-	prewarmed       *AISettingsSummary
-	prewarmedAt     time.Time
 }
 
 // NewAIClient constructs an AIClient backed by store.
-func NewAIClient(store *Store, logger *Logger, pluginRoot string) *AIClient {
+func NewAIClient(store *Store, logger *Logger, pluginRoot string, authProbe func(ctx context.Context, summary AISettingsSummary, settings AISettings) error) *AIClient {
 	return &AIClient{
 		store:      store,
 		logger:     logger,
 		pluginRoot: pluginRoot,
 		httpClient: &http.Client{Timeout: modelCallTimeout},
+		authProbe:  authProbe,
 	}
 }
 
-// PrewarmAuth runs the credential discovery check in the background at server startup
-// using the exact same lookup path as live API calls.
-func (c *AIClient) PrewarmAuth() {
-	if c == nil || c.store == nil {
+// ResetAuthCache clears cached ADC OAuth2 tokens.
+func (c *AIClient) ResetAuthCache() {
+	if c == nil {
 		return
 	}
-	settings, err := c.store.LoadAISettingsForWorkspace("")
-	if err != nil {
-		return
-	}
-	summary := FormatSummary(settings)
-	c.prewarmMu.Lock()
-	c.prewarmed = &summary
-	c.prewarmedAt = time.Now()
-	c.prewarmMu.Unlock()
+	c.adcCache.mu.Lock()
+	c.adcCache.accessToken = ""
+	c.adcCache.expiresAt = time.Time{}
+	c.adcCache.mu.Unlock()
 }
 
 func normalizeThinkingLevel(raw string) string {
@@ -206,7 +259,7 @@ func loadADCCredentials() (adcFile, string, error) {
 // and Layer 2 (repo model override) AI config.
 // Both Settings status and runtime Gemini calls (validateConfigured + callGeminiJSON) resolve credentials through this function.
 func FormatSummary(s AISettings) AISettingsSummary {
-	adcCreds, adcPath, adcErr := loadADCCredentials()
+	_, adcPath, adcErr := loadADCCredentials()
 	adcAvailable := adcErr == nil
 	hasAPIKey := s.APIKey != ""
 	mask := ""
@@ -221,10 +274,6 @@ func FormatSummary(s AISettings) AISettingsSummary {
 	}
 	resolvedProject := strings.TrimSpace(s.Project)
 	projectSource := s.ProjectSource
-	if resolvedAuthMode == "vertex" && resolvedProject == "" && adcAvailable && strings.TrimSpace(adcCreds.QuotaProjectID) != "" {
-		resolvedProject = strings.TrimSpace(adcCreds.QuotaProjectID)
-		projectSource = "Google Cloud ADC"
-	}
 	resolvedLocation := firstNonEmpty(s.Location, defaultVertexLocation)
 	envLabel := firstNonEmpty(s.EnvPath, "${PLUGIN_DATA}/.env")
 
@@ -291,20 +340,6 @@ func FormatSummary(s AISettings) AISettingsSummary {
 		ADCPath:          adcPath,
 		Remediation:      remediation,
 	}
-}
-
-// SaveSettingsParams carries Layer 2 workspace model overrides from app_save_settings.
-// Credential fields are kept only to fail fast if an untrusted iframe attempts to submit them.
-type SaveSettingsParams struct {
-	AuthMode           string `json:"authMode,omitempty"`
-	Project            string `json:"project,omitempty"`
-	Location           string `json:"location,omitempty"`
-	Model              string `json:"model,omitempty"`
-	ModelOverride      string `json:"modelOverride,omitempty"`
-	ResetModelOverride bool   `json:"resetModelOverride,omitempty"`
-	ThinkingLevel      string `json:"thinkingLevel,omitempty"`
-	APIKey             string `json:"apiKey,omitempty"`
-	ClearAPIKey        bool   `json:"clearApiKey,omitempty"`
 }
 
 func (c *AIClient) validateConfigured(s AISettings) (AISettingsSummary, error) {
@@ -624,7 +659,6 @@ func buildCompactContextWindow(fullDoc string, targetBlocks []TargetBlockInput) 
 // RewriteParams specifies inputs for app_ai_rewrite.
 type RewriteParams struct {
 	Workspace        string             `json:"workspace,omitempty"`
-	WorkspaceDir     string             `json:"workspaceDir,omitempty"`
 	FullDocument     string             `json:"fullDocument,omitempty"`
 	Skill            string             `json:"skill,omitempty"`
 	Instruction      string             `json:"instruction,omitempty"`
@@ -646,7 +680,7 @@ func (c *AIClient) Rewrite(ctx context.Context, in RewriteParams) (*RewriteResul
 	if strings.TrimSpace(in.Instruction) == "" && len(in.TargetBlocks) == 0 && strings.TrimSpace(in.FullDocument) == "" {
 		return nil, fmt.Errorf("missing rewrite instruction or document content")
 	}
-	settings, err := c.store.LoadAISettingsForWorkspace(in.WorkspaceDir)
+	settings, err := c.store.LoadAISettingsForWorkspace(in.Workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -654,7 +688,7 @@ func (c *AIClient) Rewrite(ctx context.Context, in RewriteParams) (*RewriteResul
 	if err != nil {
 		return nil, err
 	}
-	skillName, skillMD, err := c.loadSkillGuide(in.Skill, in.WorkspaceDir)
+	skillName, skillMD, err := c.loadSkillGuide(in.Skill, in.Workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -779,7 +813,6 @@ func (c *AIClient) Rewrite(ctx context.Context, in RewriteParams) (*RewriteResul
 // TournamentParams specifies inputs for app_tournament.
 type TournamentParams struct {
 	Workspace          string `json:"workspace,omitempty"`
-	WorkspaceDir       string `json:"workspaceDir,omitempty"`
 	Passage            string `json:"passage"`
 	BlockType          string `json:"blockType,omitempty"`
 	Preset             string `json:"preset,omitempty"`
@@ -826,7 +859,7 @@ func (c *AIClient) Tournament(ctx context.Context, in TournamentParams) (*Tourna
 	if passage == "" {
 		return nil, fmt.Errorf("missing or empty \"passage\" parameter for Variant Tournament")
 	}
-	settings, err := c.store.LoadAISettingsForWorkspace(in.WorkspaceDir)
+	settings, err := c.store.LoadAISettingsForWorkspace(in.Workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -850,7 +883,7 @@ func (c *AIClient) Tournament(ctx context.Context, in TournamentParams) (*Tourna
 		"- Do not invent unverified facts or metrics that are not present in the passage.",
 	)
 	for _, auxSkill := range []string{"plain-english", "my-voice"} {
-		if auxContent := loadUserSkill(auxSkill, in.WorkspaceDir); auxContent != "" {
+		if auxContent := loadUserSkill(auxSkill, in.Workspace); auxContent != "" {
 			sysParts = append(sysParts, "", fmt.Sprintf("### Active %q Skill Reference:\n%s", auxSkill, auxContent))
 		}
 	}
@@ -952,85 +985,75 @@ type AuthProbeResult struct {
 	OK         bool              `json:"ok"`
 	Backend    string            `json:"backend"`
 	Message    string            `json:"message"`
+	EnvPath    string            `json:"env_path"`
+	EnvExists  bool              `json:"env_exists"`
+	Auth       AuthStatus        `json:"auth"`
 	AISettings AISettingsSummary `json:"aiSettings"`
 }
 
-// ProbeAuth reloads ${PLUGIN_DATA}/.env, validates the expected backend, and runs a 15-second
+// ProbeAuth reads ${PLUGIN_DATA}/.env, validates the expected backend, and runs a 15-second
 // live Gemini Models API probe (ListModels) to verify end-to-end credentials.
 func (c *AIClient) ProbeAuth(ctx context.Context, workspaceDir, expectedBackend string) (*AuthProbeResult, error) {
-	if err := c.store.ReloadDotEnv(); err != nil {
-		return nil, err
-	}
+	c.ResetAuthCache()
+
 	settings, err := c.store.LoadAISettingsForWorkspace(workspaceDir)
 	if err != nil {
 		return nil, err
 	}
 	summary := FormatSummary(settings)
-	want := strings.ToLower(strings.TrimSpace(expectedBackend))
-
-	if want == "gemini_api" {
-		if !settings.DotEnvExists && settings.APIKey == "" {
-			return &AuthProbeResult{
-				OK:         false,
-				Backend:    summary.Backend,
-				Message:    fmt.Sprintf("No credentials file found at %s. Add GOOGLE_GENAI_USE_ENTERPRISE=false and GEMINI_API_KEY, then click Refresh.", settings.EnvPath),
-				AISettings: summary,
-			}, nil
-		}
-		if settings.ExplicitBackend == "gemini_enterprise" {
-			return &AuthProbeResult{
-				OK:         false,
-				Backend:    "gemini_enterprise",
-				Message:    fmt.Sprintf("%s is configured for Gemini Enterprise (GOOGLE_GENAI_USE_ENTERPRISE=true), not API Key. Set GOOGLE_GENAI_USE_ENTERPRISE=false and GEMINI_API_KEY.", settings.EnvPath),
-				AISettings: summary,
-			}, nil
-		}
-		if settings.APIKey == "" {
-			return &AuthProbeResult{
-				OK:         false,
-				Backend:    "none",
-				Message:    fmt.Sprintf("GEMINI_API_KEY is missing in %s.", settings.EnvPath),
-				AISettings: summary,
-			}, nil
-		}
-	} else if want == "gemini_enterprise" {
-		if settings.ExplicitBackend == "gemini_api" {
-			return &AuthProbeResult{
-				OK:         false,
-				Backend:    "gemini_api",
-				Message:    fmt.Sprintf("%s is configured for API Key (GOOGLE_GENAI_USE_ENTERPRISE=false). Save your Project ID and Location first.", settings.EnvPath),
-				AISettings: summary,
-			}, nil
-		}
-		if summary.Project == "" {
-			return &AuthProbeResult{
-				OK:         false,
-				Backend:    "none",
-				Message:    "Google Cloud project ID is missing. Enter your Project ID and click Save first.",
-				AISettings: summary,
-			}, nil
-		}
-		if !summary.ADCAvailable {
-			return &AuthProbeResult{
-				OK:         false,
-				Backend:    "none",
-				Message:    fmt.Sprintf("Google Cloud ADC not found at %s. Run \"gcloud auth application-default login\" in your terminal.", summary.ADCPath),
-				AISettings: summary,
-			}, nil
+	auth := buildAuthStatus(summary)
+	makeResult := func(ok bool, backend, msg string) *AuthProbeResult {
+		return &AuthProbeResult{
+			OK:         ok,
+			Backend:    backend,
+			Message:    redactProbeSecrets(msg, settings.APIKey),
+			EnvPath:    settings.EnvPath,
+			EnvExists:  settings.DotEnvExists,
+			Auth:       auth,
+			AISettings: summary,
 		}
 	}
 
+	if !settings.DotEnvExists {
+		return makeResult(false, summary.Backend, fmt.Sprintf("No credentials file found at %s. Configure credentials in %s first, then click Refresh.", settings.EnvPath, settings.EnvPath)), nil
+	}
+
+	want := strings.ToLower(strings.TrimSpace(expectedBackend))
+	if want == "gemini_api" {
+		if settings.ExplicitBackend == "gemini_enterprise" {
+			return makeResult(false, "gemini_enterprise", fmt.Sprintf("%s is configured for Gemini Enterprise (GOOGLE_GENAI_USE_ENTERPRISE=true), not API Key. Set GOOGLE_GENAI_USE_ENTERPRISE=false and GEMINI_API_KEY.", settings.EnvPath)), nil
+		}
+		if settings.APIKey == "" {
+			return makeResult(false, "none", fmt.Sprintf("GEMINI_API_KEY is missing in %s.", settings.EnvPath)), nil
+		}
+	} else if want == "gemini_enterprise" {
+		if settings.ExplicitBackend == "gemini_api" {
+			return makeResult(false, "gemini_api", fmt.Sprintf("%s is configured for API Key (GOOGLE_GENAI_USE_ENTERPRISE=false). Save your Project ID and Location first.", settings.EnvPath)), nil
+		}
+		if summary.Project == "" {
+			return makeResult(false, "none", "Google Cloud project ID is missing. Enter your Project ID and click Save first."), nil
+		}
+		if !summary.ADCAvailable {
+			return makeResult(false, "none", fmt.Sprintf("Google Cloud ADC not found at %s. Run \"gcloud auth application-default login\" in your terminal.", summary.ADCPath)), nil
+		}
+	}
+	if want != "" && want != summary.Backend {
+		return makeResult(false, summary.Backend, fmt.Sprintf("Expected backend %q, but %s is configured for %q.", want, settings.EnvPath, summary.Backend)), nil
+	}
+
 	if !summary.Configured {
-		return &AuthProbeResult{
-			OK:         false,
-			Backend:    summary.Backend,
-			Message:    firstNonEmpty(summary.Remediation, "AI credentials are not configured."),
-			AISettings: summary,
-		}, nil
+		return makeResult(false, summary.Backend, firstNonEmpty(summary.Remediation, "AI credentials are not configured.")), nil
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+
+	if c.authProbe != nil {
+		if err := c.authProbe(probeCtx, summary, settings); err != nil {
+			return makeResult(false, summary.Backend, fmt.Sprintf("Gemini API probe failed: %v", err)), nil
+		}
+		return makeResult(true, summary.Backend, fmt.Sprintf("Connected to %s.", summary.ProviderLabel)), nil
+	}
 
 	var probeURL string
 	headers := http.Header{}
@@ -1040,12 +1063,7 @@ func (c *AIClient) ProbeAuth(ctx context.Context, workspaceDir, expectedBackend 
 	} else {
 		token, tokenErr := c.getVertexAccessToken(probeCtx)
 		if tokenErr != nil {
-			return &AuthProbeResult{
-				OK:         false,
-				Backend:    summary.Backend,
-				Message:    fmt.Sprintf("Google Cloud ADC token refresh failed: %v", tokenErr),
-				AISettings: summary,
-			}, nil
+			return makeResult(false, summary.Backend, fmt.Sprintf("Google Cloud ADC token refresh failed: %v", tokenErr)), nil
 		}
 		loc := firstNonEmpty(summary.Location, defaultVertexLocation)
 		host := "aiplatform.googleapis.com"
@@ -1060,23 +1078,13 @@ func (c *AIClient) ProbeAuth(ctx context.Context, workspaceDir, expectedBackend 
 
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, probeURL, nil)
 	if err != nil {
-		return &AuthProbeResult{
-			OK:         false,
-			Backend:    summary.Backend,
-			Message:    fmt.Sprintf("Failed to create probe request: %v", err),
-			AISettings: summary,
-		}, nil
+		return makeResult(false, summary.Backend, fmt.Sprintf("Failed to create probe request: %v", err)), nil
 	}
 	req.Header = headers
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return &AuthProbeResult{
-			OK:         false,
-			Backend:    summary.Backend,
-			Message:    fmt.Sprintf("Gemini API probe failed: %v", err),
-			AISettings: summary,
-		}, nil
+		return makeResult(false, summary.Backend, fmt.Sprintf("Gemini API probe failed: %v", err)), nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -1085,18 +1093,8 @@ func (c *AIClient) ProbeAuth(ctx context.Context, workspaceDir, expectedBackend 
 		if len(detail) > 220 {
 			detail = detail[:220] + "…"
 		}
-		return &AuthProbeResult{
-			OK:         false,
-			Backend:    summary.Backend,
-			Message:    fmt.Sprintf("Gemini API returned HTTP %d: %s", resp.StatusCode, detail),
-			AISettings: summary,
-		}, nil
+		return makeResult(false, summary.Backend, fmt.Sprintf("Gemini API returned HTTP %d: %s", resp.StatusCode, detail)), nil
 	}
 
-	return &AuthProbeResult{
-		OK:         true,
-		Backend:    summary.Backend,
-		Message:    fmt.Sprintf("Connected to %s.", summary.ProviderLabel),
-		AISettings: summary,
-	}, nil
+	return makeResult(true, summary.Backend, fmt.Sprintf("Connected to %s.", summary.ProviderLabel)), nil
 }

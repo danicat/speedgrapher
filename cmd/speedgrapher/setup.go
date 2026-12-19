@@ -15,7 +15,6 @@
 package main
 
 import (
-	"bufio"
 	"flag"
 	"fmt"
 	"io"
@@ -44,6 +43,7 @@ func defaultPluginDataDir() (string, error) {
 func runSetup(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		_, _ = fmt.Fprintln(stdout, `Usage:
+  speedgrapher setup auth [--data-dir <dir>] --path
   speedgrapher setup auth [--data-dir <dir>] --check
   speedgrapher setup auth [--data-dir <dir>] --init
   speedgrapher setup auth [--data-dir <dir>] --enterprise <project-id> [--location <loc>]
@@ -62,6 +62,7 @@ func runSetupAuth(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 
 	var (
 		dataDir    string
+		printPath  bool
 		checkOnly  bool
 		initOnly   bool
 		enterprise string
@@ -69,6 +70,7 @@ func runSetupAuth(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 		setSecret  string
 	)
 	fs.StringVar(&dataDir, "data-dir", "", "Plugin data directory (default ~/.gemini/antigravity/plugin_data/speedgrapher)")
+	fs.BoolVar(&printPath, "path", false, "Print resolved ${PLUGIN_DATA}/.env path and exit")
 	fs.BoolVar(&checkOnly, "check", false, "Print secret-free AI authentication status")
 	fs.BoolVar(&initOnly, "init", false, "Create a mode-0600 .env template if missing")
 	fs.StringVar(&enterprise, "enterprise", "", "Configure Gemini Enterprise / Vertex AI with the given Google Cloud project ID")
@@ -85,6 +87,14 @@ func runSetupAuth(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 		if err != nil {
 			return err
 		}
+	}
+	if printPath {
+		absDir, err := filepath.Abs(filepath.Clean(dataDir))
+		if err != nil {
+			return fmt.Errorf("failed to resolve data directory %q: %w", dataDir, err)
+		}
+		_, _ = fmt.Fprintln(stdout, filepath.Join(absDir, ".env"))
+		return nil
 	}
 	store, err := app.NewStore(dataDir)
 	if err != nil {
@@ -131,9 +141,6 @@ func runSetupAuth(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 	}
 
 	if checkOnly || !didMutate {
-		if err := store.ReloadDotEnv(); err != nil {
-			return err
-		}
 		settings, err := store.LoadAISettings()
 		if err != nil {
 			return err
@@ -162,25 +169,21 @@ func runSetupAuth(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 }
 
 func readSecretInput(varName string, stdin io.Reader, stderr io.Writer) (string, error) {
-	if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		_, _ = fmt.Fprintf(stderr, "Enter %s (input hidden): ", varName)
-		raw, err := term.ReadPassword(int(f.Fd()))
-		_, _ = fmt.Fprintln(stderr)
-		if err != nil {
-			return "", fmt.Errorf("failed to read %s from terminal: %w", varName, err)
+	f, ok := stdin.(*os.File)
+	if !ok || !term.IsTerminal(int(f.Fd())) {
+		return "", &exitCodeError{
+			code: 2,
+			err:  fmt.Errorf("--set-secret %s requires an interactive terminal (TTY); refusing to read secrets from non-TTY stdin", varName),
 		}
-		val := strings.TrimSpace(string(raw))
-		if val == "" {
-			return "", fmt.Errorf("%s cannot be empty", varName)
-		}
-		return val, nil
 	}
-	reader := bufio.NewReader(stdin)
-	line, err := reader.ReadString('\n')
-	if err != nil && err != io.EOF {
-		return "", fmt.Errorf("failed to read %s from stdin: %w", varName, err)
+	_, _ = fmt.Fprintf(stderr, "Enter %s (input hidden): ", varName)
+	raw, err := term.ReadPassword(int(f.Fd()))
+	defer clear(raw)
+	_, _ = fmt.Fprintln(stderr)
+	if err != nil {
+		return "", fmt.Errorf("failed to read %s from terminal: %w", varName, err)
 	}
-	val := strings.TrimSpace(line)
+	val := strings.TrimSpace(string(raw))
 	if val == "" {
 		return "", fmt.Errorf("%s cannot be empty", varName)
 	}

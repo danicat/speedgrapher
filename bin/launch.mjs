@@ -22,6 +22,8 @@ import { fileURLToPath } from 'node:url';
 
 const BINARY_NAME = 'speedgrapher';
 const FETCH_TIMEOUT_MS = 60_000;
+const LOCAL_BUILD_HINT =
+  'Build locally with "make build" or "go build -o bin/speedgrapher ./cmd/speedgrapher".';
 
 export function mapPlatform(platform = process.platform, arch = process.arch) {
   const osMap = { darwin: 'darwin', linux: 'linux', win32: 'windows' };
@@ -29,7 +31,7 @@ export function mapPlatform(platform = process.platform, arch = process.arch) {
   const goos = osMap[platform];
   const goarch = archMap[arch];
   if (!goos || !goarch) {
-    throw new Error(`Unsupported platform/architecture: ${platform}/${arch}`);
+    throw new Error(`Unsupported platform/architecture: ${platform}/${arch}. ${LOCAL_BUILD_HINT}`);
   }
   const ext = goos === 'windows' ? '.exe' : '';
   return { goos, goarch, ext };
@@ -60,16 +62,12 @@ export function parseChecksums(text) {
 export function extractDataDirArg(argv = []) {
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i] || '');
-    if ((arg === '--data-dir' || arg === '--data_dir') && i + 1 < argv.length) {
+    if (arg === '--data-dir' && i + 1 < argv.length) {
       const val = String(argv[i + 1] || '').trim();
       if (val) return val;
     }
     if (arg.startsWith('--data-dir=')) {
       const val = arg.slice('--data-dir='.length).trim();
-      if (val) return val;
-    }
-    if (arg.startsWith('--data_dir=')) {
-      const val = arg.slice('--data_dir='.length).trim();
       if (val) return val;
     }
   }
@@ -118,16 +116,8 @@ export function findDevBinary(pluginRoot, { ext }) {
 }
 
 export function findCachedBinary(cacheDir, version, { goos, goarch, ext }) {
-  const candidates = [
-    path.join(cacheDir, `${BINARY_NAME}-v${version}-${goos}-${goarch}${ext}`),
-    path.join(cacheDir, `${BINARY_NAME}-${goos}-${goarch}${ext}`),
-  ];
-  for (const candidate of candidates) {
-    if (isExistingFile(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
+  const candidate = path.join(cacheDir, `${BINARY_NAME}-v${version}-${goos}-${goarch}${ext}`);
+  return isExistingFile(candidate) ? candidate : null;
 }
 
 export function pruneOldCachedBinaries(cacheDir, keepFilename, { unlinkImpl = fs.unlinkSync } = {}) {
@@ -151,6 +141,20 @@ export function pruneOldCachedBinaries(cacheDir, keepFilename, { unlinkImpl = fs
   }
 }
 
+async function fetchOrThrow(fetchImpl, url) {
+  let resp;
+  try {
+    resp = await fetchImpl(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  } catch (err) {
+    const reason = err && err.message ? err.message : String(err);
+    throw new Error(`Failed to fetch ${url}: ${reason}. ${LOCAL_BUILD_HINT}`);
+  }
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch ${url}: HTTP ${resp.status}. ${LOCAL_BUILD_HINT}`);
+  }
+  return resp;
+}
+
 export async function ensureBinary({
   pluginRoot,
   pluginDataDir = null,
@@ -160,6 +164,7 @@ export async function ensureBinary({
   arch = process.arch,
   homeDir = os.homedir(),
   fetchImpl = globalThis.fetch,
+  renameImpl = fs.renameSync,
   releaseBaseUrl = null,
 } = {}) {
   const manifestPath = path.join(pluginRoot, 'plugin.json');
@@ -200,25 +205,21 @@ export async function ensureBinary({
 
   process.stderr.write(`[speedgrapher] Bootstrapping ${assetName} (v${version}) into ${cacheDir}...\n`);
 
-  const csResp = await fetchImpl(checksumsUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  if (!csResp.ok) {
-    throw new Error(`Failed to fetch ${checksumsUrl}: HTTP ${csResp.status}`);
-  }
+  const csResp = await fetchOrThrow(fetchImpl, checksumsUrl);
   const checksums = parseChecksums(await csResp.text());
   const expectedHash = checksums.get(assetName);
   if (!expectedHash) {
-    throw new Error(`Asset "${assetName}" not found in checksums.txt (${checksumsUrl})`);
+    throw new Error(
+      `Asset "${assetName}" not found in checksums.txt (${checksumsUrl}). ${LOCAL_BUILD_HINT}`
+    );
   }
 
-  const binResp = await fetchImpl(assetUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  if (!binResp.ok) {
-    throw new Error(`Failed to fetch ${assetUrl}: HTTP ${binResp.status}`);
-  }
+  const binResp = await fetchOrThrow(fetchImpl, assetUrl);
   const buf = Buffer.from(await binResp.arrayBuffer());
   const actualHash = createHash('sha256').update(buf).digest('hex');
   if (actualHash !== expectedHash) {
     throw new Error(
-      `SHA-256 mismatch for ${assetName}: expected ${expectedHash}, got ${actualHash}`
+      `SHA-256 mismatch for ${assetName} (${assetUrl}): expected ${expectedHash}, got ${actualHash}. ${LOCAL_BUILD_HINT}`
     );
   }
 
@@ -236,7 +237,7 @@ export async function ensureBinary({
       fs.chmodSync(tmpPath, 0o755);
     }
     try {
-      fs.renameSync(tmpPath, targetPath);
+      renameImpl(tmpPath, targetPath);
     } catch (renameErr) {
       const code = renameErr && renameErr.code;
       if (

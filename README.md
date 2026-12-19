@@ -2,7 +2,7 @@
 
 ![Speedgrapher: Cat-Verse plain-English writing studio banner](assets/banner.png)
 
-Speedgrapher is an open source writing tool for Antigravity. It pairs a side-pane Markdown editor with a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server, two editorial skills (`editor` and `readability`), and an AI setup skill (`setup-ai`).
+Speedgrapher is an open source writing tool for Antigravity. It pairs a side-pane Markdown editor with a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server and two editorial skills (`editor` and `readability`).
 
 ## Quick start
 
@@ -80,13 +80,12 @@ speedgrapher version
 
 ## Skills
 
-Speedgrapher bundles three skills in [`skills/`](skills/) and workspace rules in [`rules/AGENTS.md`](rules/AGENTS.md):
+Speedgrapher bundles two skills in [`skills/`](skills/) and workspace rules in [`rules/AGENTS.md`](rules/AGENTS.md):
 
 | Skill | What it does | File |
 | :--- | :--- | :--- |
 | `editor` | Senior developmental editor: contrasting openings, structural cuts, reframing, format adaptation, and cold-reader margin notes. | [`skills/editor/SKILL.md`](skills/editor/SKILL.md) |
 | `readability` | Copyeditor and advisory metrics guide using `fog`, `slop`, `vale`, and `seo` without flattening voice. | [`skills/readability/SKILL.md`](skills/readability/SKILL.md) |
-| `setup-ai` | Configures local AI credentials in `${PLUGIN_DATA}/.env` (`0600`) safely without pasting secrets into chat. | [`skills/setup-ai/SKILL.md`](skills/setup-ai/SKILL.md) |
 
 ## Build and test from source
 
@@ -113,9 +112,9 @@ This is not an officially supported Google product.
 ---
 
 <p align="center">
-  <a href="https://github.com/danicat/agy-game-studio">← Game Studio</a>
+  <a href="https://github.com/danicat/purrcast">← Purrcast</a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="https://danicat.dev">=^.^= Cat-Verse Plugins</a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://github.com/danicat/agy-paint-studio">Paint Studio →</a>
+  <a href="https://github.com/danicat/catwalk">Catwalk →</a>
 </p>

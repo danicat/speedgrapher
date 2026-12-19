@@ -7,7 +7,6 @@
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Review my draft with editor and leave cold-reader margin notes with contrasting opening angles",
-    "Copyedit this draft with readability using fog, slop, and vale as advisory signals",
-    "Set up AI credentials for Speedgrapher's local rewrites using setup-ai"
+    "Copyedit this draft with readability using fog, slop, and vale as advisory signals"
   ]
 }

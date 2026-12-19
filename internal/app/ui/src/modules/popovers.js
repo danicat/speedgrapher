@@ -441,7 +441,7 @@ export async function loadValeRulesAndVocab(scopeOverride = undefined) {
       action: 'list',
       scope: targetScope,
       path: state.filePath || '',
-      workspaceDir: state.workspacePath || '',
+      workspace: state.workspacePath || '',
     });
     updateValeStateFromResponse(res, targetScope);
     renderValeRulesTab();
@@ -504,7 +504,7 @@ export async function setValeRuleEnabled(ruleId, enabled, scopeOverride = undefi
       action: 'set_rule',
       scope: targetScope,
       path: state.filePath || '',
-      workspaceDir: state.workspacePath || '',
+      workspace: state.workspacePath || '',
       rule_id: ruleId,
       enabled: Boolean(enabled),
     });
@@ -530,7 +530,7 @@ export async function resetValeRuleToGlobal(ruleId) {
       action: 'reset_rule',
       scope: 'local',
       path: state.filePath || '',
-      workspaceDir: state.workspacePath || '',
+      workspace: state.workspacePath || '',
       rule_id: ruleId,
     });
     updateValeStateFromResponse(res, currentScope);
@@ -570,7 +570,7 @@ export async function addTermToValeVocab(term, scopeOverride = undefined) {
       action: 'add_vocab',
       scope: targetScope,
       path: state.filePath || '',
-      workspaceDir: state.workspacePath || '',
+      workspace: state.workspacePath || '',
       term: clean,
       case_insensitive: true,
     });
@@ -597,7 +597,7 @@ export async function removeTermFromValeVocab(term, scopeOverride = undefined) {
       action: 'remove_vocab',
       scope: targetScope,
       path: state.filePath || '',
-      workspaceDir: state.workspacePath || '',
+      workspace: state.workspacePath || '',
       term: clean,
     });
     updateValeStateFromResponse(res, uiScope);
@@ -823,8 +823,6 @@ export function updateHeaderTelemetry() {
   updateFilePickerLabel();
 
   const isReaderMode = state.studioMode === 'reader';
-  const aiConfigured = Boolean(state.aiSettings?.configured);
-  const aiSetupHint = 'Configure AI in Settings to enable local AI';
   const totalReviews = getTotalReviewComments();
   const revBtn = document.getElementById('btn-send-review-agent');
   const revLabel = document.getElementById('review-count-label');
@@ -839,49 +837,29 @@ export function updateHeaderTelemetry() {
   } else {
     if (revLabel) revLabel.textContent = `${totalReviews}`;
     if (revBtn) {
-      revBtn.disabled = !aiConfigured || totalReviews === 0;
+      revBtn.disabled = totalReviews === 0;
       revBtn.classList.remove('is-dispatched');
-      setElementTooltip(
-        revBtn,
-        aiConfigured ? 'Resolve review notes (Local AI)' : aiSetupHint,
-        '',
-        'bottom'
-      );
+      setElementTooltip(revBtn, 'Resolve review notes (Local AI)', '', 'bottom');
     }
     setHidden('btn-send-review-agent', isReaderMode || totalReviews === 0);
   }
 
   const localRewriteBtn = document.getElementById('btn-local-ai-rewrite');
   if (localRewriteBtn) {
-    localRewriteBtn.disabled = !aiConfigured;
-    setElementTooltip(
-      localRewriteBtn,
-      aiConfigured ? 'Local AI Rewrite' : aiSetupHint,
-      aiConfigured ? '⇧⌘K' : '',
-      'bottom'
-    );
+    localRewriteBtn.disabled = false;
+    setElementTooltip(localRewriteBtn, 'Local AI Rewrite', '⇧⌘K', 'bottom');
   }
 
   const seoFixBtn = document.getElementById('btn-seo-agent-fix');
   if (seoFixBtn) {
-    seoFixBtn.disabled = !aiConfigured;
-    setElementTooltip(
-      seoFixBtn,
-      aiConfigured ? 'Stage frontmatter fixes with local Gemini' : aiSetupHint,
-      '',
-      'bottom'
-    );
+    seoFixBtn.disabled = false;
+    setElementTooltip(seoFixBtn, 'Stage frontmatter fixes with local Gemini', '', 'bottom');
   }
 
   const tourneyBtn = document.getElementById('fmt-btn-tourney');
   if (tourneyBtn) {
-    tourneyBtn.disabled = !aiConfigured;
-    setElementTooltip(
-      tourneyBtn,
-      aiConfigured ? 'Local AI: 3 Angles' : aiSetupHint,
-      '',
-      'bottom'
-    );
+    tourneyBtn.disabled = false;
+    setElementTooltip(tourneyBtn, 'Local AI: 3 Angles', '', 'bottom');
   }
 
   renderSeoAndGeoPopover();
@@ -923,6 +901,29 @@ export function toggleSeoPopover() {
   if (next) renderSeoAndGeoPopover();
 }
 
+export function applyAuthSettingsPayload(res) {
+  if (!res || typeof res !== 'object') return;
+  const next = { ...state.aiSettings };
+  if (res.aiSettings && typeof res.aiSettings === 'object') {
+    Object.assign(next, res.aiSettings);
+  }
+  if (typeof res.env_path === 'string' && res.env_path) {
+    next.envPath = res.env_path;
+  }
+  if (typeof res.env_exists === 'boolean') {
+    next.envExists = res.env_exists;
+  }
+  if (res.auth && typeof res.auth === 'object') {
+    if (typeof res.auth.configured === 'boolean') next.configured = res.auth.configured;
+    if (typeof res.auth.backend === 'string') next.backend = res.auth.backend;
+    if (typeof res.auth.source === 'string') next.credentialSource = res.auth.source;
+    if (typeof res.auth.project === 'string') next.project = res.auth.project;
+    if (typeof res.auth.location === 'string' && res.auth.location) next.location = res.auth.location;
+    if (typeof res.auth.detail === 'string') next.detail = res.auth.detail;
+  }
+  state.aiSettings = next;
+}
+
 export async function refreshSettingsState() {
   const badge = document.getElementById('settings-status-badge');
   if (badge) {
@@ -930,24 +931,23 @@ export async function refreshSettingsState() {
     delete badge.dataset.status;
   }
   try {
-    const res = await callMcpTool('app_get_state', {
+    const stateRes = await callMcpTool('app_get_state', {
       workspace: state.workspacePath || '',
     });
-    if (res?.aiSettings) {
-      state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
+    applyAuthSettingsPayload(stateRes);
+    state.aiStateLoaded = true;
+    if (stateRes?.workspaceConfig) {
+      state.workspaceConfig = { ...state.workspaceConfig, ...stateRes.workspaceConfig };
     }
-    if (res?.workspaceConfig) {
-      state.workspaceConfig = { ...state.workspaceConfig, ...res.workspaceConfig };
-    }
-    if (res?.workspaceDir && !state.workspacePath) {
-      state.workspacePath = res.workspaceDir;
+    if (stateRes?.workspaceDir && !state.workspacePath) {
+      state.workspacePath = stateRes.workspaceDir;
       state.needsWorkspace = false;
     }
-    if (res?.worktree && typeof res.worktree === 'object') {
+    if (stateRes?.worktree && typeof stateRes.worktree === 'object') {
       state.worktree = {
-        isLinked: Boolean(res.worktree.isLinked),
-        branch: String(res.worktree.branch || ''),
-        repo: String(res.worktree.repo || ''),
+        isLinked: Boolean(stateRes.worktree.isLinked),
+        branch: String(stateRes.worktree.branch || ''),
+        repo: String(stateRes.worktree.repo || ''),
       };
     }
   } catch (err) {
@@ -955,6 +955,7 @@ export async function refreshSettingsState() {
   }
   renderSettingsPopover();
   updateHeaderTelemetry();
+  syncAISetupGateVisibility();
 }
 
 export function toggleSettingsPopover(forceOpen = undefined) {
@@ -1029,13 +1030,8 @@ export function setAISetupStatus(panel, text, tone = 'info') {
   setHidden(el, false);
 }
 
-export function openAISetupView(tab = null) {
-  const summaryCard = document.getElementById('settings-ai-summary-card');
-  const setupScreen = document.getElementById('ai-setup-screen');
-  if (summaryCard) setHidden(summaryCard, true);
-  if (setupScreen) setHidden(setupScreen, false);
-  const s = state.aiSettings || {};
-  const defaultTab = tab || (s.backend === 'gemini_api' ? 'apikey' : 'enterprise');
+function resetAISetupControls(s, preferredTab = null) {
+  const defaultTab = preferredTab || (s.backend === 'gemini_api' ? 'apikey' : 'enterprise');
   setAISetupTab(defaultTab);
   const projInput = document.getElementById('ai-setup-project');
   const locInput = document.getElementById('ai-setup-location');
@@ -1049,11 +1045,46 @@ export function openAISetupView(tab = null) {
   if (apiCont) apiCont.disabled = !(s.configured && s.backend === 'gemini_api');
 }
 
+export function syncAISetupGateVisibility() {
+  const gate = document.getElementById('ai-setup-gate');
+  if (!gate) return;
+  const s = state.aiSettings || {};
+  const shouldShow = (state.aiStateLoaded && !s.configured) || Boolean(state.authSetupOpen);
+  const wasHidden = gate.hidden;
+  setHidden(gate, !shouldShow);
+
+  const closeBtn = document.getElementById('btn-ai-setup-close');
+  if (closeBtn) {
+    setHidden(closeBtn, !s.configured);
+  }
+
+  if (!shouldShow) return;
+
+  const envPathEl = document.getElementById('ai-setup-env-path');
+  if (envPathEl) {
+    envPathEl.textContent = s.envPath || '~/.gemini/antigravity/plugin_data/speedgrapher/.env';
+  }
+  const projInput = document.getElementById('ai-setup-project');
+  const locInput = document.getElementById('ai-setup-location');
+  if (projInput && !projInput.value && s.project) projInput.value = s.project;
+  if (locInput && !locInput.value) locInput.value = s.location || 'global';
+
+  if (wasHidden) {
+    resetAISetupControls(s);
+  }
+}
+
+export function openAISetupView(tab = null) {
+  state.authSetupOpen = true;
+  toggleSettingsPopover(false);
+  closeAllPopovers();
+  syncAISetupGateVisibility();
+  resetAISetupControls(state.aiSettings || {}, tab);
+}
+
 export function closeAISetupView() {
-  const summaryCard = document.getElementById('settings-ai-summary-card');
-  const setupScreen = document.getElementById('ai-setup-screen');
-  if (setupScreen) setHidden(setupScreen, true);
-  if (summaryCard) setHidden(summaryCard, false);
+  state.authSetupOpen = false;
+  syncAISetupGateVisibility();
 }
 
 export function renderSettingsPopover() {
@@ -1157,8 +1188,8 @@ export async function saveWorkspaceSettingsPatch(workspacePatch = {}) {
   try {
     clearError();
     const res = await callMcpTool('app_save_settings', {
-      workspaceDir: state.workspacePath || '',
-      workspace: workspacePatch,
+      workspace: state.workspacePath || '',
+      workspaceConfig: workspacePatch,
     });
     if (res?.aiSettings) {
       state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
@@ -1183,7 +1214,7 @@ export async function saveUiSettingsPatch(uiPatch = {}) {
   try {
     clearError();
     const res = await callMcpTool('app_save_settings', {
-      workspaceDir: state.workspacePath || '',
+      workspace: state.workspacePath || '',
       ui: uiPatch,
     });
     if (res?.uiState) {

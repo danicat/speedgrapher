@@ -1,6 +1,6 @@
 # `Speedgrapher` agent rules
 
-`Speedgrapher` pairs a side-pane Markdown editor (`open_speedgrapher`) with an MCP server (`fog`, `slop`, `vale`, `seo`) and three skills (`editor`, `readability`, `setup-ai`).
+`Speedgrapher` pairs a side-pane Markdown editor (`open_speedgrapher`) with an MCP server (`fog`, `slop`, `vale`, `seo`) and two skills (`editor`, `readability`).
 
 ## Workspace binding
 
@@ -24,4 +24,7 @@
 
 - **`editor`** (`skills/editor/SKILL.md`): Developmental editing, contrasting openings, structural cuts, reframing, format adaptation, and cold-reader `<!-- review -->` notes.
 - **`readability`** (`skills/readability/SKILL.md`): Sentence-level copyediting and advisory interpretation of `fog`, `slop`, `vale`, and `seo`.
-- **`setup-ai`** (`skills/setup-ai/SKILL.md`): Configure `${PLUGIN_DATA}/.env` (`0600`) via `speedgrapher setup auth` or Settings -> **Configure AI support** whenever local AI auth is missing or requested. Never ask for raw API keys in chat.
+
+## Credentials
+
+- Never ask the user to paste raw API keys into chat; direct AI setup or credential changes to **Configure AI support** (shown on first launch and reachable anytime via **Settings (`⌘,`)**).
