@@ -208,21 +208,19 @@ func TestHandleFog(t *testing.T) {
 
 	t.Run("Valid Path input with relative path and empty WorkspaceDir", func(t *testing.T) {
 		tempDir := t.TempDir()
-		filePath := filepath.Join(tempDir, "rel_test.txt")
+		subDir := filepath.Join(tempDir, "docs")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatalf("failed to create subdir: %v", err)
+		}
+		filePath := filepath.Join(subDir, "rel_test.txt")
 		content := "This is a test sentence in a file."
 		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
 			t.Fatalf("failed to write temp file: %v", err)
 		}
 
-		// Use relative path from current directory
-		cwd, err := os.Getwd()
-		if err != nil {
-			t.Fatalf("failed to get cwd: %v", err)
-		}
-		relPath, err := filepath.Rel(cwd, filePath)
-		if err != nil {
-			t.Fatalf("failed to get rel path: %v", err)
-		}
+		// Chdir into tempDir so the relative path never crosses Windows drive letters (C: vs D:).
+		t.Chdir(tempDir)
+		relPath := filepath.Join("docs", "rel_test.txt")
 
 		cfg := Config{}
 		params := FogParams{Path: relPath}

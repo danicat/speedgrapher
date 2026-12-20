@@ -1052,7 +1052,7 @@ func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat .env: %v", err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Errorf(".env mode = %o, want 0600", st.Mode().Perm())
 	}
 

@@ -199,6 +199,9 @@ func validateWorkspaceDir(rawWorkspace string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("workspace directory validation failed for %s: %w", norm, err)
 	}
+	if resolved, err := filepath.EvalSymlinks(canon); err == nil {
+		canon = filepath.Clean(resolved)
+	}
 	if isBlockedSystemPath(canon) || isBareHomePath(canon) {
 		return "", fmt.Errorf("access to protected system or home path is blocked: %s", canon)
 	}

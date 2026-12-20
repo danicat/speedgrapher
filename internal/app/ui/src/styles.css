@@ -114,7 +114,7 @@
   }
 }
 
-html[data-theme="light"] {
+:root[data-theme="light"] {
   --ui-surface: var(--color-background-primary, #ffffff);
   --ui-surface-container: var(--color-background-secondary, #f1f5f9);
   --ui-surface-high: color-mix(in oklab, var(--ui-surface) 95%, var(--ui-fg));
@@ -153,7 +153,7 @@ html[data-theme="light"] {
   --col-heat-bad: #dc2626;
 }
 
-html[data-theme="dark"] {
+:root[data-theme="dark"] {
   --ui-surface: var(--color-background-primary, #161b22);
   --ui-surface-container: var(--color-background-secondary, #0d1117);
   --ui-surface-high: color-mix(in oklab, var(--ui-surface) 95%, var(--ui-fg));
@@ -277,8 +277,8 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Base button reset inside the studio shell (exclude @layer kit controls) */
-.studio-shell button:not(.kit-btn):not(.kit-auth-tab) {
+/* Base button reset inside the studio shell (0,0,0 specificity via :where so component buttons win cleanly) */
+:where(.studio-shell button:not(.kit-btn):not(.kit-auth-tab)) {
   appearance: none;
   font-family: inherit;
   font-size: inherit;
@@ -291,7 +291,7 @@ body {
   cursor: pointer;
 }
 
-.studio-shell svg:not(.brand-logo-svg):not(.kit-icon) {
+:where(.studio-shell svg:not(.brand-logo-svg):not(.kit-icon)) {
   width: 15px;
   height: 15px;
   stroke: currentColor;
@@ -2032,49 +2032,70 @@ body {
  * Ambient Typography Lens Highlights (<mark class="lens-span">)
  * --------------------------------------------------------------------------- */
 
+/* Clean editorial link styling across Reader, Reviewer, and WYSIWYG Editor */
+.document-sheet a,
+.sg-prosemirror-doc a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  text-underline-offset: 2.5px;
+  text-decoration-thickness: 1.25px;
+  transition: color 0.12s ease, text-decoration-color 0.12s ease;
+}
+
+.document-sheet a:hover,
+.sg-prosemirror-doc a:hover {
+  text-decoration-color: var(--accent);
+}
+
+.document-sheet a code,
+.sg-prosemirror-doc a code {
+  color: inherit;
+}
+
 mark.lens-span,
 span.lens-span {
   background: transparent;
   color: inherit;
-  padding: 1px 2px;
+  padding: 0 2px;
   border-radius: 3px;
   cursor: pointer;
-  transition: background 0.12s;
+  transition: background 0.12s ease;
 }
 
 mark.lens-span[data-pillar="slop"],
 span.lens-span[data-pillar="slop"] {
-  text-decoration: underline wavy var(--col-slop);
+  text-decoration: underline wavy color-mix(in srgb, var(--col-slop) 80%, transparent);
   text-underline-offset: 3px;
-  background: color-mix(in srgb, var(--col-slop) 12%, transparent);
+  background: color-mix(in srgb, var(--col-slop) 8%, transparent);
 }
 
 mark.lens-span[data-pillar="slop"]:hover,
 span.lens-span[data-pillar="slop"]:hover {
-  background: color-mix(in srgb, var(--col-slop) 25%, transparent);
+  background: color-mix(in srgb, var(--col-slop) 17%, transparent);
 }
 
 mark.lens-span[data-pillar="vale"],
 span.lens-span[data-pillar="vale"] {
-  text-decoration: underline dashed var(--col-vale);
+  text-decoration: underline dashed color-mix(in srgb, var(--col-vale) 80%, transparent);
   text-underline-offset: 3px;
-  background: color-mix(in srgb, var(--col-vale) 12%, transparent);
+  background: color-mix(in srgb, var(--col-vale) 8%, transparent);
 }
 
 mark.lens-span[data-pillar="vale"]:hover,
 span.lens-span[data-pillar="vale"]:hover {
-  background: color-mix(in srgb, var(--col-vale) 25%, transparent);
+  background: color-mix(in srgb, var(--col-vale) 17%, transparent);
 }
 
 mark.lens-span[data-pillar="fog"],
 span.lens-span[data-pillar="fog"] {
-  border-bottom: 1.5px dotted var(--col-fog);
-  background: color-mix(in srgb, var(--col-fog) 12%, transparent);
+  border-bottom: 1.5px dotted color-mix(in srgb, var(--col-fog) 80%, transparent);
+  background: color-mix(in srgb, var(--col-fog) 8%, transparent);
 }
 
 mark.lens-span[data-pillar="fog"]:hover,
 span.lens-span[data-pillar="fog"]:hover {
-  background: color-mix(in srgb, var(--col-fog) 25%, transparent);
+  background: color-mix(in srgb, var(--col-fog) 17%, transparent);
 }
 
 /* ---------------------------------------------------------------------------
@@ -2083,11 +2104,12 @@ span.lens-span[data-pillar="fog"]:hover {
 
 .block-diff-card,
 .block-tournament-card {
-  margin: 6px 4px;
+  margin: 8px 4px;
   padding: 10px 12px;
   border-radius: 8px;
+  font-family: var(--sg-font-sans);
   background: var(--card-bg);
-  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--card-border-col));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--card-border-col));
 }
 
 .diff-card-header,
@@ -2098,9 +2120,11 @@ span.lens-span[data-pillar="fog"]:hover {
   gap: 8px;
   margin-bottom: 8px;
   flex-wrap: wrap;
+  font-family: var(--sg-font-sans);
 }
 
 .diff-source-badge {
+  font-family: var(--sg-font-sans);
   font-size: 11px;
   font-weight: 600;
   color: var(--accent);
@@ -2109,31 +2133,35 @@ span.lens-span[data-pillar="fog"]:hover {
 .diff-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-family: var(--sg-font-sans);
 }
 
 .diff-prose-body {
   font-family: var(--font-prose);
-  font-size: 14px;
-  line-height: 1.65;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--fg);
   white-space: pre-wrap;
 }
 
 del.diff-del,
 .diff-prose-body del {
-  background: color-mix(in srgb, var(--col-bad) 20%, transparent);
-  color: var(--col-bad);
+  background: color-mix(in srgb, var(--col-bad) 12%, transparent);
+  color: color-mix(in srgb, var(--col-bad) 85%, var(--fg));
   text-decoration: line-through;
-  padding: 0 2px;
+  text-decoration-thickness: 1.25px;
+  padding: 1px 3px;
   border-radius: 3px;
 }
 
 ins.diff-ins,
 .diff-prose-body ins {
-  background: color-mix(in srgb, var(--col-good) 20%, transparent);
-  color: var(--col-good);
+  background: color-mix(in srgb, var(--col-good) 13%, transparent);
+  color: color-mix(in srgb, var(--col-good) 85%, var(--fg));
   text-decoration: none;
-  padding: 0 2px;
+  padding: 1px 3px;
   border-radius: 3px;
   font-weight: 500;
 }
@@ -3445,17 +3473,40 @@ mark.flagged-context-mark[data-pillar="fog"] {
   opacity: 0.72;
 }
 
+.sg-prosemirror-doc > .sg-block-has-heatmap[data-heatmap="pristine"]::before {
+  background: var(--col-heat-pristine);
+  opacity: 0.45;
+}
+
+.sg-prosemirror-doc > .sg-block-has-heatmap[data-heatmap="clean"]::before,
 .sg-prosemirror-doc > .sg-block-has-heatmap[data-heatmap="good"]::before {
-  background: var(--col-good);
-  opacity: 0.35;
+  background: var(--col-heat-clean);
+  opacity: 0.48;
+}
+
+.sg-prosemirror-doc > .sg-block-has-heatmap[data-heatmap="mild"]::before {
+  background: var(--col-heat-mild);
+  opacity: 0.58;
+}
+
+.sg-prosemirror-doc > .sg-block-has-heatmap[data-heatmap="fair"]::before {
+  background: var(--col-heat-fair);
+  opacity: 0.68;
 }
 
 .sg-prosemirror-doc > .sg-block-has-heatmap[data-heatmap="warn"]::before {
-  background: var(--col-warn);
+  background: var(--col-heat-warn);
+  opacity: 0.78;
+}
+
+.sg-prosemirror-doc > .sg-block-has-heatmap[data-heatmap="high"]::before {
+  background: var(--col-heat-high);
+  opacity: 0.85;
 }
 
 .sg-prosemirror-doc > .sg-block-has-heatmap[data-heatmap="bad"]::before {
-  background: var(--col-bad);
+  background: var(--col-heat-bad);
+  opacity: 0.92;
 }
 
 /* Subtle Margin Review Comment Pill */
