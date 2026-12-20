@@ -15,6 +15,7 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -25,6 +26,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/danicat/mcp-app-kit/pathguard"
+	"github.com/danicat/mcp-app-kit/worktree"
 )
 
 // UIState stores persistent Layer 3 personal UI preferences in ${PLUGIN_DATA}/preferences.json.
@@ -47,32 +51,14 @@ type WorkspaceConfig struct {
 	Keyword       string `json:"keyword,omitempty"`
 }
 
-// AISettings represents effective Layer 1 (host env / ${PLUGIN_DATA}/.env / ADC) + Layer 2 (workspace model override) AI config.
-// Auth credentials are never persisted from the MCP App iframe.
-type AISettings struct {
-	AuthMode         string `json:"authMode"`
-	APIKey           string `json:"-"`
-	APIKeySource     string `json:"-"`
-	Project          string `json:"project"`
-	ProjectSource    string `json:"-"`
-	Location         string `json:"location"`
-	DefaultModel     string `json:"defaultModel"`
-	ModelOverride    string `json:"modelOverride,omitempty"`
-	Model            string `json:"model"`
-	ThinkingLevel    string `json:"thinkingLevel"`
-	EnvPath          string `json:"envPath"`
-	CredentialSource string `json:"credentialSource"`
-	ExplicitBackend  string `json:"-"` // "gemini_enterprise" | "gemini_api" | ""
-	DotEnvExists     bool   `json:"-"`
-}
-
 type baselineRecord struct {
 	Path            string `json:"path"`
 	BaselineContent string `json:"baselineContent"`
 	UpdatedAt       string `json:"updatedAt"`
 }
 
-// Store persists UI state, AI settings, and document baselines under DataDir.
+// Store persists Layer 2 workspace overrides, Layer 3 UI preferences, and document baselines under DataDir.
+// Layer 1 AI authentication credentials are owned by mcp-app-kit/auth.Store.
 type Store struct {
 	mu      sync.Mutex
 	dataDir string
@@ -88,7 +74,7 @@ func NewStore(dataDir string) (*Store, error) {
 		return nil, fmt.Errorf("failed to resolve data directory %q: %w", dataDir, err)
 	}
 	stateDir := filepath.Join(absDir, "studio-state")
-	if err := os.MkdirAll(stateDir, 0700); err != nil {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("failed to create state directory %q: %w", stateDir, err)
 	}
 	return &Store{dataDir: absDir}, nil
@@ -96,11 +82,6 @@ func NewStore(dataDir string) (*Store, error) {
 
 func (s *Store) stateDir() string {
 	return filepath.Join(s.dataDir, "studio-state")
-}
-
-// EnvFilePath returns the Layer 1 plugin credential file path (${PLUGIN_DATA}/.env).
-func (s *Store) EnvFilePath() string {
-	return filepath.Join(s.dataDir, ".env")
 }
 
 func (s *Store) preferencesPath() string {
@@ -112,11 +93,19 @@ func (s *Store) workspacesDir() string {
 }
 
 func (s *Store) workspaceConfigPath(workspaceDir string) string {
-	_, repoIdentity := detectGitWorktree(workspaceDir)
-	if repoIdentity == "" {
-		repoIdentity = filepath.Clean(strings.TrimSpace(workspaceDir))
+	info, err := worktree.Detect(context.Background(), strings.TrimSpace(workspaceDir))
+	repoKey := ""
+	if err == nil {
+		repoKey = worktree.RepoKey(info)
 	}
-	sum := sha256.Sum256([]byte(repoIdentity))
+	if repoKey == "" {
+		if canon, cErr := resolveSymlinksWithAncestor(workspaceDir); cErr == nil {
+			repoKey = canon
+		} else {
+			repoKey = filepath.Clean(strings.TrimSpace(workspaceDir))
+		}
+	}
+	sum := sha256.Sum256([]byte(repoKey))
 	return filepath.Join(s.workspacesDir(), hex.EncodeToString(sum[:16])+".json")
 }
 
@@ -195,165 +184,7 @@ func (s *Store) saveUIStateLocked(st UIState) error {
 	if err != nil {
 		return err
 	}
-	return writeFile0600Atomic(s.preferencesPath(), append(data, '\n'))
-}
-
-func parseDotEnv(raw string) map[string]string {
-	values := make(map[string]string)
-	for _, line := range strings.Split(raw, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if strings.HasPrefix(trimmed, "export ") {
-			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "export "))
-		}
-		k, v, ok := strings.Cut(trimmed, "=")
-		if !ok {
-			continue
-		}
-		key := strings.TrimSpace(k)
-		if key == "" {
-			continue
-		}
-		val := strings.TrimSpace(v)
-		if len(val) >= 2 {
-			if (val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'') {
-				val = val[1 : len(val)-1]
-			}
-		}
-		values[key] = val
-	}
-	return values
-}
-
-// InitDotEnvTemplate creates ${PLUGIN_DATA}/.env (mode 0600) with a documented template if absent.
-func (s *Store) InitDotEnvTemplate() (string, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	envPath := s.EnvFilePath()
-	if _, err := os.Stat(envPath); err == nil {
-		return envPath, false, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return envPath, false, err
-	}
-	tmpl := strings.Join([]string{
-		"# Speedgrapher AI credentials (mode 0600)",
-		"#",
-		"# Option 1: Gemini Developer API (API key)",
-		"# GOOGLE_GENAI_USE_ENTERPRISE=false",
-		"# GEMINI_API_KEY=",
-		"#",
-		"# Option 2: Gemini Enterprise / Vertex AI (gcloud Application Default Credentials)",
-		"# GOOGLE_GENAI_USE_ENTERPRISE=true",
-		"# GOOGLE_CLOUD_PROJECT=",
-		"# GOOGLE_CLOUD_LOCATION=global",
-		"",
-	}, "\n")
-	if err := writeFile0600Atomic(envPath, []byte(tmpl)); err != nil {
-		return envPath, false, err
-	}
-	return envPath, true, nil
-}
-
-func (s *Store) writeDotEnvLocked(kvPairs [][2]string) error {
-	existing := s.loadDotEnvLocked()
-	lines := make([]string, 0, len(kvPairs)+4)
-	lines = append(lines, "# Speedgrapher AI credentials (mode 0600)")
-	for _, kv := range kvPairs {
-		lines = append(lines, fmt.Sprintf("%s=%s", kv[0], kv[1]))
-	}
-	for _, extraKey := range []string{"SPEEDGRAPHER_GEMINI_MODEL", "SPEEDGRAPHER_THINKING_LEVEL"} {
-		if v := strings.TrimSpace(existing[extraKey]); v != "" {
-			lines = append(lines, fmt.Sprintf("%s=%s", extraKey, v))
-		}
-	}
-	lines = append(lines, "")
-	return writeFile0600Atomic(s.EnvFilePath(), []byte(strings.Join(lines, "\n")))
-}
-
-// WriteEnterpriseDotEnv writes Gemini Enterprise / Vertex AI config to ${PLUGIN_DATA}/.env (mode 0600).
-func (s *Store) WriteEnterpriseDotEnv(project, location string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	proj := strings.TrimSpace(project)
-	if proj == "" {
-		return fmt.Errorf("Google Cloud project ID is required")
-	}
-	loc := firstNonEmpty(strings.TrimSpace(location), defaultVertexLocation)
-	if !vertexLocationRe.MatchString(loc) {
-		return fmt.Errorf("invalid Google Cloud location %q (expected 'global' or a region like 'us-central1')", loc)
-	}
-	return s.writeDotEnvLocked([][2]string{
-		{"GOOGLE_GENAI_USE_ENTERPRISE", "true"},
-		{"GOOGLE_CLOUD_PROJECT", proj},
-		{"GOOGLE_CLOUD_LOCATION", loc},
-	})
-}
-
-// WriteAPIKeyDotEnv writes Gemini Developer API key config to ${PLUGIN_DATA}/.env (mode 0600).
-// Used by the native CLI (`speedgrapher setup auth`).
-func (s *Store) WriteAPIKeyDotEnv(keyName, apiKey string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := strings.TrimSpace(apiKey)
-	if key == "" {
-		return fmt.Errorf("API key cannot be empty")
-	}
-	varName := strings.ToUpper(strings.TrimSpace(keyName))
-	if varName != "GEMINI_API_KEY" && varName != "GOOGLE_API_KEY" {
-		return fmt.Errorf("unsupported secret key %q (expected GEMINI_API_KEY or GOOGLE_API_KEY)", keyName)
-	}
-	return s.writeDotEnvLocked([][2]string{
-		{"GOOGLE_GENAI_USE_ENTERPRISE", "false"},
-		{varName, key},
-	})
-}
-
-func writeFile0600Atomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".sg-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
-}
-
-func (s *Store) loadDotEnvLocked() map[string]string {
-	data, err := os.ReadFile(s.EnvFilePath())
-	if err != nil {
-		return nil
-	}
-	return parseDotEnv(string(data))
+	return pathguard.WriteFileAtomic(s.preferencesPath(), append(data, '\n'), 0o600)
 }
 
 // LoadWorkspaceConfig reads Layer 2 per-workspace overrides for workspaceDir.
@@ -403,84 +234,7 @@ func (s *Store) SaveWorkspaceConfig(workspaceDir string, cfg WorkspaceConfig) er
 	if err != nil {
 		return err
 	}
-	return writeFile0600Atomic(s.workspaceConfigPath(ws), append(data, '\n'))
-}
-
-// LoadAISettings reads Layer 1 host environment/ADC config without a workspace override.
-func (s *Store) LoadAISettings() (AISettings, error) {
-	return s.LoadAISettingsForWorkspace("")
-}
-
-// LoadAISettingsForWorkspace resolves Layer 1 (${PLUGIN_DATA}/.env as single source of truth when present,
-// otherwise process env) + Layer 2 per-repo model override.
-func (s *Store) LoadAISettingsForWorkspace(workspaceDir string) (AISettings, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	dotEnv := s.loadDotEnvLocked()
-	dotEnvExists := dotEnv != nil
-	envPath := s.EnvFilePath()
-	lookup := func(keys ...string) (string, string) {
-		if dotEnvExists {
-			for _, k := range keys {
-				if v := strings.TrimSpace(dotEnv[k]); v != "" {
-					return v, envPath
-				}
-			}
-			return "", ""
-		}
-		for _, k := range keys {
-			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-				return v, "process env"
-			}
-		}
-		return "", ""
-	}
-
-	envAPIKey, apiKeySource := lookup("GEMINI_API_KEY", "GOOGLE_API_KEY")
-	envProject, projectSource := lookup("GOOGLE_CLOUD_PROJECT", "GCP_PROJECT")
-	envLocation, _ := lookup("GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_REGION")
-	envLocation = firstNonEmpty(envLocation, defaultVertexLocation)
-	envModel, _ := lookup("SPEEDGRAPHER_GEMINI_MODEL")
-	envModel = firstNonEmpty(envModel, defaultGeminiModel)
-	envThinkingRaw, _ := lookup("SPEEDGRAPHER_THINKING_LEVEL")
-	envThinking := normalizeThinkingLevel(firstNonEmpty(envThinkingRaw, defaultThinkingLevel))
-	enterpriseRaw, _ := lookup("GOOGLE_GENAI_USE_ENTERPRISE", "GOOGLE_GENAI_USE_VERTEXAI")
-	explicitBackend := ""
-	authMode := "vertex"
-	switch strings.ToLower(strings.TrimSpace(enterpriseRaw)) {
-	case "true", "1":
-		explicitBackend = "gemini_enterprise"
-		authMode = "vertex"
-	case "false", "0":
-		explicitBackend = "gemini_api"
-		authMode = "apikey"
-	default:
-		if envAPIKey != "" && envProject == "" {
-			authMode = "apikey"
-		}
-	}
-
-	wsCfg, _ := s.loadWorkspaceConfigLocked(workspaceDir)
-	modelOverride := strings.TrimSpace(wsCfg.ModelOverride)
-	effectiveModel := firstNonEmpty(modelOverride, envModel, defaultGeminiModel)
-	effectiveThinking := normalizeThinkingLevel(firstNonEmpty(wsCfg.ThinkingLevel, envThinking, defaultThinkingLevel))
-
-	return AISettings{
-		AuthMode:        authMode,
-		APIKey:          envAPIKey,
-		APIKeySource:    apiKeySource,
-		Project:         envProject,
-		ProjectSource:   projectSource,
-		Location:        envLocation,
-		DefaultModel:    envModel,
-		ModelOverride:   modelOverride,
-		Model:           effectiveModel,
-		ThinkingLevel:   effectiveThinking,
-		EnvPath:         envPath,
-		ExplicitBackend: explicitBackend,
-		DotEnvExists:    dotEnvExists,
-	}, nil
+	return pathguard.WriteFileAtomic(s.workspaceConfigPath(ws), append(data, '\n'), 0o600)
 }
 
 // ReadBaseline returns the last known baseline content for canonicalPath, if any.
@@ -516,7 +270,7 @@ func (s *Store) WriteBaseline(canonicalPath, content string) error {
 	if err != nil {
 		return err
 	}
-	return writeFile0600Atomic(s.baselineFilePath(canonicalPath), append(data, '\n'))
+	return pathguard.WriteFileAtomic(s.baselineFilePath(canonicalPath), append(data, '\n'), 0o600)
 }
 
 func getStringField(m map[string]any, key string) string {

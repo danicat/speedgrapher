@@ -91,6 +91,9 @@ func TestRun_SuccessCases(t *testing.T) {
 }
 
 func TestRun_Audit(t *testing.T) {
+	if repoRoot, err := filepath.Abs(filepath.Join("..", "..")); err == nil {
+		t.Setenv("SPEEDGRAPHER_PLUGIN_ROOT", repoRoot)
+	}
 	origVale := valeBinOverride
 	valeBinOverride = createFakeVale(t)
 	defer func() { valeBinOverride = origVale }()

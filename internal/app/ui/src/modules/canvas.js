@@ -225,29 +225,6 @@ export function performRedo() {
   restoreHistorySnapshot(next, 'Redo');
 }
 
-export function renderUnboundState() {
-  const canMsg = hasMessageCapability();
-  const actionsEl = document.getElementById('unbound-actions');
-  const connectBtn = document.getElementById('btn-connect-workspace');
-  const noChatEl = document.getElementById('unbound-no-chat-msg');
-  const statusEl = document.getElementById('unbound-status-msg');
-
-  setHidden(actionsEl, !canMsg);
-  setHidden(noChatEl, canMsg);
-
-  if (connectBtn) {
-    connectBtn.disabled = Boolean(state.connectingWorkspace);
-    connectBtn.textContent = state.connectingWorkspace ? 'Connecting…' : 'Connect Workspace';
-  }
-
-  if (statusEl) {
-    const msg = String(state.bindStatusText || '').trim();
-    statusEl.textContent = msg;
-    statusEl.classList.toggle('is-error', Boolean(state.bindStatusIsError));
-    setHidden(statusEl, !msg);
-  }
-}
-
 export function renderEmptyState() {
   const subtitleEl = document.getElementById('empty-state-subtitle');
   if (subtitleEl) {
@@ -327,7 +304,6 @@ export function renderCanvas(options = {}) {
     setHidden('editor-image-popover', true);
     if (rawWrapEl) setHidden(rawWrapEl, true);
     setHidden('sheet-footer', true);
-    renderUnboundState();
     return;
   }
 

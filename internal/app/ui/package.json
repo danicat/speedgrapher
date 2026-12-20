@@ -1,13 +1,15 @@
 {
   "name": "speedgrapher-mcp-app",
-  "version": "0.18.0",
+  "version": "0.18.1",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "smoke": "node -e \"import('@danicat/mcp-app-kit-ui/smoke').then(async ({ runSmokeChecks }) => { const r = await runSmokeChecks('./dist/index.html', { requireSettingsDialog: true }); console.log(JSON.stringify({ ok: r.ok, byteSize: r.audit.byteSize, issues: r.audit.issues, browser: r.browser }, null, 2)); if (!r.ok || !r.audit.ok) process.exit(1); })\""
   },
   "dependencies": {
+    "@danicat/mcp-app-kit-ui": "https://github.com/danicat/mcp-app-kit/releases/download/v0.1.1/mcp-app-kit-ui-0.1.1.tgz",
     "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@tiptap/core": "^3.35.1",
     "@tiptap/extension-link": "^3.35.1",

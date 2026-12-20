@@ -23,12 +23,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
-	"syscall"
 
+	"github.com/danicat/mcp-app-kit/stdio"
 	"github.com/danicat/speedgrapher/internal/app"
 	"github.com/danicat/speedgrapher/internal/audit"
 	"github.com/danicat/speedgrapher/internal/tools/fog"
@@ -114,25 +113,12 @@ const usageText = `Usage:
   speedgrapher version                                         Print version
 `
 
-type exitCodeError struct {
-	code int
-	err  error
-}
-
-func (e *exitCodeError) Error() string {
-	return e.err.Error()
-}
-
-func (e *exitCodeError) Unwrap() error {
-	return e.err
-}
-
 func main() {
 	os.Exit(runMain())
 }
 
 func runMain() int {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := stdio.SignalContext(context.Background())
 	defer stop()
 
 	err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
@@ -141,10 +127,6 @@ func runMain() int {
 			return 0
 		}
 		fmt.Fprintln(os.Stderr, err)
-		var ec *exitCodeError
-		if errors.As(err, &ec) && ec.code != 0 {
-			return ec.code
-		}
 		return 1
 	}
 	return 0
@@ -191,7 +173,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "audit":
 		return runAudit(ctx, args[1:], stdin, stdout)
 	case "setup":
-		return runSetup(args[1:], stdin, stdout, stderr)
+		return runSetup(ctx, args[1:], stdout, stderr)
 	case "call":
 		return runCall(ctx, args[1:], stdin, stdout)
 	default:
@@ -236,12 +218,16 @@ func newSpeedgrapherMCPServer(workspaceDir, valeBin string, opts ...mcpServerOpt
 	seo.Register(server, seo.Config{WorkspaceDir: workspaceDir})
 	vale.Register(server, vale.Config{WorkspaceDir: workspaceDir, ValeBinPath: valeBin})
 
+	dataDir, err := resolvePluginDataDir(cfgOpts.dataDir)
+	if err != nil {
+		return nil, err
+	}
 	pluginRoot := strings.TrimSpace(cfgOpts.pluginRoot)
 	if pluginRoot == "" {
 		pluginRoot = strings.TrimSpace(os.Getenv("SPEEDGRAPHER_PLUGIN_ROOT"))
 	}
 	if err := app.Register(server, app.Config{
-		DataDir:      cfgOpts.dataDir,
+		DataDir:      dataDir,
 		WorkspaceDir: workspaceDir,
 		PluginRoot:   pluginRoot,
 		ValeBinPath:  valeBin,

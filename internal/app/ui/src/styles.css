@@ -194,20 +194,26 @@ html[data-theme="dark"] {
 
 /* Manual theme override: decouple from inline host --color-* variables */
 html[data-theme-source="user"][data-theme="light"] {
+  --ui-bg: #ffffff;
   --ui-surface: #ffffff;
   --ui-surface-container: #f1f5f9;
   --ui-surface-high: #e2e8f0;
   --ui-surface-lowest: color-mix(in oklab, #f1f5f9 85%, #ffffff);
   --ui-surface-highest: color-mix(in oklab, #ffffff 92%, #0f172a);
+  --ui-surface-subtle: #f1f5f9;
   --ui-tooltip-bg: #18181b;
   --ui-tooltip-fg: #f8fafc;
   --ui-tooltip-border: #3f3f46;
   --ui-tooltip-kbd-bg: #27272a;
   --ui-tooltip-kbd-fg: #e4e4e7;
   --ui-tooltip-kbd-border: #52525b;
+  --ui-text: #0f172a;
+  --ui-text-secondary: #1e293b;
   --ui-fg: #0f172a;
   --ui-fg-secondary: #1e293b;
   --ui-fg-muted: #475569;
+  --ui-border: #cbd5e1;
+  --ui-border-subtle: #e2e8f0;
   --ui-accent: #2563eb;
   --ui-on-accent: #ffffff;
   --ui-outline-subtle: #cbd5e1;
@@ -217,20 +223,26 @@ html[data-theme-source="user"][data-theme="light"] {
 }
 
 html[data-theme-source="user"][data-theme="dark"] {
+  --ui-bg: #111318;
   --ui-surface: #161b22;
   --ui-surface-container: #0d1117;
   --ui-surface-high: #21262d;
   --ui-surface-lowest: color-mix(in oklab, #0d1117 85%, #161b22);
   --ui-surface-highest: color-mix(in oklab, #161b22 92%, #f0f6fc);
+  --ui-surface-subtle: #0d1117;
   --ui-tooltip-bg: #f8fafc;
   --ui-tooltip-fg: #0f172a;
   --ui-tooltip-border: #cbd5e1;
   --ui-tooltip-kbd-bg: #e2e8f0;
   --ui-tooltip-kbd-fg: #0f172a;
   --ui-tooltip-kbd-border: #94a3b8;
+  --ui-text: #f0f6fc;
+  --ui-text-secondary: #e6edf3;
   --ui-fg: #f0f6fc;
   --ui-fg-secondary: #e6edf3;
   --ui-fg-muted: #9ca3af;
+  --ui-border: #30363d;
+  --ui-border-subtle: #27303f;
   --ui-accent: #58a6ff;
   --ui-on-accent: #0d1117;
   --ui-outline-subtle: #30363d;
@@ -265,8 +277,8 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Base button reset inside the studio shell */
-.studio-shell button {
+/* Base button reset inside the studio shell (exclude @layer kit controls) */
+.studio-shell button:not(.kit-btn):not(.kit-auth-tab) {
   appearance: none;
   font-family: inherit;
   font-size: inherit;
@@ -279,7 +291,7 @@ body {
   cursor: pointer;
 }
 
-.studio-shell svg:not(.brand-logo-svg) {
+.studio-shell svg:not(.brand-logo-svg):not(.kit-icon) {
   width: 15px;
   height: 15px;
   stroke: currentColor;
@@ -4625,18 +4637,6 @@ dialog.settings-dialog::backdrop {
   color: var(--ui-fg-secondary);
 }
 
-.unbound-note {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--ui-fg-muted);
-  max-width: 300px;
-  line-height: 1.45;
-}
-
-.unbound-note.is-error {
-  color: var(--ui-danger);
-}
-
 .settings-remediation {
   margin: 0;
   padding: 8px 10px;
@@ -4857,175 +4857,16 @@ dialog.settings-dialog::backdrop {
 
 
 
-/* 2-Tab Configure AI Support First-Launch Gate */
+/* 2-Tab Configure AI Support overlay host (inner UI styled by @danicat/mcp-app-kit-ui/auth-setup.css) */
 .ai-setup-gate {
   position: absolute;
   inset: 0;
   z-index: 85;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: var(--ui-surface-lowest);
   overflow-y: auto;
+  background: var(--ui-bg);
 }
 
 .ai-setup-gate.hidden,
 .ai-setup-gate[hidden] {
   display: none;
-}
-
-.ai-setup-screen {
-  width: min(460px, 100%);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 18px;
-  border-radius: 14px;
-  background: var(--ui-surface-highest);
-  border: 1px solid var(--ui-outline-subtle);
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
-}
-
-.ai-setup-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.ai-setup-head-text {
-  min-width: 0;
-  flex: 1;
-}
-
-.ai-setup-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--ui-fg);
-  line-height: 1.3;
-}
-
-.ai-setup-subtitle {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--ui-fg-muted);
-  line-height: 1.45;
-}
-
-.ai-setup-tabs {
-  display: flex;
-  gap: 6px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--ui-surface);
-  border: 1px solid var(--ui-outline-subtle);
-}
-
-.studio-shell button.ai-setup-tab {
-  flex: 1;
-  padding: 7px 10px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--ui-fg-muted);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.25;
-  cursor: pointer;
-}
-
-.studio-shell button.ai-setup-tab.active {
-  background: var(--ui-tonal-bg);
-  color: var(--ui-tonal-fg);
-}
-
-.ai-setup-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.settings-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.settings-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ui-fg-secondary);
-}
-
-.ai-setup-path-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.ai-setup-path-row .settings-ro-path {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ai-setup-snippet {
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--ui-surface);
-  border: 1px solid var(--ui-outline-subtle);
-  color: var(--ui-fg);
-  font-family: var(--ui-font-mono);
-  font-size: 11.5px;
-  line-height: 1.45;
-  overflow-x: auto;
-}
-
-.ai-setup-status {
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  font-size: 12px;
-  line-height: 1.4;
-  background: var(--ui-surface);
-  border: 1px solid var(--ui-outline-subtle);
-  color: var(--ui-fg);
-}
-
-.ai-setup-status[data-tone='ok'] {
-  border-color: var(--ui-success);
-  color: var(--ui-success);
-}
-
-.ai-setup-status[data-tone='error'] {
-  border-color: var(--ui-danger);
-  color: var(--ui-danger);
-}
-
-.ai-setup-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding-top: 2px;
-}
-
-@container (max-width: 600px) {
-  .ai-setup-gate {
-    padding: 10px;
-    align-items: flex-start;
-  }
-
-  .ai-setup-screen {
-    padding: 14px;
-    border-radius: 12px;
-  }
-
-  .ai-setup-path-row {
-    flex-wrap: wrap;
-  }
 }

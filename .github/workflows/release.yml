@@ -25,64 +25,8 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: 'go.mod'
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: 'internal/app/ui/package-lock.json'
-
-      - name: Build MCP App UI
-        run: cd internal/app/ui && npm ci && npm run build
-
-      - name: Install Vale and link plugin config for tests
-        run: |
-          go install github.com/vale-cli/vale/v3/cmd/vale@latest
-          mkdir -p "${HOME}/.gemini/config/plugins"
-          ln -sfn "${GITHUB_WORKSPACE}" "${HOME}/.gemini/config/plugins/speedgrapher"
-
-      - name: Run launcher & wire tests
-        run: |
-          node --test bin/launch.test.mjs
-          node --test internal/app/ui/src/modules/wire.test.mjs
-
-      - name: Run Go vet & tests
-        run: go vet ./... && go test ./...
-
-      - name: Cross-compile release binaries and checksums
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          mkdir -p release-assets
-          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
-            GOOS="${target%/*}"
-            GOARCH="${target#*/}"
-            EXT=""
-            if [ "${GOOS}" = "windows" ]; then EXT=".exe"; fi
-            OUT="release-assets/speedgrapher-${GOOS}-${GOARCH}${EXT}"
-            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go build \
-              -ldflags "-s -w -X main.version=${VERSION}" \
-              -o "${OUT}" ./cmd/speedgrapher
-          done
-          (cd release-assets && sha256sum speedgrapher-* > checksums.txt)
-
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "${GITHUB_REF_NAME}" release-assets/* \
-            --title "Speedgrapher ${GITHUB_REF_NAME}" \
-            --generate-notes
+    uses: danicat/mcp-app-kit/.github/workflows/release-go.yml@v0.1.1
+    with:
+      cmd-path: './cmd/speedgrapher'
+      ui-dir: 'internal/app/ui'
+      required-files: 'plugin.json,mcp_config.json,rules/AGENTS.md,skills/editor/SKILL.md,skills/readability/SKILL.md,assets/logo.svg,.vale.ini,bin/launch.mjs'

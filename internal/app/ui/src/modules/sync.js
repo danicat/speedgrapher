@@ -336,7 +336,7 @@ export async function createNewDocument(rawFilename, rawDir = '', options = {}) 
 export async function toggleFileBrowserPopover(forceOpen = undefined) {
   if (state.needsWorkspace || !state.workspacePath) {
     closeFileBrowserPopover();
-    document.getElementById('btn-connect-workspace')?.focus();
+    document.querySelector('#canvas-unbound button')?.focus();
     return;
   }
   const next = typeof forceOpen === 'boolean' ? forceOpen : !fileBrowserState.open;

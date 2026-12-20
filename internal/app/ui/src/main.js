@@ -14,13 +14,21 @@
  * limitations under the License.
  */
 
+import '@danicat/mcp-app-kit-ui/tokens.css';
+import '@danicat/mcp-app-kit-ui/primitives.css';
+import '@danicat/mcp-app-kit-ui/auth-setup.css';
 import './styles.css';
+import { App } from '@modelcontextprotocol/ext-apps';
 import {
-  App,
-  applyDocumentTheme,
-  applyHostFonts,
-  applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
+  applyTheme as applyKitTheme,
+  connectAndBindTheme,
+} from '@danicat/mcp-app-kit-ui/theme';
+import {
+  AuthSetupController,
+  createConfigureAISupportView,
+} from '@danicat/mcp-app-kit-ui/auth-setup';
+import { createConnectWorkspaceView } from '@danicat/mcp-app-kit-ui/bind';
+import { attachDialogLightDismissFallback } from '@danicat/mcp-app-kit-ui/settings-dialog';
 import {
   state,
   runtime,
@@ -69,8 +77,8 @@ import {
   closeAISetupView,
   syncAISetupGateVisibility,
   applyAuthSettingsPayload,
-  setAISetupTab,
-  setAISetupStatus,
+  setAuthSetupController,
+  toAuthStatusSnapshot,
 } from './modules/popovers.js';
 import { openCommentPopoverForBlock, closeCommentPopover } from './modules/comments.js';
 import {
@@ -143,6 +151,8 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 
 let openSequence = 0;
+let authSetupController = null;
+let connectWorkspaceView = null;
 
 function syncDisplayModeButton() {
   const btn = document.getElementById('btn-display-mode');
@@ -164,20 +174,15 @@ function applyHostCapabilities(caps) {
     updateModelContext: Boolean(caps?.updateModelContext),
     openLinks: Boolean(caps?.openLinks),
   };
+  connectWorkspaceView?.setCanSendMessage(hasMessageCapability());
   updateFilePickerLabel();
   updateHeaderTelemetry();
   renderAgentDock();
   renderCanvas();
 }
 
-function applyHostContext(ctx) {
+function handleHostContextChange(ctx) {
   if (!ctx || typeof ctx !== 'object') return;
-  if (ctx.styles?.variables) {
-    applyHostStyleVariables(ctx.styles.variables);
-  }
-  if (ctx.styles?.css?.fonts) {
-    applyHostFonts(ctx.styles.css.fonts);
-  }
   if (typeof ctx.locale === 'string' && ctx.locale) {
     state.hostLocale = ctx.locale;
   }
@@ -197,8 +202,11 @@ function applyHostContext(ctx) {
       ? ctx.theme
       : detectIdeThemeMode();
   state.hostTheme = detectedHostTheme;
-  if (!state.userToggledTheme) {
-    applyDocumentTheme(detectedHostTheme);
+  if (state.userToggledTheme) {
+    applyKitTheme(state.themeMode);
+    applyThemeMode(state.themeMode, 'user');
+  } else {
+    applyKitTheme(detectedHostTheme);
     applyThemeMode(detectedHostTheme, 'host');
   }
 }
@@ -214,16 +222,6 @@ function renderToolInputLoading(payload) {
   }
 }
 
-function cancelWorkspaceBindWait() {
-  if (runtime.bindAbortController) {
-    runtime.bindAbortController.abort(new DOMException('Workspace bound', 'AbortError'));
-    runtime.bindAbortController = null;
-  }
-  state.connectingWorkspace = false;
-  state.bindStatusText = '';
-  state.bindStatusIsError = false;
-}
-
 function applyWorktreeInfo(wt) {
   if (wt && typeof wt === 'object') {
     state.worktree = {
@@ -234,83 +232,120 @@ function applyWorktreeInfo(wt) {
   }
 }
 
-function generateBindToken() {
-  const bytes = new Uint8Array(24);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-async function handleConnectWorkspaceClick() {
-  if (state.connectingWorkspace) return;
-  if (!hasMessageCapability()) {
-    state.bindStatusText = 'Chat messaging is unavailable here. Ask the agent in chat to open your project in Speedgrapher.';
-    state.bindStatusIsError = true;
-    renderCanvas();
-    return;
-  }
-
-  clearError();
-  const bindToken = generateBindToken();
-  const controller = new AbortController();
-  runtime.bindAbortController = controller;
-  state.connectingWorkspace = true;
-  state.bindStatusText = 'Waiting for the coding agent to connect this workspace…';
-  state.bindStatusIsError = false;
-  renderCanvas();
-
-  try {
-    const envelope = [
-      '[Speedgrapher · Connect Workspace]',
-      "Please connect Speedgrapher to this conversation's active workspace.",
-      `Context: bind_token=${bindToken}`,
-    ].join('\n');
-    await sendMessageToChat(envelope);
-
-    const maxBursts = 4;
-    for (let attempt = 0; attempt < maxBursts; attempt++) {
-      if (controller.signal.aborted || (!state.needsWorkspace && state.workspacePath)) {
-        return;
-      }
+function mountConnectWorkspaceView() {
+  const host = document.getElementById('canvas-unbound');
+  if (!host) return;
+  host.innerHTML = '';
+  connectWorkspaceView = createConnectWorkspaceView({
+    appName: 'Speedgrapher',
+    entrypointTool: 'open_speedgrapher',
+    canSendMessage: hasMessageCapability(),
+    sendMessage: (text) => sendMessageToChat(text),
+    callWaitTool: async ({ bind_token, timeout_ms }, signal) => {
       const res = await callMcpTool(
         'app_wait_workspace_bind',
-        { bind_token: bindToken, timeout_ms: 12000 },
-        { timeoutMs: 18000, signal: controller.signal }
+        { bind_token, timeout_ms },
+        { timeoutMs: timeout_ms + 6000, signal }
       );
-      if (controller.signal.aborted || (!state.needsWorkspace && state.workspacePath)) {
-        return;
-      }
       if (res?.bound && res?.workspaceDir) {
-        cancelWorkspaceBindWait();
-        state.workspacePath = res.workspaceDir;
-        state.needsWorkspace = false;
-        applyWorktreeInfo(res.worktree);
-        if (res.state && typeof res.state === 'object') {
-          applyAppStateResponse(res.state);
-        } else {
-          await loadInitialAppState();
-        }
-        return;
+        return {
+          status: 'bound',
+          payload: {
+            workspace: res.workspaceDir,
+            worktree: res.worktree,
+            state: res.state,
+          },
+        };
       }
-    }
+      return { status: 'pending' };
+    },
+    onBound: async (payload) => {
+      const ws = String(payload?.workspace || '').trim();
+      if (!ws) return;
+      if (!state.needsWorkspace && state.workspacePath === ws) return;
+      clearError();
+      state.workspacePath = ws;
+      state.needsWorkspace = false;
+      applyWorktreeInfo(payload.worktree);
+      if (payload.state && typeof payload.state === 'object') {
+        applyAppStateResponse(payload.state);
+      } else {
+        await loadInitialAppState();
+      }
+    },
+  });
+  host.appendChild(connectWorkspaceView.element);
+}
 
-    if (!controller.signal.aborted && (state.needsWorkspace || !state.workspacePath)) {
-      state.connectingWorkspace = false;
-      runtime.bindAbortController = null;
-      state.bindStatusText =
-        'Workspace connection timed out. Click Connect Workspace to retry, or open the Speedgrapher card in chat.';
-      state.bindStatusIsError = true;
-      renderCanvas();
-    }
-  } catch (err) {
-    if (err?.isCanceled || err?.name === 'AbortError' || controller.signal.aborted) {
-      return;
-    }
-    state.connectingWorkspace = false;
-    runtime.bindAbortController = null;
-    state.bindStatusText = `Could not connect workspace: ${err.message}. Click Connect Workspace to retry.`;
-    state.bindStatusIsError = true;
-    renderCanvas();
-  }
+function mountAISetupGate() {
+  const gateHost = document.getElementById('ai-setup-gate');
+  if (!gateHost) return;
+  gateHost.innerHTML = '';
+
+  authSetupController = new AuthSetupController({
+    status: toAuthStatusSnapshot(),
+    open: false,
+    allowDismiss: false,
+    bridge: {
+      async configureEnterpriseAuth({ project, location }) {
+        const res = await callMcpTool('app_configure_enterprise_auth', { project, location });
+        applyAuthSettingsPayload(res);
+        state.aiStateLoaded = true;
+        renderSettingsPopover();
+        updateHeaderTelemetry();
+        return { status: toAuthStatusSnapshot(res) };
+      },
+      async refreshAuth({ expected_backend }, currentStatus) {
+        try {
+          const res = await callMcpTool(
+            'app_refresh_auth',
+            { expected_backend },
+            { timeoutMs: 20_000 }
+          );
+          applyAuthSettingsPayload(res);
+          state.aiStateLoaded = true;
+          renderSettingsPopover();
+          updateHeaderTelemetry();
+          return { ok: true, status: toAuthStatusSnapshot(res) };
+        } catch (err) {
+          return {
+            ok: false,
+            status: currentStatus,
+            message: err?.message || 'Authentication check failed.',
+          };
+        }
+      },
+    },
+    onContinue: () => {
+      state.authSetupOpen = false;
+      setHidden(gateHost, true);
+      renderSettingsPopover();
+      updateHeaderTelemetry();
+      if (state.pendingTournamentBlockId && state.aiSettings?.configured) {
+        const pendingId = state.pendingTournamentBlockId;
+        state.pendingTournamentBlockId = null;
+        launchVariantTournamentForBlock(pendingId);
+      }
+    },
+    onDismiss: () => {
+      state.authSetupOpen = false;
+      setHidden(gateHost, true);
+    },
+    onStateChange: (snap) => {
+      state.authSetupOpen = snap.authSetupOpen;
+      setHidden(gateHost, !snap.authSetupOpen);
+    },
+  });
+
+  setAuthSetupController(authSetupController);
+  const view = createConfigureAISupportView({
+    controller: authSetupController,
+    copyText: async (text) => {
+      await navigator.clipboard.writeText(text);
+      showStudioToast('Copied credentials path');
+    },
+  });
+  gateHost.appendChild(view.element);
 }
 
 async function applyToolPayload(payload, options = {}) {
@@ -324,9 +359,9 @@ async function applyToolPayload(payload, options = {}) {
   const wasUnbound = state.needsWorkspace || !state.workspacePath;
 
   if (incomingWs) {
-    cancelWorkspaceBindWait();
     state.workspacePath = incomingWs;
     state.needsWorkspace = false;
+    connectWorkspaceView?.notifyExternalBound({ workspace: incomingWs });
   } else if (payload.needsWorkspace === true && !state.workspacePath) {
     state.needsWorkspace = true;
   }
@@ -397,9 +432,9 @@ function applyAppStateResponse(res) {
     }
   }
   if (res.workspaceDir) {
-    cancelWorkspaceBindWait();
     state.workspacePath = res.workspaceDir;
     state.needsWorkspace = false;
+    connectWorkspaceView?.notifyExternalBound({ workspace: res.workspaceDir });
   } else if (res.needsWorkspace === true && !state.workspacePath) {
     state.needsWorkspace = true;
   }
@@ -429,11 +464,11 @@ function applyAppStateResponse(res) {
   if ((ui.themeMode === 'dark' || ui.themeMode === 'light') && !state.userToggledTheme) {
     if (ui.themeMode !== state.hostTheme) {
       state.userToggledTheme = true;
-      applyDocumentTheme(ui.themeMode);
+      applyKitTheme(ui.themeMode);
       applyThemeMode(ui.themeMode, 'user');
     } else {
       state.userToggledTheme = false;
-      applyDocumentTheme(state.hostTheme);
+      applyKitTheme(state.hostTheme);
       applyThemeMode(state.hostTheme, 'host');
     }
   }
@@ -484,29 +519,15 @@ function captureBlockCanvasSelection() {
   });
 }
 
-function installDialogClosedByFallback(dialog) {
-  if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
-  dialog.addEventListener('click', (event) => {
-    if (event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    const inside =
-      rect.top <= event.clientY &&
-      event.clientY <= rect.top + rect.height &&
-      rect.left <= event.clientX &&
-      event.clientX <= rect.left + rect.width;
-    if (!inside) {
-      dialog.close();
-    }
-  });
-}
-
 function initStudioEvents() {
   initStudioTooltips();
   bindAgentDockEvents();
+  mountConnectWorkspaceView();
+  mountAISetupGate();
 
   const initialTheme = detectIdeThemeMode();
   state.hostTheme = initialTheme;
-  applyDocumentTheme(initialTheme);
+  applyKitTheme(initialTheme);
   applyThemeMode(initialTheme, 'host');
 
   window.addEventListener('focus', () => {
@@ -543,10 +564,6 @@ function initStudioEvents() {
   document.getElementById('worktree-branch-cue')?.addEventListener('click', (e) => {
     e.stopPropagation();
     toggleFileBrowserPopover();
-  });
-  document.getElementById('btn-connect-workspace')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    handleConnectWorkspaceClick();
   });
   document.getElementById('btn-close-file-drawer')?.addEventListener('click', () => {
     closeFileBrowserPopover();
@@ -762,7 +779,9 @@ function initStudioEvents() {
 
   // Sole Sanctioned Popup: Native <dialog closedby="any"> Settings
   const settingsDialog = document.getElementById('settings-dialog');
-  installDialogClosedByFallback(settingsDialog);
+  if (settingsDialog) {
+    attachDialogLightDismissFallback(settingsDialog);
+  }
   settingsDialog?.addEventListener('close', () => {
     state.settingsPopoverOpen = false;
   });
@@ -777,123 +796,10 @@ function initStudioEvents() {
     toggleSettingsPopover(false);
   });
 
-  // Configure AI support (2-tab centered gate with anti-auto-close guard)
-  document.getElementById('btn-configure-ai')?.addEventListener('click', () => openAISetupView());
-  document.getElementById('btn-ai-setup-close')?.addEventListener('click', () => {
-    if (!state.aiSettings?.configured) return;
-    closeAISetupView();
+  // Configure AI support (2-tab centered gate managed by AuthSetupController)
+  document.getElementById('btn-configure-ai')?.addEventListener('click', () => {
+    openAISetupView({ allowDismiss: true });
   });
-  document.getElementById('ai-tab-enterprise')?.addEventListener('click', () => setAISetupTab('enterprise'));
-  document.getElementById('ai-tab-apikey')?.addEventListener('click', () => setAISetupTab('apikey'));
-
-  document.getElementById('btn-ai-ent-save')?.addEventListener('click', async () => {
-    state.authSetupOpen = true;
-    const project = (document.getElementById('ai-setup-project')?.value || '').trim();
-    const location = (document.getElementById('ai-setup-location')?.value || 'global').trim() || 'global';
-    const saveBtn = document.getElementById('btn-ai-ent-save');
-    const contBtn = document.getElementById('btn-ai-ent-continue');
-    if (!project) {
-      setAISetupStatus('enterprise', 'Enter your Google Cloud Project ID first.', 'error');
-      return;
-    }
-    if (saveBtn) saveBtn.disabled = true;
-    if (contBtn) contBtn.disabled = true;
-    try {
-      const res = await callMcpTool('app_configure_enterprise_auth', {
-        workspace: state.workspacePath || '',
-        project,
-        location,
-      });
-      applyAuthSettingsPayload(res);
-      state.aiStateLoaded = true;
-      renderSettingsPopover();
-      updateHeaderTelemetry();
-      syncAISetupGateVisibility();
-      setAISetupStatus('enterprise', res?.message || 'Saved. Click Test to verify connection.', 'info');
-    } catch (err) {
-      setAISetupStatus('enterprise', err.message || 'Failed to save configuration.', 'error');
-    } finally {
-      if (saveBtn) saveBtn.disabled = false;
-    }
-  });
-
-  async function runAuthProbe({ panel, expectedBackend, triggerBtnId, continueBtnId, pendingMsg, okMsg, failMsg }) {
-    state.authSetupOpen = true;
-    const triggerBtn = document.getElementById(triggerBtnId);
-    const contBtn = document.getElementById(continueBtnId);
-    if (triggerBtn) triggerBtn.disabled = true;
-    if (contBtn) contBtn.disabled = true;
-    setAISetupStatus(panel, pendingMsg, 'info');
-    try {
-      const res = await callMcpTool('app_refresh_auth', {
-        workspace: state.workspacePath || '',
-        expected_backend: expectedBackend,
-      }, { timeoutMs: 20000 });
-      applyAuthSettingsPayload(res);
-      state.aiStateLoaded = true;
-      renderSettingsPopover();
-      updateHeaderTelemetry();
-      syncAISetupGateVisibility();
-      if (res?.ok) {
-        setAISetupStatus(panel, res.message || okMsg, 'ok');
-        if (contBtn) contBtn.disabled = false;
-      } else {
-        setAISetupStatus(panel, res?.message || failMsg, 'error');
-      }
-    } catch (err) {
-      setAISetupStatus(panel, err.message || failMsg, 'error');
-    } finally {
-      if (triggerBtn) triggerBtn.disabled = false;
-    }
-  }
-
-  document.getElementById('btn-ai-ent-test')?.addEventListener('click', () =>
-    runAuthProbe({
-      panel: 'enterprise',
-      expectedBackend: 'gemini_enterprise',
-      triggerBtnId: 'btn-ai-ent-test',
-      continueBtnId: 'btn-ai-ent-continue',
-      pendingMsg: 'Testing Gemini Enterprise connection…',
-      okMsg: 'Connected to Gemini Enterprise.',
-      failMsg: 'Connection test failed.',
-    })
-  );
-
-  const handleAISetupContinue = () => {
-    closeAISetupView();
-    if (state.pendingTournamentBlockId && state.aiSettings?.configured) {
-      const pendingId = state.pendingTournamentBlockId;
-      state.pendingTournamentBlockId = null;
-      launchVariantTournamentForBlock(pendingId);
-    }
-  };
-
-  document.getElementById('btn-ai-ent-continue')?.addEventListener('click', handleAISetupContinue);
-
-  document.getElementById('btn-ai-copy-env-path')?.addEventListener('click', async () => {
-    const pathText = (document.getElementById('ai-setup-env-path')?.textContent || '').trim();
-    if (!pathText) return;
-    try {
-      await navigator.clipboard.writeText(pathText);
-      showStudioToast('Copied credentials path');
-    } catch {
-      setAISetupStatus('apikey', `Path: ${pathText}`, 'info');
-    }
-  });
-
-  document.getElementById('btn-ai-api-refresh')?.addEventListener('click', () =>
-    runAuthProbe({
-      panel: 'apikey',
-      expectedBackend: 'gemini_api',
-      triggerBtnId: 'btn-ai-api-refresh',
-      continueBtnId: 'btn-ai-api-continue',
-      pendingMsg: 'Checking API key connection…',
-      okMsg: 'Connected with Gemini API key.',
-      failMsg: 'API key check failed.',
-    })
-  );
-
-  document.getElementById('btn-ai-api-continue')?.addEventListener('click', handleAISetupContinue);
 
   document.getElementById('btn-close-seo')?.addEventListener('click', () => closeAllPopovers());
   document.getElementById('btn-close-cmd')?.addEventListener('click', () => closeAllPopovers());
@@ -986,13 +892,13 @@ function initStudioEvents() {
       const pref = btn.dataset.themePref || 'host';
       if (pref === 'host') {
         state.userToggledTheme = false;
-        applyDocumentTheme(state.hostTheme);
+        applyKitTheme(state.hostTheme);
         applyThemeMode(state.hostTheme, 'host');
         saveUiSettingsPatch({ themeMode: '' });
       } else {
         const nextTheme = pref === 'dark' ? 'dark' : 'light';
         state.userToggledTheme = true;
-        applyDocumentTheme(nextTheme);
+        applyKitTheme(nextTheme);
         applyThemeMode(nextTheme, 'user');
         saveUiSettingsPatch({ themeMode: nextTheme });
       }
@@ -1164,11 +1070,8 @@ function initStudioEvents() {
         syncDocumentToDisk('user', 'Saved');
       }
     } else if (e.key === 'Escape') {
-      const gate = document.getElementById('ai-setup-gate');
-      if (gate && !gate.hidden) {
-        if (state.aiSettings?.configured) {
-          closeAISetupView();
-        }
+      if (authSetupController?.getSnapshot().authSetupOpen) {
+        closeAISetupView();
         return;
       }
       if (state.activeBlockId) {
@@ -1262,24 +1165,21 @@ async function bootstrap() {
     updateFilePickerLabel();
   });
 
-  app.addEventListener('hostcontextchanged', (ctx) => {
-    applyHostContext(ctx);
-  });
-
   app.onteardown = async () => {
     await flushPendingSyncAndStopPolling();
     return {};
   };
 
   try {
-    await app.connect();
+    await connectAndBindTheme(app, {
+      onChange: (ctx) => handleHostContextChange(ctx),
+    });
   } catch (err) {
     showError(`Failed to connect Speedgrapher to MCP App host: ${err.message}`);
     return;
   }
 
   applyCapabilitiesSafe(app);
-  applyHostContext(app.getHostContext());
 
   await loadInitialAppState();
 }

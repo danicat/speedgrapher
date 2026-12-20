@@ -20,12 +20,14 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
-	"time"
+
+	"github.com/danicat/mcp-app-kit/pathguard"
+	"github.com/danicat/mcp-app-kit/worktree"
 )
 
 const (
@@ -93,18 +95,15 @@ type DirEntry struct {
 	MtimeMs float64 `json:"mtimeMs,omitempty"`
 }
 
-var blockedDotSegments = map[string]bool{
-	".ssh":             true,
-	".gnupg":           true,
-	".aws":             true,
-	".kube":            true,
-	".docker":          true,
-	".azure":           true,
-	".gcp":             true,
-	".git-credentials": true,
-	".netrc":           true,
-	".npmrc":           true,
-	"keychains":        true,
+func denyPatterns() []string {
+	return append(pathguard.DefaultDenyPatterns(), "/dev")
+}
+
+func newPathGuard(extraAllowedRoots []string) (*pathguard.Guard, error) {
+	return pathguard.New(pathguard.Config{
+		ExtraAllowedRoots: extraAllowedRoots,
+		DenyPatterns:      denyPatterns(),
+	})
 }
 
 // WorktreeInfo describes Git worktree status for a bound workspace.
@@ -149,74 +148,20 @@ func resolveSymlinksWithAncestor(targetPath string) (string, error) {
 	}
 }
 
-func detectGitWorktree(dir string) (*WorktreeInfo, string) {
+func detectGitWorktree(dir string) *WorktreeInfo {
 	trimmed := strings.TrimSpace(dir)
 	if trimmed == "" {
-		return nil, ""
+		return nil
 	}
-	canonDir, err := resolveSymlinksWithAncestor(trimmed)
-	if err != nil {
-		canonDir = filepath.Clean(trimmed)
+	info, err := worktree.Detect(context.Background(), trimmed)
+	if err != nil || info.Kind == worktree.KindNone {
+		return nil
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "git", "-C", canonDir, "rev-parse", "--git-dir", "--git-common-dir", "--show-toplevel", "--abbrev-ref", "HEAD")
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, canonDir
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) < 4 {
-		return nil, canonDir
-	}
-
-	resolveGitPath := func(raw string) string {
-		p := strings.TrimSpace(raw)
-		if p == "" {
-			return ""
-		}
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(canonDir, p)
-		}
-		if resolved, rErr := resolveSymlinksWithAncestor(p); rErr == nil {
-			return resolved
-		}
-		return filepath.Clean(p)
-	}
-
-	gitDir := resolveGitPath(lines[0])
-	commonDir := resolveGitPath(lines[1])
-	topLevel := resolveGitPath(lines[2])
-	branch := strings.TrimSpace(lines[3])
-
-	isLinked := gitDir != "" && commonDir != "" && gitDir != commonDir
-	repo := ""
-	if commonDir != "" {
-		if filepath.Base(commonDir) == ".git" {
-			repo = filepath.Base(filepath.Dir(commonDir))
-		} else {
-			repo = strings.TrimSuffix(filepath.Base(commonDir), ".git")
-		}
-	}
-	if repo == "" && topLevel != "" {
-		repo = filepath.Base(topLevel)
-	}
-	if repo == "" {
-		repo = filepath.Base(canonDir)
-	}
-
-	repoIdentity := commonDir
-	if repoIdentity == "" {
-		repoIdentity = canonDir
-	}
-
 	return &WorktreeInfo{
-		IsLinked: isLinked,
-		Branch:   branch,
-		Repo:     repo,
-	}, repoIdentity
+		IsLinked: info.Kind == worktree.KindLinked,
+		Branch:   info.Branch,
+		Repo:     info.RepoName,
+	}
 }
 
 func detectGitTopLevel(dir string) string {
@@ -224,21 +169,11 @@ func detectGitTopLevel(dir string) string {
 	if trimmed == "" {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", trimmed, "rev-parse", "--show-toplevel")
-	out, err := cmd.Output()
-	if err != nil {
+	info, err := worktree.Detect(context.Background(), trimmed)
+	if err != nil || info.Kind == worktree.KindNone || info.Root == "" {
 		return ""
 	}
-	top := strings.TrimSpace(string(out))
-	if top == "" {
-		return ""
-	}
-	if canon, cErr := resolveSymlinksWithAncestor(top); cErr == nil {
-		return canon
-	}
-	return filepath.Clean(top)
+	return info.Root
 }
 
 func validateWorkspaceDir(rawWorkspace string) (string, error) {
@@ -256,24 +191,153 @@ func validateWorkspaceDir(rawWorkspace string) (string, error) {
 	if isBlockedSystemPath(norm) || isBareHomePath(norm) {
 		return "", fmt.Errorf("access to protected system or home path is blocked: %s", norm)
 	}
-	st, err := os.Stat(norm)
+	g, err := newPathGuard(configuredAllowedRoots())
 	if err != nil {
-		return "", fmt.Errorf("workspace directory not found on disk: %s: %w", norm, err)
+		return "", fmt.Errorf("invalid allowed roots configuration: %w", err)
 	}
-	if !st.IsDir() {
-		return "", fmt.Errorf("workspace path is not a directory: %s", norm)
-	}
-	canon, err := resolveSymlinksWithAncestor(norm)
+	canon, err := g.ResolveRoot(norm)
 	if err != nil {
-		canon = filepath.Clean(norm)
+		return "", fmt.Errorf("workspace directory validation failed for %s: %w", norm, err)
 	}
 	if isBlockedSystemPath(canon) || isBareHomePath(canon) {
 		return "", fmt.Errorf("access to protected system or home path is blocked: %s", canon)
 	}
-	if err := checkAllowedRoots(canon); err != nil {
-		return "", err
-	}
 	return canon, nil
+}
+
+type compiledDenyRule struct {
+	isAbs      bool
+	isDrive    bool
+	prefix     string
+	exceptions []string
+	segments   []string
+}
+
+var blockedSystemRules = compileBlockedSystemRules()
+
+func compileBlockedSystemRules() []compiledDenyRule {
+	var rules []compiledDenyRule
+	for _, raw := range denyPatterns() {
+		norm := strings.ReplaceAll(raw, "\\", "/")
+		if len(norm) >= 2 && norm[1] == ':' {
+			drive := strings.ToLower(norm[:2])
+			rest := path.Clean(norm[2:])
+			rules = append(rules, compiledDenyRule{
+				isDrive: true,
+				prefix:  drive + strings.ToLower(rest),
+			})
+			continue
+		}
+		if strings.HasPrefix(norm, "/") {
+			cleaned := path.Clean(norm)
+			lowerPrefix := strings.ToLower(cleaned)
+			var exceptions []string
+			if lowerPrefix == "/var" {
+				exceptions = []string{"/var/folders", "/private/var/folders"}
+			}
+			rules = append(rules, compiledDenyRule{
+				isAbs:      true,
+				prefix:     lowerPrefix,
+				exceptions: exceptions,
+			})
+			if resolved, err := filepath.EvalSymlinks(filepath.FromSlash(cleaned)); err == nil {
+				resNorm := path.Clean(strings.ReplaceAll(resolved, "\\", "/"))
+				resLower := strings.ToLower(resNorm)
+				if resNorm != "/" && strings.HasPrefix(resNorm, "/") && resLower != lowerPrefix {
+					rules = append(rules, compiledDenyRule{
+						isAbs:      true,
+						prefix:     resLower,
+						exceptions: exceptions,
+					})
+				}
+			}
+			continue
+		}
+		cleaned := path.Clean(norm)
+		rules = append(rules, compiledDenyRule{
+			segments: strings.Split(strings.ToLower(cleaned), "/"),
+		})
+	}
+	return rules
+}
+
+func matchesPathPrefixBoundary(p, prefix string) bool {
+	return p == prefix || strings.HasPrefix(p, prefix+"/")
+}
+
+func matchesBlockedSystemRules(candidate string) bool {
+	norm := strings.ReplaceAll(candidate, "\\", "/")
+	lower := strings.ToLower(norm)
+
+	var (
+		isDrive   bool
+		isPOSIX   bool
+		cleanFull string
+		segments  []string
+	)
+	switch {
+	case len(lower) >= 2 && lower[1] == ':' && ((lower[0] >= 'a' && lower[0] <= 'z')):
+		isDrive = true
+		rest := lower[2:]
+		if !strings.HasPrefix(rest, "/") {
+			rest = "/" + rest
+		}
+		cleanedRest := path.Clean(rest)
+		cleanFull = lower[:2] + cleanedRest
+		if trimmed := strings.TrimPrefix(cleanedRest, "/"); trimmed != "" {
+			segments = strings.Split(trimmed, "/")
+		}
+	case strings.HasPrefix(lower, "/"):
+		isPOSIX = true
+		cleanFull = path.Clean(lower)
+		if trimmed := strings.TrimPrefix(cleanFull, "/"); trimmed != "" {
+			segments = strings.Split(trimmed, "/")
+		}
+	default:
+		cleanFull = path.Clean(lower)
+		if cleanFull != "." && cleanFull != "" {
+			segments = strings.Split(cleanFull, "/")
+		}
+	}
+
+	for _, rule := range blockedSystemRules {
+		switch {
+		case rule.isDrive:
+			if isDrive && matchesPathPrefixBoundary(cleanFull, rule.prefix) {
+				return true
+			}
+		case rule.isAbs:
+			if isPOSIX && matchesPathPrefixBoundary(cleanFull, rule.prefix) {
+				exempt := false
+				for _, exc := range rule.exceptions {
+					if matchesPathPrefixBoundary(cleanFull, exc) {
+						exempt = true
+						break
+					}
+				}
+				if !exempt {
+					return true
+				}
+			}
+		default:
+			if len(rule.segments) > 0 && len(segments) >= len(rule.segments) {
+				limit := len(segments) - len(rule.segments)
+				for i := 0; i <= limit; i++ {
+					matched := true
+					for j := range rule.segments {
+						if segments[i+j] != rule.segments[j] {
+							matched = false
+							break
+						}
+					}
+					if matched {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func isBlockedSystemPath(candidatePath string) bool {
@@ -281,46 +345,11 @@ func isBlockedSystemPath(candidatePath string) bool {
 	if cleaned == "" || cleaned == "." {
 		return false
 	}
-	if canon, err := resolveSymlinksWithAncestor(cleaned); err == nil {
-		cleaned = filepath.Clean(canon)
+	if matchesBlockedSystemRules(cleaned) {
+		return true
 	}
-	slashPath := filepath.ToSlash(cleaned)
-	lowerSlash := strings.ToLower(slashPath)
-
-	// Block sensitive credential directories/files anywhere in the path.
-	segments := strings.Split(lowerSlash, "/")
-	for i, seg := range segments {
-		if blockedDotSegments[seg] {
-			return true
-		}
-		if seg == ".config" && i+1 < len(segments) && segments[i+1] == "gcloud" {
-			return true
-		}
-	}
-
-	// Block core OS system directories (while preserving /tmp and /var/folders temp dirs).
-	blockedPrefixes := []string{
-		"/etc",
-		"/private/etc",
-		"/proc",
-		"/sys",
-		"/dev",
-		"/sbin",
-		"/usr/sbin",
-		"/system",
-		"/library",
-		"/var/log",
-		"/var/run",
-		"/var/db",
-		"/var/root",
-		"/private/var/log",
-		"/private/var/run",
-		"/private/var/db",
-		"/private/var/root",
-		"c:/windows",
-	}
-	for _, prefix := range blockedPrefixes {
-		if lowerSlash == prefix || strings.HasPrefix(lowerSlash, prefix+"/") {
+	if canon, err := resolveSymlinksWithAncestor(cleaned); err == nil && canon != cleaned {
+		if matchesBlockedSystemRules(canon) {
 			return true
 		}
 	}
@@ -624,12 +653,10 @@ func checkAllowedRoots(candidatePath string) error {
 	if len(roots) == 0 {
 		return nil
 	}
-	for _, root := range roots {
-		if isPathInsideRoot(candidatePath, root) {
-			return nil
-		}
+	if err := pathguard.EnsureConfined(roots, candidatePath); err != nil {
+		return fmt.Errorf("access denied: path %q is outside %s", candidatePath, EnvAllowedRoots)
 	}
-	return fmt.Errorf("access denied: path %q is outside %s", candidatePath, EnvAllowedRoots)
+	return nil
 }
 
 func resolveMarkdownEntryPath(rawInput, baseDocPath, workspaceDir string) (string, error) {

@@ -901,6 +901,35 @@ export function toggleSeoPopover() {
   if (next) renderSeoAndGeoPopover();
 }
 
+let authSetupController = null;
+
+export function setAuthSetupController(controller) {
+  authSetupController = controller;
+}
+
+export function toAuthStatusSnapshot(res = null) {
+  const fallback = state.aiSettings || {};
+  const auth = res?.auth && typeof res.auth === 'object' ? res.auth : {};
+  const rawBackend = auth.backend ?? fallback.backend ?? 'none';
+  const backend =
+    rawBackend === 'gemini_enterprise' || rawBackend === 'gemini_api'
+      ? rawBackend
+      : 'none';
+  return {
+    configured: typeof auth.configured === 'boolean' ? auth.configured : Boolean(fallback.configured),
+    backend,
+    envPath:
+      (typeof res?.env_path === 'string' && res.env_path) ||
+      fallback.envPath ||
+      '~/.gemini/antigravity/plugin_data/speedgrapher/.env',
+    envExists: typeof res?.env_exists === 'boolean' ? res.env_exists : Boolean(fallback.envExists),
+    source: typeof auth.source === 'string' ? auth.source : fallback.credentialSource || '',
+    project: typeof auth.project === 'string' ? auth.project : fallback.project || '',
+    location: (typeof auth.location === 'string' && auth.location) || fallback.location || 'global',
+    detail: typeof auth.detail === 'string' ? auth.detail : fallback.detail || '',
+  };
+}
+
 export function applyAuthSettingsPayload(res) {
   if (!res || typeof res !== 'object') return;
   const next = { ...state.aiSettings };
@@ -915,13 +944,29 @@ export function applyAuthSettingsPayload(res) {
   }
   if (res.auth && typeof res.auth === 'object') {
     if (typeof res.auth.configured === 'boolean') next.configured = res.auth.configured;
-    if (typeof res.auth.backend === 'string') next.backend = res.auth.backend;
     if (typeof res.auth.source === 'string') next.credentialSource = res.auth.source;
     if (typeof res.auth.project === 'string') next.project = res.auth.project;
     if (typeof res.auth.location === 'string' && res.auth.location) next.location = res.auth.location;
     if (typeof res.auth.detail === 'string') next.detail = res.auth.detail;
+    if (typeof res.auth.backend === 'string') {
+      next.backend = res.auth.backend;
+      if (res.auth.backend === 'gemini_enterprise') {
+        if (next.project) {
+          next.providerLabel = `Gemini Enterprise (${next.project} · ${next.location || 'global'})`;
+        } else if (!res.aiSettings?.providerLabel) {
+          next.providerLabel = 'Gemini Enterprise (Vertex AI)';
+        }
+      } else if (res.auth.backend === 'gemini_api') {
+        next.providerLabel = 'Gemini Developer API';
+      } else if (!next.configured) {
+        next.providerLabel = 'Not configured';
+      }
+    }
   }
   state.aiSettings = next;
+  if (authSetupController) {
+    authSetupController.receiveStatusUpdate(toAuthStatusSnapshot(res));
+  }
 }
 
 export async function refreshSettingsState() {
@@ -1002,89 +1047,41 @@ export function flashSettingsSaved(scope = 'plugin') {
   }
 }
 
-export function setAISetupTab(tab = 'enterprise') {
-  const isEnt = tab !== 'apikey';
-  const entTab = document.getElementById('ai-tab-enterprise');
-  const apiTab = document.getElementById('ai-tab-apikey');
-  const entPanel = document.getElementById('ai-panel-enterprise');
-  const apiPanel = document.getElementById('ai-panel-apikey');
-  entTab?.classList.toggle('active', isEnt);
-  entTab?.setAttribute('aria-selected', isEnt ? 'true' : 'false');
-  apiTab?.classList.toggle('active', !isEnt);
-  apiTab?.setAttribute('aria-selected', !isEnt ? 'true' : 'false');
-  if (entPanel) setHidden(entPanel, !isEnt);
-  if (apiPanel) setHidden(apiPanel, isEnt);
-}
-
-export function setAISetupStatus(panel, text, tone = 'info') {
-  const el = document.getElementById(panel === 'apikey' ? 'ai-setup-api-status' : 'ai-setup-ent-status');
-  if (!el) return;
-  if (!text) {
-    el.textContent = '';
-    delete el.dataset.tone;
-    setHidden(el, true);
-    return;
-  }
-  el.textContent = text;
-  el.dataset.tone = tone;
-  setHidden(el, false);
-}
-
-function resetAISetupControls(s, preferredTab = null) {
-  const defaultTab = preferredTab || (s.backend === 'gemini_api' ? 'apikey' : 'enterprise');
-  setAISetupTab(defaultTab);
-  const projInput = document.getElementById('ai-setup-project');
-  const locInput = document.getElementById('ai-setup-location');
-  if (projInput && !projInput.value && s.project) projInput.value = s.project;
-  if (locInput && !locInput.value) locInput.value = s.location || 'global';
-  setAISetupStatus('enterprise', '');
-  setAISetupStatus('apikey', '');
-  const entCont = document.getElementById('btn-ai-ent-continue');
-  const apiCont = document.getElementById('btn-ai-api-continue');
-  if (entCont) entCont.disabled = !(s.configured && s.backend === 'gemini_enterprise');
-  if (apiCont) apiCont.disabled = !(s.configured && s.backend === 'gemini_api');
-}
-
 export function syncAISetupGateVisibility() {
   const gate = document.getElementById('ai-setup-gate');
-  if (!gate) return;
+  if (!gate || !authSetupController) return;
   const s = state.aiSettings || {};
-  const shouldShow = (state.aiStateLoaded && !s.configured) || Boolean(state.authSetupOpen);
-  const wasHidden = gate.hidden;
-  setHidden(gate, !shouldShow);
-
-  const closeBtn = document.getElementById('btn-ai-setup-close');
-  if (closeBtn) {
-    setHidden(closeBtn, !s.configured);
+  const snap = authSetupController.getSnapshot();
+  if (state.aiStateLoaded && !s.configured && !snap.authSetupOpen) {
+    authSetupController.open({ allowDismiss: false });
+    return;
   }
-
-  if (!shouldShow) return;
-
-  const envPathEl = document.getElementById('ai-setup-env-path');
-  if (envPathEl) {
-    envPathEl.textContent = s.envPath || '~/.gemini/antigravity/plugin_data/speedgrapher/.env';
-  }
-  const projInput = document.getElementById('ai-setup-project');
-  const locInput = document.getElementById('ai-setup-location');
-  if (projInput && !projInput.value && s.project) projInput.value = s.project;
-  if (locInput && !locInput.value) locInput.value = s.location || 'global';
-
-  if (wasHidden) {
-    resetAISetupControls(s);
-  }
+  state.authSetupOpen = snap.authSetupOpen;
+  setHidden(gate, !snap.authSetupOpen);
 }
 
-export function openAISetupView(tab = null) {
-  state.authSetupOpen = true;
+export function openAISetupView(opts = {}) {
   toggleSettingsPopover(false);
   closeAllPopovers();
-  syncAISetupGateVisibility();
-  resetAISetupControls(state.aiSettings || {}, tab);
+  if (!authSetupController) return;
+  const tab =
+    typeof opts === 'string'
+      ? opts === 'apikey' || opts === 'api_key'
+        ? 'api_key'
+        : 'enterprise'
+      : opts?.tab;
+  const allowDismiss =
+    typeof opts === 'object' && opts !== null && typeof opts.allowDismiss === 'boolean'
+      ? opts.allowDismiss
+      : Boolean(state.aiSettings?.configured);
+  authSetupController.open({
+    allowDismiss,
+    ...(tab ? { tab } : {}),
+  });
 }
 
 export function closeAISetupView() {
-  state.authSetupOpen = false;
-  syncAISetupGateVisibility();
+  authSetupController?.dismiss();
 }
 
 export function renderSettingsPopover() {
@@ -1117,11 +1114,6 @@ export function renderSettingsPopover() {
     } else {
       setHidden(projRow, true);
     }
-  }
-
-  const envPathEl = document.getElementById('ai-setup-env-path');
-  if (envPathEl) {
-    envPathEl.textContent = s.envPath || '~/.gemini/antigravity/plugin_data/speedgrapher/.env';
   }
 
   const remEl = document.getElementById('settings-ro-remediation');

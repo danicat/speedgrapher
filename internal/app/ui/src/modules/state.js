@@ -17,7 +17,6 @@ export const MAX_HISTORY_ENTRIES = 100;
 export const state = {
   workspacePath: '',
   needsWorkspace: true,
-  connectingWorkspace: false,
   worktree: {
     isLinked: false,
     branch: '',
@@ -98,9 +97,6 @@ export const state = {
     model: 'gemini-4-hydrogen',
     thinkingLevel: 'LOW',
     hasApiKey: false,
-    apiKeyMask: '',
-    adcAvailable: false,
-    adcPath: '',
     remediation: '',
   },
   pendingTournamentBlockId: null,
@@ -180,7 +176,6 @@ export const runtime = {
   pendingSyncRequest: null,
   reconcileBlockSeq: 0,
   imageCache: new Map(),
-  bindAbortController: null,
 };
 
 export function hasMessageCapability() {

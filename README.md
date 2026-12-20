@@ -50,9 +50,10 @@ Speedgrapher splits sign-in settings, project choices, and display options into 
 To turn on local in-pane Gemini rewrites and **3 Angles**, open **Settings -> Configure AI support** in the side pane, or run the cross-platform CLI:
 
 ```bash
+speedgrapher setup auth --init                                            # Create mode-0600 .env template for GEMINI_API_KEY
 speedgrapher setup auth --enterprise <gcp-project-id> --location global   # Vertex AI / ADC
-speedgrapher setup auth --set-secret GEMINI_API_KEY                       # Gemini Developer API
 speedgrapher setup auth --check                                           # Secret-free status check
+speedgrapher setup auth --path                                            # Print resolved ${PLUGIN_DATA}/.env path
 ```
 
 ## MCP tools and CLI

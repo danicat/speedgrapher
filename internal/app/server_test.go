@@ -18,18 +18,23 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/danicat/mcp-app-kit/auth"
+	"github.com/danicat/mcp-app-kit/auth/gemini"
+	"github.com/danicat/mcp-app-kit/bind"
+	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/genai"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -38,8 +43,28 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
-func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, advertiseUI bool) (*mcp.ClientSession, *runtimeApp, func()) {
+func createFakeVale(t *testing.T) string {
 	t.Helper()
+	tmpDir := t.TempDir()
+	fakeVale := filepath.Join(tmpDir, "fake-vale")
+	if runtime.GOOS == "windows" {
+		fakeVale += ".bat"
+		if err := os.WriteFile(fakeVale, []byte("@echo {}\n"), 0755); err != nil {
+			t.Fatalf("failed to write fake vale: %v", err)
+		}
+	} else {
+		if err := os.WriteFile(fakeVale, []byte("#!/bin/sh\necho \"{}\"\n"), 0755); err != nil {
+			t.Fatalf("failed to write fake vale: %v", err)
+		}
+	}
+	return fakeVale
+}
+
+func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, advertiseUI bool, geminiOpts ...gemini.Option) (*mcp.ClientSession, *runtimeApp, func()) {
+	t.Helper()
+	if valeBin == "" {
+		valeBin = createFakeVale(t)
+	}
 	dataDir := t.TempDir()
 	wsDir := t.TempDir()
 
@@ -48,20 +73,36 @@ func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, adve
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
+	provider := gemini.NewProvider(geminiOpts...)
+	authStore, err := NewAuthStore(dataDir, provider)
+	if err != nil {
+		t.Fatalf("NewAuthStore: %v", err)
+	}
+	logger := NewLogger(dataDir)
 	rt := &runtimeApp{
 		cfg: Config{
-			DataDir:      dataDir,
-			WorkspaceDir: wsDir,
-			PluginRoot:   filepath.Join("..", ".."),
-			ValeBinPath:  valeBin,
+			DataDir:       dataDir,
+			WorkspaceDir:  wsDir,
+			PluginRoot:    filepath.Join("..", ".."),
+			ValeBinPath:   valeBin,
+			GeminiOptions: geminiOpts,
 		},
-		store:      store,
-		logger:     NewLogger(dataDir),
-		ai:         NewAIClient(store, NewLogger(dataDir), filepath.Join("..", ".."), nil),
-		bind:       newBindRendezvous(),
+		store:     store,
+		authStore: authStore,
+		provider:  provider,
+		logger:    logger,
+		ai:        NewAIClient(authStore, provider, store, logger, filepath.Join("..", "..")),
+		bind: bind.NewStore[boundWorkspace](bind.Options{
+			TTL:        bind.DefaultTTL,
+			MaxEntries: 64,
+		}),
 	}
-	rt.registerResource(server)
-	rt.registerTools(server)
+	if err := rt.registerResource(server); err != nil {
+		t.Fatalf("registerResource: %v", err)
+	}
+	if err := rt.registerTools(server); err != nil {
+		t.Fatalf("registerTools: %v", err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
@@ -76,7 +117,7 @@ func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, adve
 		caps.RootsV2 = &mcp.RootCapabilities{}
 	}
 	if advertiseUI {
-		caps.AddExtension(uiExtensionKey, map[string]any{})
+		caps.AddExtension(mcpui.UIExtensionID, map[string]any{})
 	}
 	clientOpts := &mcp.ClientOptions{Capabilities: caps}
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-host", Version: "1.0"}, clientOpts)
@@ -97,9 +138,9 @@ func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, adve
 	return session, rt, cleanup
 }
 
-func setupTestMCPApp(t *testing.T, roots []*mcp.Root, valeBin string) (*mcp.ClientSession, *runtimeApp, func()) {
+func setupTestMCPApp(t *testing.T, roots []*mcp.Root, valeBin string, geminiOpts ...gemini.Option) (*mcp.ClientSession, *runtimeApp, func()) {
 	t.Helper()
-	return setupTestMCPAppWithUI(t, roots, valeBin, true)
+	return setupTestMCPAppWithUI(t, roots, valeBin, true, geminiOpts...)
 }
 
 func decodeStructured(t *testing.T, res *mcp.CallToolResult, dst any) {
@@ -148,9 +189,6 @@ func TestAppResourceAndToolMetadata(t *testing.T) {
 	if pb, ok := contentUIMeta["prefersBorder"].(bool); !ok || pb {
 		t.Errorf("ReadResource Contents[0].Meta[ui].prefersBorder = %+v, want false", c.Meta)
 	}
-	if _, ok := contentUIMeta["csp"].(map[string]any); !ok {
-		t.Errorf("ReadResource Contents[0].Meta[ui].csp missing: %+v", c.Meta)
-	}
 
 	toolsRes, err := session.ListTools(ctx, nil)
 	if err != nil {
@@ -169,10 +207,10 @@ func TestAppResourceAndToolMetadata(t *testing.T) {
 	if openTool == nil {
 		t.Fatalf("open_speedgrapher tool not registered")
 	}
-	if legacyURI, _ := openTool.Meta["ui/resourceUri"].(string); legacyURI != AppResourceURI {
-		t.Errorf("open_speedgrapher _meta[ui/resourceUri] = %q, want %q", legacyURI, AppResourceURI)
-	}
 	openUI, _ := openTool.Meta["ui"].(map[string]any)
+	if uri, _ := openUI["resourceUri"].(string); uri != AppResourceURI {
+		t.Errorf("open_speedgrapher _meta[ui].resourceUri = %q, want %q", uri, AppResourceURI)
+	}
 	openVis, _ := openUI["visibility"].([]any)
 	if len(openVis) != 2 || openVis[0] != "model" || openVis[1] != "app" {
 		t.Errorf("open_speedgrapher visibility = %+v, want [model app]", openUI)
@@ -371,9 +409,6 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	if !isBlockedSystemPath("/etc/passwd") || !isBlockedSystemPath("/Users/demo/.ssh/id_rsa") || !isBlockedSystemPath("/Users/demo/.aws/credentials") || !isBlockedSystemPath("/Users/demo/.azure/config") || !isBlockedSystemPath("/Users/demo/Library/Keychains/login.keychain") {
 		t.Errorf("expected isBlockedSystemPath to block /etc/passwd, .ssh, .aws, .azure, and Keychains paths")
 	}
-	if got := redactSecrets("failed with key=AIzaSyTestSecretKeyValue123456 and Bearer secretToken99"); strings.Contains(got, "AIzaSy") || strings.Contains(got, "secretToken99") {
-		t.Errorf("redactSecrets leaked credentials: %q", got)
-	}
 
 	auditTextRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_audit_text",
@@ -497,9 +532,10 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 		t.Fatalf("expected huge.png to fail maxImageBytes check")
 	}
 
-	// 6. 3-Layer Config Boundary: iframe credential writes are rejected; Layer 1 env auth + Layer 2 workspace overrides + Layer 3 UI prefs work.
-	t.Setenv("GEMINI_API_KEY", "AIzaSyTestKeySecret12345")
-	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	// 6. 3-Layer Config Boundary: iframe credential writes are rejected; Layer 1 .env auth + Layer 2 workspace overrides + Layer 3 UI prefs work.
+	if err := os.WriteFile(rt.authStore.EnvPath(), []byte("GOOGLE_GENAI_USE_ENTERPRISE=false\nGEMINI_API_KEY=AIzaSyTestKeySecret12345\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	badCredRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_save_settings",
@@ -554,7 +590,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	}
 
 	// Verify logger never logs API keys and test app_ai_rewrite + app_tournament with stub HTTP transport.
-	rt.ai.httpClient = &http.Client{
+	stubClient := &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			rawBody, _ := io.ReadAll(req.Body)
 			var payloadJSON map[string]any
@@ -570,18 +606,23 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 					{
 						"finishReason": "STOP",
 						"content": map[string]any{
+							"role":  "model",
 							"parts": []map[string]any{{"text": responseText}},
 						},
 					},
 				},
 			})
+			hdr := make(http.Header)
+			hdr.Set("Content-Type", "application/json")
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Body:       io.NopCloser(strings.NewReader(string(body))),
-				Header:     make(http.Header),
+				Header:     hdr,
 			}, nil
 		}),
 	}
+	rt.provider = gemini.NewProvider(gemini.WithHTTPClient(stubClient))
+	rt.ai.provider = rt.provider
 
 	rewriteRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_ai_rewrite",
@@ -642,7 +683,7 @@ func TestAuthStatusParityWithADCQuotaProject(t *testing.T) {
 
 	// Valid ADC with quota_project_id alone must NOT silently bypass first-launch setup when .env and explicit project are absent.
 	validADC := `{"client_id":"cid","client_secret":"csec","refresh_token":"rtok","quota_project_id":"demo-studio-project"}`
-	if err := os.WriteFile(adcPath, []byte(validADC), 0600); err != nil {
+	if err := os.WriteFile(adcPath, []byte(validADC), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -655,11 +696,11 @@ func TestAuthStatusParityWithADCQuotaProject(t *testing.T) {
 	}
 	var stateOutInit AppStateResult
 	decodeStructured(t, stateResInit, &stateOutInit)
-	if stateOutInit.AISettings.Configured || stateOutInit.AISettings.Project != "" {
+	if stateOutInit.AISettings.Configured || stateOutInit.AISettings.Project != "" || stateOutInit.Auth.Backend != auth.BackendNone {
 		t.Fatalf("expected ADC quota_project_id alone to stay unconfigured without explicit project, got %+v", stateOutInit.AISettings)
 	}
 
-	// Explicit enterprise config in .env + valid ADC: Settings status and runtime validator must match.
+	// Explicit enterprise config in .env: Settings status and runtime validator must match.
 	cfgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_configure_enterprise_auth",
 		Arguments: map[string]any{
@@ -680,40 +721,16 @@ func TestAuthStatusParityWithADCQuotaProject(t *testing.T) {
 	}
 	var stateOut AppStateResult
 	decodeStructured(t, stateRes, &stateOut)
-	if !stateOut.AISettings.Configured || stateOut.AISettings.AuthMode != "vertex" || stateOut.AISettings.Project != "demo-studio-project" {
-		t.Fatalf("expected Settings to resolve explicit enterprise project + ADC, got %+v", stateOut.AISettings)
+	if !stateOut.AISettings.Configured || stateOut.AISettings.AuthMode != "vertex" || stateOut.AISettings.Project != "demo-studio-project" || stateOut.Auth.Backend != auth.BackendEnterprise {
+		t.Fatalf("expected Settings to resolve explicit enterprise project, got %+v / %+v", stateOut.AISettings, stateOut.Auth)
 	}
 
-	aiSettings, err := rt.store.LoadAISettingsForWorkspace("")
+	_, validated, err := rt.ai.resolveConfig("")
 	if err != nil {
-		t.Fatal(err)
-	}
-	validated, err := rt.ai.validateConfigured(aiSettings)
-	if err != nil {
-		t.Fatalf("expected runtime validateConfigured to succeed identically: %v", err)
+		t.Fatalf("expected runtime resolveConfig to succeed identically: %v", err)
 	}
 	if validated.Project != stateOut.AISettings.Project || validated.AuthMode != stateOut.AISettings.AuthMode {
 		t.Fatalf("Settings (%+v) and runtime (%+v) diverged", stateOut.AISettings, validated)
-	}
-
-	// Malformed ADC file: both Settings and runtime must report unconfigured.
-	if err := os.WriteFile(adcPath, []byte(`{"client_id":"only"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	stateResBad, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "app_get_state",
-		Arguments: map[string]any{},
-	})
-	if err != nil {
-		t.Fatalf("app_get_state (bad ADC): %v", err)
-	}
-	var stateOutBad AppStateResult
-	decodeStructured(t, stateResBad, &stateOutBad)
-	if stateOutBad.AISettings.Configured {
-		t.Fatalf("expected malformed ADC to report Configured=false, got %+v", stateOutBad.AISettings)
-	}
-	if _, err := rt.ai.validateConfigured(aiSettings); err == nil {
-		t.Fatalf("expected runtime validateConfigured to reject malformed ADC")
 	}
 }
 
@@ -813,7 +830,7 @@ func TestConnectWorkspaceBindTokenRendezvous(t *testing.T) {
 	canonWS, _ := filepath.EvalSymlinks(wsDir)
 
 	// 1. Wait-then-fulfill with instant wakeup.
-	token1 := "bind_tok_alpha_123456"
+	token1 := "bind_tok_alpha_1234567890"
 	type waitOut struct {
 		res *mcp.CallToolResult
 		err error
@@ -870,7 +887,7 @@ func TestConnectWorkspaceBindTokenRendezvous(t *testing.T) {
 	}
 
 	// 2. Fulfill-then-wait returns immediately.
-	token2 := "bind_tok_beta_987654"
+	token2 := "bind_tok_beta_9876543210"
 	if _, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "open_speedgrapher",
 		Arguments: map[string]any{
@@ -994,7 +1011,18 @@ func TestGitWorktreeDetectionAndLayer2RepoInheritance(t *testing.T) {
 
 func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
 	ctx := context.Background()
-	session, rt, cleanup := setupTestMCPApp(t, nil, "")
+	stubHTTP := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			hdr := make(http.Header)
+			hdr.Set("Content-Type", "application/json")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"models":[{"name":"models/gemini-4-hydrogen"}]}`)),
+				Header:     hdr,
+			}, nil
+		}),
+	}
+	session, rt, cleanup := setupTestMCPApp(t, nil, "", gemini.WithHTTPClient(stubHTTP))
 	defer cleanup()
 
 	t.Setenv("GEMINI_API_KEY", "")
@@ -1014,17 +1042,17 @@ func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("app_configure_enterprise_auth: %v", err)
 	}
-	var cfgOut SettingsOutput
+	var cfgOut auth.SettingsPayload
 	decodeStructured(t, cfgRes, &cfgOut)
 	wantEnvPath := filepath.Join(rt.cfg.DataDir, ".env")
-	if !cfgOut.Saved || !cfgOut.EnvExists || cfgOut.EnvPath != wantEnvPath || cfgOut.Auth.Project != "demo-enterprise-proj" {
+	if !cfgOut.EnvExists || cfgOut.EnvPath != wantEnvPath || cfgOut.Auth.Project != "demo-enterprise-proj" || cfgOut.Auth.Backend != auth.BackendEnterprise {
 		t.Fatalf("unexpected app_configure_enterprise_auth output: %+v", cfgOut)
 	}
 	st, err := os.Stat(wantEnvPath)
 	if err != nil {
 		t.Fatalf("stat .env: %v", err)
 	}
-	if st.Mode().Perm() != 0600 {
+	if st.Mode().Perm() != 0o600 {
 		t.Errorf(".env mode = %o, want 0600", st.Mode().Perm())
 	}
 
@@ -1038,23 +1066,12 @@ func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("app_refresh_auth mismatch: %v", err)
 	}
-	var mismatchOut AuthProbeResult
-	decodeStructured(t, mismatchRes, &mismatchOut)
-	if mismatchOut.OK || mismatchOut.Backend != "gemini_enterprise" {
-		t.Fatalf("expected backend mismatch failure, got %+v", mismatchOut)
+	if !mismatchRes.IsError {
+		t.Fatalf("expected backend mismatch failure, got %+v", mismatchRes)
 	}
 
 	// 2. Writing GOOGLE_GENAI_USE_ENTERPRISE=false + GEMINI_API_KEY into ${PLUGIN_DATA}/.env hot-reloads via app_refresh_auth.
-	rt.ai.httpClient = &http.Client{
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{"models":[{"name":"models/gemini-4-hydrogen"}]}`)),
-				Header:     make(http.Header),
-			}, nil
-		}),
-	}
-	if err := os.WriteFile(wantEnvPath, []byte("GOOGLE_GENAI_USE_ENTERPRISE=false\nGEMINI_API_KEY=AIzaSyFromDotEnv123456\n"), 0600); err != nil {
+	if err := os.WriteFile(wantEnvPath, []byte("GOOGLE_GENAI_USE_ENTERPRISE=false\nGEMINI_API_KEY=AIzaSyFromDotEnv123456\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	refreshRes, err := session.CallTool(ctx, &mcp.CallToolParams{
@@ -1066,9 +1083,9 @@ func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("app_refresh_auth api key: %v", err)
 	}
-	var refreshOut AuthProbeResult
+	var refreshOut auth.SettingsPayload
 	decodeStructured(t, refreshRes, &refreshOut)
-	if !refreshOut.OK || refreshOut.Backend != "gemini_api" || !refreshOut.AISettings.Configured {
+	if !refreshOut.Auth.Configured || refreshOut.Auth.Backend != auth.BackendAPIKey || !refreshOut.EnvExists {
 		t.Fatalf("expected successful gemini_api probe, got %+v", refreshOut)
 	}
 	stateRes, err := session.CallTool(ctx, &mcp.CallToolParams{
@@ -1083,7 +1100,7 @@ func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
 	if !stateOut.AISettings.Configured || stateOut.AISettings.EnvPath != wantEnvPath || stateOut.AISettings.Backend != "gemini_api" {
 		t.Fatalf("expected Layer 1 auth from .env, got %+v", stateOut.AISettings)
 	}
-	if !stateOut.EnvExists || stateOut.EnvPath != wantEnvPath || !stateOut.Auth.Configured || stateOut.Auth.Backend != "gemini_api" {
+	if !stateOut.EnvExists || stateOut.EnvPath != wantEnvPath || !stateOut.Auth.Configured || stateOut.Auth.Backend != auth.BackendAPIKey {
 		t.Fatalf("expected app_get_state to include enriched env_path/env_exists/auth, got %+v", stateOut)
 	}
 	if !stateOut.NeedsWorkspace {
@@ -1092,17 +1109,8 @@ func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
 
 	// 3. ${PLUGIN_DATA}/.env is strictly the single source of truth: ambient process env does NOT override .env.
 	t.Setenv("GEMINI_API_KEY", "AIzaSyFromProcessEnv999")
-	stateRes2, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "app_get_state",
-		Arguments: map[string]any{},
-	})
-	if err != nil {
-		t.Fatalf("app_get_state (ambient env ignored when .env exists): %v", err)
-	}
-	var stateOut2 AppStateResult
-	decodeStructured(t, stateRes2, &stateOut2)
-	if stateOut2.AISettings.CredentialSource != wantEnvPath || stateOut2.AISettings.APIKeyMask != "••••3456" {
-		t.Fatalf("expected .env single-source-of-truth over ambient env, got source=%q mask=%q", stateOut2.AISettings.CredentialSource, stateOut2.AISettings.APIKeyMask)
+	if gotKey := rt.authStore.Snapshot().Get(auth.EnvGeminiAPIKey); gotKey != "AIzaSyFromDotEnv123456" {
+		t.Fatalf("expected .env single-source-of-truth over ambient env, got different key")
 	}
 
 	// 4. Layer 3 preferences persist to ${PLUGIN_DATA}/preferences.json (including when UI injects workspace: "").
@@ -1178,7 +1186,12 @@ func TestPathConfinementAndSymlinkEscape(t *testing.T) {
 
 func TestAppAuthToolsGetSettingsConfigureAndProbe(t *testing.T) {
 	ctx := context.Background()
-	session, rt, cleanup := setupTestMCPApp(t, nil, "")
+	probeCalls := 0
+	var probeErr error
+	session, rt, cleanup := setupTestMCPApp(t, nil, "", gemini.WithProbeFunc(func(_ context.Context, _ *genai.Client) error {
+		probeCalls++
+		return probeErr
+	}))
 	defer cleanup()
 
 	t.Setenv("GEMINI_API_KEY", "AIzaSyAmbientShouldNotPassProbe12345")
@@ -1197,7 +1210,7 @@ func TestAppAuthToolsGetSettingsConfigureAndProbe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("app_get_settings: %v", err)
 	}
-	var settingsOut SettingsOutput
+	var settingsOut auth.SettingsPayload
 	decodeStructured(t, getRes, &settingsOut)
 	if settingsOut.EnvExists || settingsOut.EnvPath != wantEnvPath {
 		t.Fatalf("expected env_exists=false and env_path=%q, got %+v", wantEnvPath, settingsOut)
@@ -1211,52 +1224,25 @@ func TestAppAuthToolsGetSettingsConfigureAndProbe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("app_refresh_auth (missing .env): %v", err)
 	}
-	var missingOut AuthProbeResult
-	decodeStructured(t, missingRes, &missingOut)
-	if missingOut.OK || missingOut.EnvExists || missingOut.EnvPath != wantEnvPath {
-		t.Fatalf("expected fail-fast when .env is missing, got %+v", missingOut)
+	if !missingRes.IsError {
+		t.Fatalf("expected fail-fast error when .env is missing, got %+v", missingRes)
 	}
 
-	// 3. app_configure_enterprise_auth rejects invalid workspace before mutating .env.
-	badWSRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_configure_enterprise_auth",
-		Arguments: map[string]any{
-			"workspace": "/etc/passwd",
-			"project":   "valid-proj-id",
-			"location":  "global",
-		},
-	})
-	if err == nil && !badWSRes.IsError {
-		t.Fatalf("expected app_configure_enterprise_auth to reject invalid workspace")
-	}
-	if _, statErr := os.Stat(wantEnvPath); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("expected .env not to be written when workspace validation fails")
-	}
-
-	// 4. Configure injectable AuthProbe and verify save + app_get_settings + probe success + secret redaction.
-	probeCalls := 0
-	var probeErr error
-	rt.ai.authProbe = func(_ context.Context, summary AISettingsSummary, settings AISettings) error {
-		probeCalls++
-		return probeErr
-	}
-
-	validWS := t.TempDir()
+	// 3. app_configure_enterprise_auth saves without probing.
 	cfgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_configure_enterprise_auth",
 		Arguments: map[string]any{
-			"workspace": validWS,
-			"project":   "demo-enterprise-proj",
-			"location":  "us-central1",
+			"project":  "demo-enterprise-proj",
+			"location": "us-central1",
 		},
 	})
 	if err != nil {
 		t.Fatalf("app_configure_enterprise_auth: %v", err)
 	}
-	var cfgOut SettingsOutput
+	var cfgOut auth.SettingsPayload
 	decodeStructured(t, cfgRes, &cfgOut)
-	if !cfgOut.Saved || !cfgOut.EnvExists || cfgOut.Auth.Project != "demo-enterprise-proj" || cfgOut.Auth.Location != "us-central1" {
-		t.Fatalf("unexpected SettingsOutput from configure: %+v", cfgOut)
+	if !cfgOut.EnvExists || cfgOut.Auth.Project != "demo-enterprise-proj" || cfgOut.Auth.Location != "us-central1" {
+		t.Fatalf("unexpected SettingsPayload from configure: %+v", cfgOut)
 	}
 	if probeCalls != 0 {
 		t.Fatalf("app_configure_enterprise_auth must save only without probing, got %d probe calls", probeCalls)
@@ -1265,61 +1251,60 @@ func TestAppAuthToolsGetSettingsConfigureAndProbe(t *testing.T) {
 	// app_get_settings reflects newly saved .env.
 	getRes2, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "app_get_settings",
-		Arguments: map[string]any{"workspace": validWS},
+		Arguments: map[string]any{},
 	})
 	if err != nil {
 		t.Fatalf("app_get_settings after configure: %v", err)
 	}
-	var settingsOut2 SettingsOutput
+	var settingsOut2 auth.SettingsPayload
 	decodeStructured(t, getRes2, &settingsOut2)
 	if !settingsOut2.EnvExists || settingsOut2.Auth.Project != "demo-enterprise-proj" || settingsOut2.Auth.Location != "us-central1" {
 		t.Fatalf("unexpected app_get_settings after configure: %+v", settingsOut2)
 	}
 
-	// Write API key .env and run injectable probe success.
+	// 4. Write API key .env and run injectable probe success.
 	const secretKey = "custom-raw-secret-key-987654"
-	if err := os.WriteFile(wantEnvPath, []byte("GOOGLE_GENAI_USE_ENTERPRISE=false\nGEMINI_API_KEY="+secretKey+"\n"), 0600); err != nil {
+	if err := os.WriteFile(wantEnvPath, []byte("GOOGLE_GENAI_USE_ENTERPRISE=false\nGEMINI_API_KEY="+secretKey+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	okRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_refresh_auth",
 		Arguments: map[string]any{
-			"workspace":        validWS,
 			"expected_backend": "gemini_api",
 		},
 	})
 	if err != nil {
 		t.Fatalf("app_refresh_auth success: %v", err)
 	}
-	var okOut AuthProbeResult
+	var okOut auth.SettingsPayload
 	decodeStructured(t, okRes, &okOut)
-	if !okOut.OK || okOut.Backend != "gemini_api" || !okOut.EnvExists || !okOut.Auth.Configured || probeCalls != 1 {
+	if !okOut.EnvExists || !okOut.Auth.Configured || okOut.Auth.Backend != auth.BackendAPIKey || probeCalls != 1 {
 		t.Fatalf("expected injectable probe success (calls=%d), got %+v", probeCalls, okOut)
 	}
 
-	// Injectable probe failure must redact settings.APIKey, Bearer tokens, and AIza... keys.
+	// 5. Injectable probe failure returns a clean secret-free category error (never echoes raw secrets).
 	probeErr = fmt.Errorf("upstream rejected %s with Bearer superSecretBearer99 and AIzaShortKey123", secretKey)
 	failRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_refresh_auth",
 		Arguments: map[string]any{
-			"workspace":        validWS,
 			"expected_backend": "gemini_api",
 		},
 	})
 	if err != nil {
 		t.Fatalf("app_refresh_auth failure: %v", err)
 	}
-	var failOut AuthProbeResult
-	decodeStructured(t, failRes, &failOut)
-	if failOut.OK {
-		t.Fatalf("expected probe failure, got %+v", failOut)
+	if !failRes.IsError {
+		t.Fatalf("expected probe failure IsError=true, got %+v", failRes)
 	}
-	for _, leak := range []string{secretKey, "superSecretBearer99", "AIzaShortKey123"} {
-		if strings.Contains(failOut.Message, leak) {
-			t.Errorf("app_refresh_auth leaked secret %q in message: %q", leak, failOut.Message)
+	var errMsg string
+	for _, c := range failRes.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			errMsg += tc.Text
 		}
 	}
-	if !strings.Contains(failOut.Message, "[REDACTED]") {
-		t.Errorf("expected [REDACTED] marker in probe error message, got %q", failOut.Message)
+	for _, leak := range []string{secretKey, "superSecretBearer99", "AIzaShortKey123"} {
+		if strings.Contains(errMsg, leak) {
+			t.Errorf("app_refresh_auth leaked secret %q in message: %q", leak, errMsg)
+		}
 	}
 }
