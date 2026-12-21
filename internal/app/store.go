@@ -136,6 +136,20 @@ func defaultUIState() UIState {
 	}
 }
 
+func defaultSettingsMap() map[string]any {
+	return map[string]any{
+		"themeMode":         "",
+		"studioMode":        "editor",
+		"docType":           "auto",
+		"keyword":           "",
+		"activeLenses":      []any{"heatmap", "slop", "vale"},
+		"includeLineRanges": true,
+		"modelOverride":     "",
+		"thinkingLevel":     "",
+		"valeScope":         "local",
+	}
+}
+
 // LoadUIState reads persisted Layer 3 UI preferences from ${PLUGIN_DATA}/preferences.json.
 func (s *Store) LoadUIState() (UIState, error) {
 	s.mu.Lock()

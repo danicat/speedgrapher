@@ -16,6 +16,7 @@ import {
   state,
   fileBrowserState,
   runtime,
+  createEmptyParagraphBlock,
   setHidden,
   escapeHtml,
   pathBasename,
@@ -24,6 +25,7 @@ import {
   setSyncStatus,
   showError,
   clearError,
+  showStudioToast,
   hasMessageCapability,
 } from './state.js';
 import { callMcpTool, openExternalLink, openWorkspaceFileInHost } from './api.js';
@@ -81,15 +83,11 @@ export function updateFilePickerLabel() {
   const filePill = document.getElementById('active-file-pill');
   const labelEl = document.getElementById('active-file-label');
   const closeBtn = document.getElementById('btn-close-file');
-  const worktreeCue = document.getElementById('worktree-branch-cue');
-  const isUnbound = Boolean(state.needsWorkspace || !state.workspacePath);
-  const isUnsavedDraft = !isUnbound && !state.filePath && state.blocks.length > 0;
-  const hasDoc = Boolean(!isUnbound && (state.filePath || state.blocks.length > 0));
+  const hasDoc = Boolean(state.hasOpenDocument);
+  const isUnsavedDraft = hasDoc && !state.filePath;
 
   if (labelEl) {
-    if (isUnbound) {
-      labelEl.textContent = 'Connect Workspace';
-    } else if (state.filePath) {
+    if (state.filePath) {
       labelEl.textContent = pathBasename(state.filePath);
     } else if (isUnsavedDraft) {
       labelEl.textContent = 'Untitled';
@@ -102,25 +100,14 @@ export function updateFilePickerLabel() {
     filePill.classList.toggle('is-unsaved-draft', isUnsavedDraft);
     setElementTooltip(
       filePill,
-      isUnbound
-        ? 'Connect this panel to your active workspace'
-        : state.filePath
-          ? state.filePath
-          : isUnsavedDraft
-            ? 'Untitled (unsaved draft)'
-            : 'Switch or open Markdown file',
-      isUnbound ? '' : '⌘O',
+      state.filePath
+        ? state.filePath
+        : isUnsavedDraft
+          ? 'Untitled (unsaved draft)'
+          : 'Switch or open Markdown file',
+      '⌘O',
       'bottom'
     );
-  }
-
-  if (worktreeCue) {
-    const isLinked = !isUnbound && Boolean(state.worktree?.isLinked && state.worktree?.branch);
-    setHidden(worktreeCue, !isLinked);
-    if (isLinked) {
-      const repoLabel = state.worktree.repo || pathBasename(state.workspacePath) || 'repo';
-      setElementTooltip(worktreeCue, `${repoLabel} · ${state.worktree.branch}`, '', 'bottom');
-    }
   }
 
   if (saveBtn) {
@@ -150,36 +137,23 @@ export function startNewFile() {
   }
   closeFileBrowserPopover();
   clearError();
+  state.hasOpenDocument = true;
   state.filePath = '';
+  state.scratchSessionId = '';
+  state.scratchResourceUri = '';
   state.mtimeMs = 0;
   state.fileSize = 0;
   state.lastDiskContent = '';
   state.audit = null;
   state.metrics = { fog: null, slop: null, vale: null, seo: null, geo: null, words: 0, blockHealth: {} };
   state.spans = [];
-  state.blocks = [
-    {
-      id: 'b-1',
-      type: 'paragraph',
-      level: 0,
-      raw: '',
-      baselineRaw: '',
-      reviews: [],
-      startLine: 1,
-      endLine: 1,
-      diff: null,
-      tournament: null,
-      busy: false,
-      busyLabel: '',
-    },
-  ];
+  state.blocks = [createEmptyParagraphBlock('b-1')];
   resetHistoryForDocument('', 'New file');
   setStudioMode('editor');
   updateFilePickerLabel();
   updateDocNavButtons();
   updateHeaderTelemetry();
-  renderCanvas();
-  enterBlockEditMode('b-1');
+  renderCanvas({ forceReload: true, preserveSelection: false });
   setSyncStatus('idle', 'Untitled — unsaved');
 }
 
@@ -211,7 +185,7 @@ export function closeFileBrowserPopover() {
 
 export function toggleNewFileBar(forceVisible = undefined, defaultName = '', options = {}) {
   const next = typeof forceVisible === 'boolean' ? forceVisible : !fileBrowserState.creatingNewFile;
-  const hasDoc = Boolean(state.filePath || state.blocks.length > 0);
+  const hasDoc = Boolean(state.hasOpenDocument);
   const saveDraft = typeof options.saveDraftMode === 'boolean' ? options.saveDraftMode : hasDoc;
 
   fileBrowserState.creatingNewFile = next;
@@ -275,9 +249,9 @@ export async function createNewDocument(rawFilename, rawDir = '', options = {}) 
   const targetDir =
     rawDir ||
     fileBrowserState.currentDir ||
-    (state.filePath ? pathDirname(state.filePath) : state.workspacePath || '');
+    (state.filePath ? pathDirname(state.filePath) : state.workspacePath || state.homeDir || '');
 
-  const hasDoc = Boolean(state.filePath || state.blocks.length > 0);
+  const hasDoc = Boolean(state.hasOpenDocument);
   const shouldSaveContent =
     typeof options.saveCurrentDraft === 'boolean'
       ? options.saveCurrentDraft
@@ -304,26 +278,13 @@ export async function createNewDocument(rawFilename, rawDir = '', options = {}) 
 
     closeFileBrowserPopover();
     applyOpenedDocumentResponse(res, { targetMode: state.studioMode === 'raw' ? 'raw' : 'editor' });
+    if (state.filePath) {
+      showStudioToast(`Saved to ${state.filePath}`);
+    }
 
     if (state.blocks.length === 0) {
-      state.blocks = [
-        {
-          id: 'b-1',
-          type: 'paragraph',
-          level: 0,
-          raw: '',
-          baselineRaw: '',
-          reviews: [],
-          startLine: 1,
-          endLine: 1,
-          diff: null,
-          tournament: null,
-          busy: false,
-          busyLabel: '',
-        },
-      ];
-      renderCanvas();
-      enterBlockEditMode(state.blocks[0].id);
+      state.blocks = [createEmptyParagraphBlock('b-1')];
+      renderCanvas({ forceReload: true, preserveSelection: false });
     }
     return true;
   } catch (err) {
@@ -334,11 +295,6 @@ export async function createNewDocument(rawFilename, rawDir = '', options = {}) 
 }
 
 export async function toggleFileBrowserPopover(forceOpen = undefined) {
-  if (state.needsWorkspace || !state.workspacePath) {
-    closeFileBrowserPopover();
-    document.querySelector('#canvas-unbound button')?.focus();
-    return;
-  }
   const next = typeof forceOpen === 'boolean' ? forceOpen : !fileBrowserState.open;
   if (!next) {
     closeFileBrowserPopover();
@@ -371,7 +327,7 @@ export async function toggleFileBrowserPopover(forceOpen = undefined) {
 
   const startDir = state.filePath
     ? pathDirname(state.filePath)
-    : fileBrowserState.currentDir || state.workspacePath || '';
+    : fileBrowserState.currentDir || state.workspacePath || state.homeDir || '';
   await loadFileBrowserDirectory(startDir);
 }
 
@@ -432,10 +388,11 @@ export function renderFileBrowserPopover() {
   const dirLabel = document.getElementById('fb-current-dir');
   const upBtn = document.getElementById('fb-btn-up');
   const wsBtn = document.getElementById('fb-root-workspace');
+  const homeBtn = document.getElementById('fb-root-home');
   const listEl = document.getElementById('fb-entry-list');
   if (!listEl) return;
 
-  const home = fileBrowserState.homeDir;
+  const home = fileBrowserState.homeDir || state.homeDir || '';
   let displayDir = fileBrowserState.currentDir || '';
   if (home && displayDir.startsWith(home)) {
     displayDir = `~${displayDir.slice(home.length) || '/'}`;
@@ -455,6 +412,11 @@ export function renderFileBrowserPopover() {
       'active',
       Boolean(fileBrowserState.workspaceDir && fileBrowserState.currentDir === fileBrowserState.workspaceDir)
     );
+  }
+
+  if (homeBtn) {
+    setHidden(homeBtn, !home);
+    homeBtn.classList.toggle('active', Boolean(home && fileBrowserState.currentDir === home));
   }
 
   const entries = getFilteredFileBrowserEntries();
@@ -507,7 +469,7 @@ export function renderFileBrowserPopover() {
       (f) => f.name.toLowerCase() === candidateName.toLowerCase()
     );
     if (!exactExists) {
-      const isUnsavedDraft = !state.filePath && state.blocks.length > 0;
+      const isUnsavedDraft = state.hasOpenDocument && !state.filePath;
       const createRowBtn = document.createElement('button');
       createRowBtn.type = 'button';
       createRowBtn.className = 'fb-entry-item fb-entry-create';
@@ -553,7 +515,10 @@ export function closeCurrentDocument() {
     runtime.syncDebounceTimer = null;
   }
   destroyWysiwygEditor();
+  state.hasOpenDocument = false;
   state.filePath = '';
+  state.scratchSessionId = '';
+  state.scratchResourceUri = '';
   state.mtimeMs = 0;
   state.fileSize = 0;
   state.lastDiskContent = '';
@@ -766,7 +731,10 @@ export function handleMarkdownLinkClick(e, linkEl) {
 }
 
 function applyOpenedDocumentResponse(res, options = {}) {
+  state.hasOpenDocument = true;
   state.filePath = res.path || '';
+  state.scratchSessionId = '';
+  state.scratchResourceUri = '';
   state.mtimeMs = res.mtimeMs || 0;
   state.fileSize = typeof res.size === 'number' ? res.size : 0;
   state.lastDiskContent = typeof res.content === 'string' ? res.content : '';
@@ -875,7 +843,7 @@ export function scheduleDebouncedSync(source = 'user', label = 'Edited prose') {
 }
 
 export async function syncDocumentToDisk(source = 'user', label = 'Edited prose', options = {}) {
-  if (state.blocks.length === 0 && !state.filePath) return;
+  if (!state.hasOpenDocument && !state.filePath) return;
   if (runtime.syncDebounceTimer) {
     clearTimeout(runtime.syncDebounceTimer);
     runtime.syncDebounceTimer = null;

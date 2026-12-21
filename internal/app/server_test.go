@@ -33,6 +33,8 @@ import (
 	"github.com/danicat/mcp-app-kit/auth/gemini"
 	"github.com/danicat/mcp-app-kit/bind"
 	"github.com/danicat/mcp-app-kit/mcpui"
+	"github.com/danicat/mcp-app-kit/scratch"
+	"github.com/danicat/mcp-app-kit/settings"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/genai"
 )
@@ -79,19 +81,43 @@ func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, adve
 		t.Fatalf("NewAuthStore: %v", err)
 	}
 	logger := NewLogger(dataDir)
+	pluginRoot := filepath.Join("..", "..")
+	guard, err := newPathGuardWithPluginRoot(nil, pluginRoot)
+	if err != nil {
+		t.Fatalf("newPathGuardWithPluginRoot: %v", err)
+	}
+	scratchStore, err := scratch.NewStore(scratch.Options{
+		DataDir:   dataDir,
+		AppScheme: "speedgrapher",
+		Guard:     guard,
+	})
+	if err != nil {
+		t.Fatalf("scratch.NewStore: %v", err)
+	}
+	settingsStore, err := settings.NewStore(settings.Options{
+		AppName:    "speedgrapher",
+		DataDir:    dataDir,
+		PluginRoot: pluginRoot,
+		Defaults:   defaultSettingsMap(),
+	})
+	if err != nil {
+		t.Fatalf("settings.NewStore: %v", err)
+	}
 	rt := &runtimeApp{
 		cfg: Config{
 			DataDir:       dataDir,
 			WorkspaceDir:  wsDir,
-			PluginRoot:    filepath.Join("..", ".."),
+			PluginRoot:    pluginRoot,
 			ValeBinPath:   valeBin,
 			GeminiOptions: geminiOpts,
 		},
 		store:     store,
+		settings:  settingsStore,
+		scratch:   scratchStore,
 		authStore: authStore,
 		provider:  provider,
 		logger:    logger,
-		ai:        NewAIClient(authStore, provider, store, logger, filepath.Join("..", "..")),
+		ai:        NewAIClient(authStore, provider, store, logger, pluginRoot),
 		bind: bind.NewStore[boundWorkspace](bind.Options{
 			TTL:        bind.DefaultTTL,
 			MaxEntries: 64,
@@ -807,6 +833,7 @@ func TestUICapabilityGate(t *testing.T) {
 		"app_read_image",
 		"app_ai_rewrite",
 		"app_tournament",
+		"app_save_scratch",
 		"app_wait_workspace_bind",
 		"app_configure_enterprise_auth",
 		"app_refresh_auth",
@@ -1306,5 +1333,403 @@ func TestAppAuthToolsGetSettingsConfigureAndProbe(t *testing.T) {
 		if strings.Contains(errMsg, leak) {
 			t.Errorf("app_refresh_auth leaked secret %q in message: %q", leak, errMsg)
 		}
+	}
+}
+
+func TestUnboundHomeReadWriteAndConfinement(t *testing.T) {
+	ctx := context.Background()
+	tmpHome := t.TempDir()
+	setTestHomeDir(t, tmpHome)
+	t.Setenv(EnvAllowedRoots, "")
+
+	canonHome, err := filepath.EvalSymlinks(tmpHome)
+	if err != nil {
+		canonHome = filepath.Clean(tmpHome)
+	}
+
+	notesDir := filepath.Join(tmpHome, "Notes")
+	if err := os.MkdirAll(notesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pluginRoot := filepath.Join(tmpHome, "plugin-install")
+	if err := os.MkdirAll(pluginRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pluginDoc := filepath.Join(pluginRoot, "README.md")
+	if err := os.WriteFile(pluginDoc, []byte("# Plugin Docs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	outsideDir := t.TempDir()
+	outsideDoc := filepath.Join(outsideDir, "outside.md")
+	if err := os.WriteFile(outsideDoc, []byte("# Outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	session, rt, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+	rt.cfg.PluginRoot = pluginRoot
+
+	// 1. Unbound app_list_dir with empty workspace and empty dir defaults to $HOME and blocks parentDir above $HOME.
+	listRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_list_dir",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("unbound app_list_dir {}: %v", err)
+	}
+	var listOut map[string]any
+	decodeStructured(t, listRes, &listOut)
+	if listOut["currentDir"] != canonHome {
+		t.Fatalf("unbound app_list_dir currentDir = %v, want %q", listOut["currentDir"], canonHome)
+	}
+	if parent, _ := listOut["parentDir"].(string); parent != "" {
+		t.Fatalf("expected empty parentDir at $HOME root, got %q", parent)
+	}
+
+	// Navigating above $HOME must be rejected when unbound.
+	if above := filepath.Dir(canonHome); above != canonHome {
+		aboveRes, callErr := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "app_list_dir",
+			Arguments: map[string]any{"dir": above},
+		})
+		if callErr == nil && !aboveRes.IsError {
+			t.Fatalf("expected app_list_dir above $HOME (%q) to be rejected", above)
+		}
+	}
+
+	// 2. Unbound app_create_doc inside $HOME writes real file and returns canonical path.
+	createRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_create_doc",
+		Arguments: map[string]any{
+			"filename": "standup.md",
+			"dir":      notesDir,
+			"content":  "# Standup\n\nInitial notes.\n",
+		},
+	})
+	if err != nil {
+		t.Fatalf("unbound app_create_doc: %v", err)
+	}
+	var created DocResult
+	decodeStructured(t, createRes, &created)
+	wantPath := filepath.Join(canonHome, "Notes", "standup.md")
+	if created.Path != wantPath {
+		t.Fatalf("unbound app_create_doc path = %q, want %q", created.Path, wantPath)
+	}
+
+	// 3. Unbound app_open_doc & app_sync_doc inside $HOME succeed.
+	openRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_open_doc",
+		Arguments: map[string]any{"path": created.Path},
+	})
+	if err != nil {
+		t.Fatalf("unbound app_open_doc: %v", err)
+	}
+	var opened DocResult
+	decodeStructured(t, openRes, &opened)
+	if opened.Path != wantPath || opened.Content != "# Standup\n\nInitial notes.\n" {
+		t.Fatalf("unexpected unbound app_open_doc output: %+v", opened)
+	}
+
+	updatedMD := "# Standup\n\nUpdated notes.\n"
+	syncRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_sync_doc",
+		Arguments: map[string]any{
+			"path":    created.Path,
+			"content": updatedMD,
+		},
+	})
+	if err != nil {
+		t.Fatalf("unbound app_sync_doc: %v", err)
+	}
+	var synced DocResult
+	decodeStructured(t, syncRes, &synced)
+	if synced.Path != wantPath || synced.Content != updatedMD {
+		t.Fatalf("unexpected unbound app_sync_doc output: %+v", synced)
+	}
+	diskBytes, err := os.ReadFile(wantPath)
+	if err != nil || string(diskBytes) != updatedMD {
+		t.Fatalf("disk content mismatch after unbound sync: err=%v got=%q", err, string(diskBytes))
+	}
+
+	// 4. Paths outside $HOME are rejected in unbound mode.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"app_list_dir", map[string]any{"dir": outsideDir}},
+		{"app_open_doc", map[string]any{"path": outsideDoc}},
+		{"app_create_doc", map[string]any{"filename": "nope.md", "dir": outsideDir, "content": "# No\n"}},
+		{"app_sync_doc", map[string]any{"path": outsideDoc, "content": "# Nope\n"}},
+	} {
+		res, callErr := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      tc.tool,
+			Arguments: tc.args,
+		})
+		if callErr == nil && !res.IsError {
+			t.Errorf("expected unbound %s outside $HOME to be rejected", tc.tool)
+		}
+	}
+
+	// 5. PluginRoot read-only protection: reads allowed, writes rejected.
+	pluginOpenRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_open_doc",
+		Arguments: map[string]any{"path": pluginDoc},
+	})
+	if err != nil || pluginOpenRes.IsError {
+		t.Fatalf("expected unbound read inside PluginRoot to succeed, got err=%v res=%+v", err, pluginOpenRes)
+	}
+	if res, callErr := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_sync_doc",
+		Arguments: map[string]any{"path": pluginDoc, "content": "# Tampered\n"},
+	}); callErr == nil && !res.IsError {
+		t.Fatalf("expected unbound app_sync_doc inside PluginRoot to be rejected")
+	}
+	if res, callErr := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_create_doc",
+		Arguments: map[string]any{"filename": "tamper.md", "dir": pluginRoot, "content": "# Tamper\n"},
+	}); callErr == nil && !res.IsError {
+		t.Fatalf("expected unbound app_create_doc inside PluginRoot to be rejected")
+	}
+}
+
+func TestConnectWorkspaceBindErrorRejection(t *testing.T) {
+	ctx := context.Background()
+	session, _, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+
+	const reason = "No active workspace is attached to this conversation."
+
+	// 1. Wait-then-reject wakes up immediately with structured rejection (not an MCP tool error).
+	token1 := "bind_rej_alpha_1234567890"
+	type waitOut struct {
+		res *mcp.CallToolResult
+		err error
+	}
+	ch := make(chan waitOut, 1)
+	go func() {
+		r, e := session.CallTool(ctx, &mcp.CallToolParams{
+			Name: "app_wait_workspace_bind",
+			Arguments: map[string]any{
+				"bind_token": token1,
+				"timeout_ms": 5000,
+			},
+		})
+		ch <- waitOut{res: r, err: e}
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	openRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "open_speedgrapher",
+		Arguments: map[string]any{
+			"bind_token": token1,
+			"bind_error": reason,
+		},
+	})
+	if err != nil {
+		t.Fatalf("open_speedgrapher bind_error: %v", err)
+	}
+	var openOut OpenResult
+	decodeStructured(t, openRes, &openOut)
+	if !openOut.NeedsWorkspace || openOut.BindError != reason {
+		t.Fatalf("unexpected openOut on bind_error: %+v", openOut)
+	}
+
+	got := <-ch
+	if got.err != nil {
+		t.Fatalf("app_wait_workspace_bind rejected transport error: %v", got.err)
+	}
+	var waitRes WaitWorkspaceBindResult
+	decodeStructured(t, got.res, &waitRes)
+	if waitRes.Bound || !waitRes.Rejected || waitRes.RejectReason != reason {
+		t.Fatalf("expected structured rejection, got %+v", waitRes)
+	}
+
+	// 2. Reject-then-wait returns immediately with structured rejection.
+	token2 := "bind_rej_beta_9876543210"
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "open_speedgrapher",
+		Arguments: map[string]any{
+			"bind_token": token2,
+			"bind_error": reason,
+		},
+	}); err != nil || res.IsError {
+		t.Fatalf("open_speedgrapher pre-reject failed: err=%v res=%+v", err, res)
+	}
+	waitRes2, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_wait_workspace_bind",
+		Arguments: map[string]any{
+			"bind_token": token2,
+			"timeout_ms": 2000,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_wait_workspace_bind pre-reject: %v", err)
+	}
+	var waitOut2 WaitWorkspaceBindResult
+	decodeStructured(t, waitRes2, &waitOut2)
+	if waitOut2.Bound || !waitOut2.Rejected || waitOut2.RejectReason != reason {
+		t.Fatalf("expected immediate structured rejection, got %+v", waitOut2)
+	}
+}
+
+func TestScratchSaveAndReadResource(t *testing.T) {
+	ctx := context.Background()
+	session, _, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+
+	content1 := "# Scratch Draft\n\nUnsaved thoughts.\n"
+	res1, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_scratch",
+		Arguments: map[string]any{
+			"content": content1,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_save_scratch default: %v", err)
+	}
+	var out1 SaveScratchResult
+	decodeStructured(t, res1, &out1)
+	if out1.SessionID == "" || out1.Name != "untitled.md" || out1.Bytes != int64(len(content1)) {
+		t.Fatalf("unexpected SaveScratchResult: %+v", out1)
+	}
+	wantPrefix := "speedgrapher://scratch/" + out1.SessionID + "/untitled.md"
+	if out1.ResourceURI != wantPrefix {
+		t.Fatalf("resourceUri = %q, want %q", out1.ResourceURI, wantPrefix)
+	}
+
+	readRes, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: out1.ResourceURI})
+	if err != nil {
+		t.Fatalf("ReadResource(%q): %v", out1.ResourceURI, err)
+	}
+	if len(readRes.Contents) != 1 || readRes.Contents[0].Text != content1 || !strings.HasPrefix(readRes.Contents[0].MIMEType, "text/markdown") {
+		t.Fatalf("unexpected scratch resource contents: %+v", readRes.Contents)
+	}
+
+	// Reuse session with unsuffixed name -> sanitized to .md.
+	content2 := "# Second Draft\n\nMore prose.\n"
+	res2, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_scratch",
+		Arguments: map[string]any{
+			"session_id": out1.SessionID,
+			"name":       "notes",
+			"content":    content2,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_save_scratch reuse session: %v", err)
+	}
+	var out2 SaveScratchResult
+	decodeStructured(t, res2, &out2)
+	if out2.SessionID != out1.SessionID || out2.Name != "notes.md" {
+		t.Fatalf("unexpected second SaveScratchResult: %+v", out2)
+	}
+	readRes2, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: out2.ResourceURI})
+	if err != nil {
+		t.Fatalf("ReadResource(%q): %v", out2.ResourceURI, err)
+	}
+	if len(readRes2.Contents) != 1 || readRes2.Contents[0].Text != content2 {
+		t.Fatalf("unexpected second scratch resource contents: %+v", readRes2.Contents)
+	}
+}
+
+func TestTwoTierSettingsGlobalWorkspaceAndReset(t *testing.T) {
+	ctx := context.Background()
+	session, _, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+
+	wsDir := t.TempDir()
+
+	// 1. Initial app_get_state includes HomeDir and default two-tier Settings snapshot.
+	initRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_state",
+		Arguments: map[string]any{"workspace": wsDir},
+	})
+	if err != nil {
+		t.Fatalf("app_get_state initial: %v", err)
+	}
+	var initState AppStateResult
+	decodeStructured(t, initRes, &initState)
+	if initState.HomeDir == "" || initState.Settings == nil || !initState.Settings.WorkspaceBound {
+		t.Fatalf("expected HomeDir and bound Settings snapshot, got homeDir=%q settings=%+v", initState.HomeDir, initState.Settings)
+	}
+	if initState.Settings.Effective["studioMode"] != "editor" || initState.Settings.Effective["valeScope"] != "local" {
+		t.Fatalf("unexpected default effective settings: %+v", initState.Settings.Effective)
+	}
+
+	// 2. Save global tier preferences.
+	globalRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_settings",
+		Arguments: map[string]any{
+			"workspace": wsDir,
+			"scope":     "global",
+			"patch": map[string]any{
+				"themeMode": "dark",
+				"keyword":   "global-kw",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_save_settings global: %v", err)
+	}
+	var globalOut SaveAppSettingsResult
+	decodeStructured(t, globalRes, &globalOut)
+	if globalOut.Settings == nil || globalOut.Settings.Effective["themeMode"] != "dark" || globalOut.Settings.Effective["keyword"] != "global-kw" {
+		t.Fatalf("unexpected global settings result: %+v", globalOut.Settings)
+	}
+
+	// 3. Save workspace tier overrides.
+	wsRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_settings",
+		Arguments: map[string]any{
+			"workspace": wsDir,
+			"scope":     "workspace",
+			"patch": map[string]any{
+				"keyword":   "ws-kw",
+				"valeScope": "global",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_save_settings workspace: %v", err)
+	}
+	var wsOut SaveAppSettingsResult
+	decodeStructured(t, wsRes, &wsOut)
+	if wsOut.Settings == nil || wsOut.Settings.Effective["keyword"] != "ws-kw" || wsOut.Settings.Effective["themeMode"] != "dark" || len(wsOut.Settings.Overrides) != 2 {
+		t.Fatalf("unexpected workspace override settings: %+v", wsOut.Settings)
+	}
+
+	// 4. reset_key removes a single workspace override, falling back to global.
+	resetKeyRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_settings",
+		Arguments: map[string]any{
+			"workspace": wsDir,
+			"reset_key": "keyword",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_save_settings reset_key: %v", err)
+	}
+	var resetKeyOut SaveAppSettingsResult
+	decodeStructured(t, resetKeyRes, &resetKeyOut)
+	if resetKeyOut.Settings == nil || resetKeyOut.Settings.Effective["keyword"] != "global-kw" || resetKeyOut.Settings.Effective["valeScope"] != "global" || len(resetKeyOut.Settings.Overrides) != 1 {
+		t.Fatalf("unexpected reset_key settings: %+v", resetKeyOut.Settings)
+	}
+
+	// 5. reset_workspace clears all workspace overrides.
+	resetWSRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_settings",
+		Arguments: map[string]any{
+			"workspace":       wsDir,
+			"reset_workspace": true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_save_settings reset_workspace: %v", err)
+	}
+	var resetWSOut SaveAppSettingsResult
+	decodeStructured(t, resetWSRes, &resetWSOut)
+	if resetWSOut.Settings == nil || len(resetWSOut.Settings.Overrides) != 0 || resetWSOut.Settings.Effective["valeScope"] != "local" || resetWSOut.Settings.Effective["themeMode"] != "dark" {
+		t.Fatalf("unexpected reset_workspace settings: %+v", resetWSOut.Settings)
 	}
 }

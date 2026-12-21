@@ -59,7 +59,6 @@ import {
   hideLensPopover,
   updateHeaderTelemetry,
   closeAllPopovers,
-  syncAISetupGateVisibility,
 } from './popovers.js';
 import {
   openCommentPopoverForBlock,
@@ -99,7 +98,7 @@ export function setStudioMode(mode, options = {}) {
 
   if (prev === 'raw' && next !== 'raw') {
     const rawEditor = document.getElementById('raw-markdown-editor');
-    if (rawEditor && (state.filePath || state.blocks.length > 0)) {
+    if (rawEditor && state.hasOpenDocument) {
       const currentSerialized = serializeBlocksToMarkdown(state.blocks);
       if (rawEditor.value !== currentSerialized) {
         state.blocks = parseDocumentIntoBlocks(rawEditor.value);
@@ -132,12 +131,12 @@ export function setStudioMode(mode, options = {}) {
     }
   }
 
-  const showStrip = next !== 'reader';
-  const showLenses = next === 'editor' || next === 'reviewer';
-  const showUndoRedo = next === 'editor' || next === 'reviewer' || next === 'raw';
-  const hasDoc = Boolean(state.filePath || state.blocks.length > 0);
+  const hasDoc = Boolean(state.hasOpenDocument);
+  const showStrip = hasDoc && next !== 'reader';
+  const showLenses = hasDoc && (next === 'editor' || next === 'reviewer');
+  const showUndoRedo = hasDoc && (next === 'editor' || next === 'reviewer' || next === 'raw');
 
-  // Zone 2 collapses completely (0px) in Reader mode!
+  // Zone 2 collapses completely (0px) in Reader mode or when no document is open!
   setHidden('zone-strip', !showStrip);
   setHidden('editor-lens-cluster', !showLenses);
   const showFormatToolbar = next === 'editor' && hasDoc;
@@ -280,7 +279,6 @@ export function setHighlightedBlock(blockId) {
 }
 
 export function renderCanvas(options = {}) {
-  syncAISetupGateVisibility();
   const canvasEl = document.getElementById('block-canvas');
   const wysiwygWrapEl = document.getElementById('wysiwyg-editor-wrap');
   const rawWrapEl = document.getElementById('raw-editor-wrap');
@@ -294,22 +292,8 @@ export function renderCanvas(options = {}) {
     });
   }
 
-  if (state.needsWorkspace || !state.workspacePath) {
-    setHidden('canvas-unbound', false);
-    setHidden('canvas-empty', true);
-    setHidden('block-canvas', true);
-    if (wysiwygWrapEl) setHidden(wysiwygWrapEl, true);
-    setHidden('editor-format-toolbar', true);
-    setHidden('editor-link-popover', true);
-    setHidden('editor-image-popover', true);
-    if (rawWrapEl) setHidden(rawWrapEl, true);
-    setHidden('sheet-footer', true);
-    return;
-  }
-
-  setHidden('canvas-unbound', true);
-
-  if (!state.filePath && state.blocks.length === 0) {
+  if (!state.hasOpenDocument) {
+    setHidden('zone-strip', true);
     setHidden('canvas-empty', false);
     setHidden('block-canvas', true);
     if (wysiwygWrapEl) setHidden(wysiwygWrapEl, true);
@@ -321,6 +305,8 @@ export function renderCanvas(options = {}) {
     renderEmptyState();
     return;
   }
+
+  setHidden('zone-strip', state.studioMode === 'reader');
 
   if (state.studioMode === 'raw') {
     setHidden('canvas-empty', true);
@@ -449,7 +435,7 @@ export function renderCanvas(options = {}) {
           <div class="block-header-right">
             ${commentTriggerHtml}
             ${sendChatBtnHtml}
-            <button class="block-mini-icon" type="button" data-action="cmd" aria-label="Local AI rewrite" data-tip="Local AI Rewrite" data-axis="top">
+            <button class="block-mini-icon" type="button" data-action="cmd" aria-label="AI Rewrite" data-tip="AI Rewrite" data-axis="top">
               ${ICONS.aiWand(13)}
             </button>
           </div>
@@ -470,10 +456,10 @@ export function renderCanvas(options = {}) {
             ${doneBtnHtml}
             ${commentTriggerHtml}
             ${sendChatBtnHtml}
-            <button class="block-mini-icon" type="button" data-action="cmd" aria-label="Local AI rewrite" data-tip="Local AI Rewrite" data-axis="top">
+            <button class="block-mini-icon" type="button" data-action="cmd" aria-label="AI Rewrite" data-tip="AI Rewrite" data-axis="top">
               ${ICONS.aiWand(13)}
             </button>
-            <button class="block-mini-icon" type="button" data-action="tourney" aria-label="Local AI 3 Angles" data-tip="Local AI: 3 Angles" data-axis="top">
+            <button class="block-mini-icon" type="button" data-action="tourney" aria-label="3 Angles" data-tip="3 Angles" data-axis="top">
               ${ICONS.tourney(13)}
             </button>
           </div>
@@ -1171,7 +1157,7 @@ export function createInlineDiffCard(block, diffObj) {
       : '';
   card.innerHTML = `
     <div class="diff-card-header">
-      <span class="diff-source-badge">${escapeHtml(diffObj.source || 'Local AI Proposal')}</span>
+      <span class="diff-source-badge">${escapeHtml(diffObj.source || 'App AI Proposal')}</span>
       <div class="diff-actions">
         <button class="btn-success" type="button" data-action="accept">${escapeHtml(diffObj.acceptLabel || 'Accept')}</button>
         <button class="btn-secondary" type="button" data-action="reject">${escapeHtml(diffObj.rejectLabel || 'Reject')}</button>
@@ -1258,7 +1244,7 @@ export function createTournamentCard(block) {
   const header = document.createElement('div');
   header.className = 'tourney-card-header';
   header.innerHTML = `
-    <span class="diff-source-badge" data-tip="Click sentences from any angle to combine into a composite paragraph" data-axis="top">Local AI · 3 Angles${escapeHtml(modelBadge)}</span>
+    <span class="diff-source-badge" data-tip="Click sentences from any angle to combine into a composite paragraph" data-axis="top">App AI · 3 Angles${escapeHtml(modelBadge)}</span>
     <div class="diff-actions">
       <button class="btn-secondary" type="button" data-action="regenerate-tourney" aria-label="Generate 3 fresh angles" data-tip="Regenerate 3 angles" data-axis="top">${ICONS.refresh(13)}</button>
       <button class="btn-success" type="button" data-action="accept-composite">Accept</button>

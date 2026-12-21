@@ -20,9 +20,24 @@ import (
 	"testing"
 )
 
+func setTestHomeDir(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+}
+
 func TestSpeedgrapherAllowedRootsEnv(t *testing.T) {
-	allowed := t.TempDir()
-	outside := t.TempDir()
+	tmpHome := t.TempDir()
+	setTestHomeDir(t, tmpHome)
+
+	allowed := filepath.Join(tmpHome, "allowed")
+	outside := filepath.Join(tmpHome, "outside")
+	if err := os.MkdirAll(allowed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	allowedDoc := filepath.Join(allowed, "post.md")
 	outsideDoc := filepath.Join(outside, "secret.md")
 	if err := os.WriteFile(allowedDoc, []byte("# Hello\n"), 0o644); err != nil {
@@ -49,8 +64,11 @@ func TestSpeedgrapherAllowedRootsEnv(t *testing.T) {
 }
 
 func TestAntigravityWorktreePathsAllowedByDefault(t *testing.T) {
+	tmpHome := t.TempDir()
+	setTestHomeDir(t, tmpHome)
 	t.Setenv(EnvAllowedRoots, "")
-	worktree := filepath.Join(t.TempDir(), ".gemini", "antigravity", "worktrees", "chibiten", "add_sega_cd_support")
+
+	worktree := filepath.Join(tmpHome, ".gemini", "antigravity", "worktrees", "chibiten", "add_sega_cd_support")
 	if err := os.MkdirAll(worktree, 0o755); err != nil {
 		t.Fatal(err)
 	}

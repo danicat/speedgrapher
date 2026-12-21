@@ -25,16 +25,16 @@ Speedgrapher uses a four-zone side-pane layout designed for narrow panels withou
 
 | Zone | What it holds |
 | :--- | :--- |
-| **1. Top bar** | Pastel Speedgrapher mark, active filename switcher (`⌘O`), mode buttons (**Reader**, **Editor**, **Reviewer**, **Raw**), and **Settings** (`⌘,`). |
-| **2. Contextual strip** | Collapses in **Reader** mode. In other modes, holds icon toggles for **Heatmap**, **Slop**, **Vale**, and **Fog** lenses, **SEO & GEO** (`G`), undo/redo, **Local AI Rewrite** (`⇧⌘K`), and **Save** (`⌘S`). |
-| **3. Main stage** | Clean document sheet with inline local images, clickable Hugo `ref` and `relref` links, and inline drawers for file browsing, search audits, and review notes. |
-| **4. Agent Dock** | Dedicated to your main coding agent. Stages chips (`Review Notes`, active line range, or a file pointer) without dumping full files inline. Click **Attach** (`⇧⌘↵`) to queue items for your next chat message (`updateModelContext`), or **Send** (`⌘↵`) to start an agent turn right away (`sendMessage`) without replacing queued items. |
+| **1. Top bar** | Pastel Speedgrapher mark, active filename switcher (`⌘O`), mode buttons (**Reader**, **Editor**, **Reviewer**, **Raw**), **Bind to Workspace** control, and **Settings** (`⌘,`). |
+| **2. Contextual strip** | Collapses in **Reader** mode and when no document is open. In other modes, holds icon toggles for **Heatmap**, **Slop**, **Vale**, and **Fog** lenses, **SEO & GEO** (`G`), undo/redo, **AI Rewrite** (`⇧⌘K`), and **Save** (`⌘S`). |
+| **3. Main stage** | Clean document sheet with inline local images, clickable Hugo `ref` and `relref` links, and inline drawers for file browsing (`$HOME` or bound workspace), search audits, and review notes. |
+| **4. Agent Dock** | Dedicated to **Host AI** (your main coding agent). Stages chips (`Review Notes`, active line range, or a file/scratch resource pointer) without dumping full files inline. Click **Attach** (`⇧⌘↵`) to queue items for your next chat message (`updateModelContext`), or **Send** (`⌘↵`) to start an agent turn right away (`sendMessage`) without replacing queued items. |
 
 ### Four document modes
 
 - **Reader (`1`)**: Clean read-only preview with Zone 2 collapsed. Renders local images, tables, code blocks, alerts, task lists, math, Hugo links, and front matter cards without body highlights.
-- **Editor (`2`)**: Continuous Tiptap rich-text editor with a sticky formatting bar for headings, inline styles (`⌘B`, `⌘I`, code), lists, checklists, quotes, alerts, links and Hugo `ref` (`⌘K`), local images and Hugo `figure`, code blocks, and tables. Unchanged blocks stay byte-identical on save. Toggle lenses in Zone 2 to inspect inline suggestions, run local Gemini rewrites, or compare **3 Angles** as in-memory diff cards before writing to disk.
-- **Reviewer (`3`)**: Locks direct text editing and shows `<!-- review: ... -->` comment threads inline below each paragraph. Add or resolve notes in place, run a local Gemini pass in Zone 2, or send staged review notes to your main coding agent from Zone 4.
+- **Editor (`2`)**: Continuous Tiptap rich-text editor with a sticky formatting bar for headings, inline styles (`⌘B`, `⌘I`, code), lists, checklists, quotes, alerts, links and Hugo `ref` (`⌘K`), local images and Hugo `figure`, code blocks, and tables. Unchanged blocks stay byte-identical on save. Toggle lenses in Zone 2 to inspect inline suggestions, run **App AI** rewrites, or compare **3 Angles** as in-memory diff cards before writing to disk.
+- **Reviewer (`3`)**: Locks direct text editing and shows `<!-- review: ... -->` comment threads inline below each paragraph. Add or resolve notes in place, run an **App AI** pass in Zone 2, or send staged review notes to **Host AI** from Zone 4.
 - **Raw (`4`)**: Full Markdown source buffer, including YAML or TOML front matter and raw HTML comment tags, with live disk sync and `⌘Z` / `⇧⌘Z` undo and redo.
 
 ## Settings and configuration
@@ -47,7 +47,7 @@ Speedgrapher splits sign-in settings, project choices, and display options into 
 | **2. Workspace** | `.vale.ini`, `accept.txt`, and `${PLUGIN_DATA}/studio-state/workspaces/<hash>.json` | Optional workspace model, thinking depth, SEO page type (`Auto`, `Page`, `Docs`), target keyword, and project vs. global grammar rules and allowed words. | **Yes.** Saves right away, with a **Reset** button to return to defaults. |
 | **3. Appearance & Chat** | `${PLUGIN_DATA}/preferences.json` | Theme (`Match app`, `Light`, `Dark`), line numbers in chat handoff, and active lenses. | **Yes.** Saves right away. |
 
-To turn on local in-pane Gemini rewrites and **3 Angles**, open **Settings -> Configure AI support** in the side pane, or run the cross-platform CLI:
+To turn on **App AI** rewrites, **3 Angles**, **Resolve Notes**, and **AI Fix**, open **Settings -> Configure AI support** in the side pane (or click any **App AI** button to configure lazily), or run the cross-platform CLI:
 
 ```bash
 speedgrapher setup auth --init                                            # Create mode-0600 .env template for GEMINI_API_KEY

@@ -197,6 +197,7 @@ export async function callMcpTool(name, args = {}, options = {}) {
       name !== 'app_wait_workspace_bind' &&
       name !== 'app_configure_enterprise_auth' &&
       name !== 'app_refresh_auth' &&
+      name !== 'app_save_scratch' &&
       toolArgs.workspace === undefined
     ) {
       toolArgs.workspace = state.workspacePath || '';
@@ -257,11 +258,22 @@ export async function openExternalLink(url) {
   return !res?.isError;
 }
 
-export async function attachContextToModel(text) {
+export async function attachContextToModel(text, resourceLink = null) {
   if (!mcpApp || !state.hostCapabilities?.updateModelContext) {
     return false;
   }
-  const content = text ? [{ type: 'text', text: String(text) }] : [];
+  const content = [];
+  if (text) {
+    content.push({ type: 'text', text: String(text) });
+  }
+  if (resourceLink && typeof resourceLink === 'object' && resourceLink.uri) {
+    content.push({
+      type: 'resource_link',
+      uri: String(resourceLink.uri),
+      name: String(resourceLink.name || 'untitled.md'),
+      mimeType: String(resourceLink.mimeType || 'text/markdown'),
+    });
+  }
   const res = await mcpApp.updateModelContext({ content });
   if (res?.isError) {
     throw new Error('Host rejected attached chat context.');

@@ -71,7 +71,7 @@ export function renderCommentPopover(block) {
         <span class="comment-head-meta">${ICONS.comment(12)}<span>Note${rev.ts ? ` · ${escapeHtml(formatTimestampForHost(rev.ts))}` : ''}</span></span>
         <div class="comment-head-actions">
           ${stageBtnHtml}
-          <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="resolve-ai-single" data-tip="Resolve with local Gemini" data-axis="bottom">${ICONS.aiWand(12)}<span>Local AI</span></button>
+          <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="resolve-ai-single" data-tip="Resolve Notes with App AI" data-axis="bottom">${ICONS.aiWand(12)}<span>Resolve Notes</span></button>
           <button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="save-existing">Save</button>
           <button class="m3-btn m3-btn-primary btn-compact" type="button" data-action="resolve-existing">Resolve</button>
         </div>
@@ -238,7 +238,7 @@ export function renderCommentPopover(block) {
     batchBar.className = 'comment-batch-bar';
     batchBar.innerHTML = `
       <span class="comment-batch-count">${totalDocReviews} review note${totalDocReviews === 1 ? '' : 's'} in file</span>
-      <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="pop-resolve-ai">${ICONS.aiWand(12)}<span>Resolve with Local AI (${totalDocReviews})</span></button>
+      <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="pop-resolve-ai">${ICONS.aiWand(12)}<span>Resolve Notes (${totalDocReviews})</span></button>
     `;
     batchBar.querySelector('[data-action="pop-resolve-ai"]').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -288,7 +288,7 @@ export function createReviewThreadCard(block) {
         <span class="comment-head-meta">${ICONS.comment(12)}<span>L${block.startLine}${rev.ts ? ` · ${escapeHtml(formatTimestampForHost(rev.ts))}` : ''}</span></span>
         <div class="comment-head-actions">
           ${stageBtnHtml}
-          <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="ai-rev" data-tip="Resolve with local Gemini" data-axis="bottom">${ICONS.aiWand(12)}<span>AI</span></button>
+          <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="ai-rev" data-tip="Resolve Notes with App AI" data-axis="bottom">${ICONS.aiWand(12)}<span>AI</span></button>
           <button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="edit-rev">Edit</button>
           <button class="m3-btn m3-btn-primary btn-compact" type="button" data-action="resolve-rev">Resolve</button>
         </div>

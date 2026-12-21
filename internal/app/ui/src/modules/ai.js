@@ -47,7 +47,7 @@ import {
 import {
   updateHeaderTelemetry,
   closeAllPopovers,
-  openAISetupView,
+  ensureAppAIAuth,
 } from './popovers.js';
 import { closeCommentPopover } from './comments.js';
 import { renderCanvas, exitBlockEditMode } from './canvas.js';
@@ -103,7 +103,7 @@ export function openReviewResolutionPrompt(blockId = null, reviewId = null) {
   }
 
   if (titleLabel) {
-    titleLabel.textContent = 'Local AI · Resolve Notes';
+    titleLabel.textContent = 'Resolve Notes';
   }
   if (submitBtn) {
     submitBtn.textContent = targetBlocks.length > 1 ? `Resolve (${targetBlocks.length})` : 'Resolve';
@@ -129,7 +129,7 @@ export function openReviewResolutionPrompt(blockId = null, reviewId = null) {
   }
 
   setHidden('local-ai-bar', false);
-  input.placeholder = 'Describe how local Gemini should resolve these notes…';
+  input.placeholder = 'Describe how App AI should resolve these notes…';
   input.value = 'Address each reviewer comment while preserving technical accuracy and author voice.';
   setTimeout(() => {
     input.focus();
@@ -174,10 +174,8 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
 
   if (targetBlocksInfo.length === 0) return;
 
-  if (!state.aiSettings?.configured) {
-    openAISetupView();
-    return;
-  }
+  const auth = await ensureAppAIAuth('Configure App AI credentials to resolve review notes.');
+  if (!auth?.configured) return;
 
   closeCommentPopover();
   closeAllPopovers();
@@ -264,7 +262,7 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
           newReviews: info.remainingReviews,
           oldReviews: info.allReviews,
           fromDisk: false,
-          source: `Local AI (${res.model || modelLabel})${prop.summary ? ` · ${prop.summary}` : ''}`,
+          source: `App AI (${res.model || modelLabel})${prop.summary ? ` · ${prop.summary}` : ''}`,
           acceptLabel: 'Accept',
           rejectLabel: 'Reject',
         };
@@ -399,11 +397,8 @@ export async function launchVariantTournamentForBlock(blockId) {
   }
   if (initialBlock.busy) return;
 
-  if (!state.aiSettings?.configured) {
-    state.pendingTournamentBlockId = initialBlock.id;
-    openAISetupView();
-    return;
-  }
+  const auth = await ensureAppAIAuth('Configure App AI credentials to generate 3 Angles.');
+  if (!auth?.configured) return;
 
   closeAllPopovers();
   clearError();
@@ -657,7 +652,7 @@ export function openCommandPaletteForBlock(blockId = null, selectedText = '', in
     aiBtn.setAttribute('aria-pressed', 'true');
   }
 
-  if (titleLabel) titleLabel.textContent = 'Local AI Rewrite';
+  if (titleLabel) titleLabel.textContent = 'AI Rewrite';
   if (submitBtn) {
     submitBtn.textContent = 'Rewrite';
   }
@@ -674,7 +669,7 @@ export function openCommandPaletteForBlock(blockId = null, selectedText = '', in
 
   renderCommandPaletteContextPreview(targetBlock, state.cmdSelectedText);
   setHidden('local-ai-bar', false);
-  input.placeholder = 'Describe how local Gemini should rewrite this passage…';
+  input.placeholder = 'Describe how App AI should rewrite this passage…';
   input.value = initialPrompt || '';
   setTimeout(() => {
     input.focus();
@@ -703,10 +698,8 @@ export function dispatchContextualSpanFixToAgent(span) {
 }
 
 export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction) {
-  if (!state.aiSettings?.configured) {
-    openAISetupView();
-    return;
-  }
+  const auth = await ensureAppAIAuth('Configure App AI credentials to run AI Rewrite.');
+  if (!auth?.configured) return;
 
   const targetBlockId = typeof blockOrId === 'string' ? blockOrId : blockOrId?.id || null;
 
@@ -732,7 +725,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
     }
 
     initialBlock.busy = true;
-    initialBlock.busyLabel = `Local AI (${modelLabel}) rewriting paragraph…`;
+    initialBlock.busyLabel = `App AI (${modelLabel}) rewriting paragraph…`;
     setSyncStatus('agent', `${modelLabel} rewriting L${initialBlock.startLine}-${initialBlock.endLine}…`);
     renderCanvas();
 
@@ -791,7 +784,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
         newReviews: liveBlock.reviews || [],
         oldReviews: liveBlock.reviews || [],
         fromDisk: false,
-        source: `Local AI (${res.model || modelLabel})${prop.summary ? ` · ${prop.summary}` : ''}`,
+        source: `App AI (${res.model || modelLabel})${prop.summary ? ` · ${prop.summary}` : ''}`,
         acceptLabel: 'Accept',
         rejectLabel: 'Reject',
       };
@@ -830,7 +823,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
     b.busy = true;
   }
   if (state.blocks[0]) {
-    state.blocks[0].busyLabel = `Local AI (${modelLabel}) staging document diffs…`;
+    state.blocks[0].busyLabel = `App AI (${modelLabel}) staging document diffs…`;
   }
   renderCanvas();
 
@@ -872,7 +865,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
 
     reconcileExternalDiskUpdate(res.fullMarkdown, null, null, {
       fromDisk: false,
-      source: `Local AI Proposal (${res.model || modelLabel})${res.summary ? ` · ${res.summary}` : ''}`,
+      source: `App AI Proposal (${res.model || modelLabel})${res.summary ? ` · ${res.summary}` : ''}`,
     });
   } catch (err) {
     for (const b of state.blocks) {

@@ -4,8 +4,8 @@ go 1.26.2
 
 require (
 	github.com/PuerkitoBio/goquery v1.12.0
-	github.com/danicat/mcp-app-kit v0.1.3
-	github.com/danicat/mcp-app-kit/auth/gemini v0.1.1
+	github.com/danicat/mcp-app-kit v0.2.2
+	github.com/danicat/mcp-app-kit/auth/gemini v0.2.2
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	golang.org/x/sync v0.20.0
 	google.golang.org/genai v1.85.0

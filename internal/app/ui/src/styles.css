@@ -42,7 +42,7 @@
   --ui-fg-muted: var(--color-text-tertiary, #475569);
 
   --ui-outline-subtle: var(--color-border-primary, #cbd5e1);
-  --ui-outline: var(--color-border-secondary, #94a3b8);
+  --ui-outline: var(--color-border-secondary, #64748b);
 
   --ui-accent: var(--color-ring-primary, #2563eb);
   --ui-on-accent: var(--color-text-inverse, #ffffff);
@@ -132,7 +132,7 @@
   --ui-accent: var(--color-ring-primary, #2563eb);
   --ui-on-accent: var(--color-text-inverse, #ffffff);
   --ui-outline-subtle: var(--color-border-primary, #cbd5e1);
-  --ui-outline: var(--color-border-secondary, #94a3b8);
+  --ui-outline: var(--color-border-secondary, #64748b);
 
   --col-slop: #dc2626;
   --col-vale: #b45309;
@@ -171,7 +171,7 @@
   --ui-accent: var(--color-ring-primary, #58a6ff);
   --ui-on-accent: var(--color-text-inverse, #0d1117);
   --ui-outline-subtle: var(--color-border-primary, #30363d);
-  --ui-outline: var(--color-border-secondary, #484f58);
+  --ui-outline: var(--color-border-secondary, #6e7681);
 
   --col-slop: #ff7b72;
   --col-vale: #e3b341;
@@ -4908,16 +4908,150 @@ dialog.settings-dialog::backdrop {
 
 
 
-/* 2-Tab Configure AI Support overlay host (inner UI styled by @danicat/mcp-app-kit-ui/auth-setup.css) */
-.ai-setup-gate {
-  position: absolute;
-  inset: 0;
-  z-index: 85;
-  overflow-y: auto;
-  background: var(--ui-bg);
+/* Zone 1 Workspace Bind slot & Zone 1-below bind error banner slot */
+.workspace-bind-slot {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 
-.ai-setup-gate.hidden,
-.ai-setup-gate[hidden] {
+@container (max-width: 460px) {
+  .workspace-bind-slot .kit-bind-label,
+  .workspace-bind-slot button > span:not(.kit-icon) {
+    display: none;
+  }
+  .workspace-bind-slot button {
+    padding-inline: 7px;
+  }
+  .studio-shell #active-file-pill {
+    min-width: 72px;
+  }
+}
+
+.bind-error-slot {
+  flex-shrink: 0;
+}
+
+.bind-error-slot:empty {
   display: none;
+}
+
+/* Two-Tier Settings custom body projected into Shadow-DOM createSettingsDialog <slot> */
+.kit-settings-custom-body {
+  color: var(--ui-fg);
+  font-family: var(--ui-font-sans);
+  font-size: 13px;
+}
+
+.sg-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.sg-settings-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sg-settings-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sg-settings-label {
+  color: var(--ui-fg);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.sg-settings-input {
+  width: 190px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-outline);
+  background: var(--ui-surface);
+  color: var(--ui-fg);
+  font-size: 12.5px;
+}
+
+.sg-settings-input::placeholder {
+  color: var(--ui-fg-muted);
+}
+
+.sg-settings-checkbox-wrap {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.sg-settings-checkbox-wrap input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ui-accent);
+  cursor: pointer;
+}
+
+.kit-settings-custom-body .seg-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--ui-surface-container);
+  border: 1px solid var(--ui-outline-subtle);
+}
+
+.kit-settings-custom-body .seg-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ui-fg-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.kit-settings-custom-body .seg-btn:hover {
+  color: var(--ui-fg);
+  background: var(--ui-surface-high);
+}
+
+.kit-settings-custom-body .seg-btn.active,
+.kit-settings-custom-body .seg-btn[aria-pressed="true"] {
+  background: var(--ui-accent);
+  color: var(--ui-on-accent);
+  border-color: var(--ui-accent);
+}
+
+.kit-settings-custom-body .kit-settings-override-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.sg-settings-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ui-outline-subtle);
+}
+
+.sg-settings-status {
+  color: var(--ui-fg-muted);
+  font-size: 12px;
 }

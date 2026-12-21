@@ -13,11 +13,26 @@
 // limitations under the License.
 
 import {
+  resolveEffectiveSettings,
+  getScopedSettingValue,
+  isWorkspaceOverridden,
+  applySettingsPatch,
+  resetWorkspaceOverrideKey,
+} from '@danicat/mcp-app-kit-ui/settings';
+import { renderWorkspaceOverrideIndicator } from '@danicat/mcp-app-kit-ui/settings-dialog';
+import {
+  ensureAIAuth,
+  openConfigureAISupport,
+} from '@danicat/mcp-app-kit-ui/auth-setup';
+import { applyTheme as applyKitTheme } from '@danicat/mcp-app-kit-ui/theme';
+import {
   state,
+  DEFAULT_TWO_TIER_SETTINGS,
   runtime,
   setHidden,
   escapeHtml,
   pathBasename,
+  applyThemeMode,
   setSyncStatus,
   showError,
   clearError,
@@ -195,7 +210,7 @@ export function showLensPopover(_anchorEl, span, pinned = true) {
     }
   }
 
-  askAgentBtn.innerHTML = `${ICONS.aiWand(13)}<span>Local Rewrite</span>`;
+  askAgentBtn.innerHTML = `${ICONS.aiWand(13)}<span>AI Rewrite</span>`;
   askAgentBtn.onclick = () => {
     hideLensPopover();
     dispatchContextualSpanFixToAgent(span);
@@ -236,7 +251,7 @@ export function showBlockDiagnosticPopover(_anchorEl, block, diag) {
     </div>
     <div class="diag-issues-list"></div>
     <div class="diag-footer-actions">
-      <button class="m3-btn m3-btn-tonal" type="button" data-action="diag-ask-agent">${ICONS.aiWand(13)}<span>Local Fix (${diag.spans.length})</span></button>
+      <button class="m3-btn m3-btn-tonal" type="button" data-action="diag-ask-agent">${ICONS.aiWand(13)}<span>AI Fix (${diag.spans.length})</span></button>
       <button class="m3-btn m3-btn-outlined" type="button" data-action="diag-tourney">${ICONS.tourney(13)}<span>3 Angles</span></button>
       <button class="m3-btn m3-btn-outlined" type="button" data-action="diag-stage-dock">${ICONS.attach(13)}<span>Stage to Dock</span></button>
     </div>
@@ -267,7 +282,7 @@ export function showBlockDiagnosticPopover(_anchorEl, block, diag) {
           ${hasFix ? `<button class="m3-btn m3-btn-primary" type="button" data-action="fix-span">Apply (${escapeHtml(sp.replacement === '' ? 'Cut' : `"${sp.replacement}"`)})</button>` : ''}
           ${isVocabEligibleRule(ruleId) && term && term.split(/\s+/).length <= 4 ? `<button class="m3-btn m3-btn-outlined" type="button" data-action="vocab-span">+ Vocab</button>` : ''}
           ${isVale && ruleId.includes('.') ? `<button class="m3-btn m3-btn-outlined" type="button" data-action="mute-span">Mute</button>` : ''}
-          <button class="m3-btn m3-btn-tonal" type="button" data-action="ask-agent-span">${ICONS.aiWand(12)}<span>Local Rewrite</span></button>
+          <button class="m3-btn m3-btn-tonal" type="button" data-action="ask-agent-span">${ICONS.aiWand(12)}<span>AI Rewrite</span></button>
         </div>
       `;
 
@@ -839,7 +854,7 @@ export function updateHeaderTelemetry() {
     if (revBtn) {
       revBtn.disabled = totalReviews === 0;
       revBtn.classList.remove('is-dispatched');
-      setElementTooltip(revBtn, 'Resolve review notes (Local AI)', '', 'bottom');
+      setElementTooltip(revBtn, 'Resolve Notes', '', 'bottom');
     }
     setHidden('btn-send-review-agent', isReaderMode || totalReviews === 0);
   }
@@ -847,19 +862,19 @@ export function updateHeaderTelemetry() {
   const localRewriteBtn = document.getElementById('btn-local-ai-rewrite');
   if (localRewriteBtn) {
     localRewriteBtn.disabled = false;
-    setElementTooltip(localRewriteBtn, 'Local AI Rewrite', '⇧⌘K', 'bottom');
+    setElementTooltip(localRewriteBtn, 'AI Rewrite', '⇧⌘K', 'bottom');
   }
 
   const seoFixBtn = document.getElementById('btn-seo-agent-fix');
   if (seoFixBtn) {
     seoFixBtn.disabled = false;
-    setElementTooltip(seoFixBtn, 'Stage frontmatter fixes with local Gemini', '', 'bottom');
+    setElementTooltip(seoFixBtn, 'Stage frontmatter fixes with App AI', '', 'bottom');
   }
 
   const tourneyBtn = document.getElementById('fmt-btn-tourney');
   if (tourneyBtn) {
     tourneyBtn.disabled = false;
-    setElementTooltip(tourneyBtn, 'Local AI: 3 Angles', '', 'bottom');
+    setElementTooltip(tourneyBtn, '3 Angles', '', 'bottom');
   }
 
   renderSeoAndGeoPopover();
@@ -902,9 +917,24 @@ export function toggleSeoPopover() {
 }
 
 let authSetupController = null;
+let aiAuthDialog = null;
+let settingsDialogHandle = null;
 
 export function setAuthSetupController(controller) {
   authSetupController = controller;
+}
+
+export function setAIAuthDialog(dialog) {
+  aiAuthDialog = dialog;
+}
+
+export function setSettingsDialog(dialog) {
+  settingsDialogHandle = dialog;
+}
+
+export async function ensureAppAIAuth(reason = 'Configure App AI credentials to run this feature.') {
+  if (!aiAuthDialog) return null;
+  return await ensureAIAuth(aiAuthDialog, { reason });
 }
 
 export function toAuthStatusSnapshot(res = null) {
@@ -967,14 +997,91 @@ export function applyAuthSettingsPayload(res) {
   if (authSetupController) {
     authSetupController.receiveStatusUpdate(toAuthStatusSnapshot(res));
   }
+  syncSettingsAuthCard();
+}
+
+export function syncSettingsAuthCard() {
+  if (!settingsDialogHandle) return;
+  settingsDialogHandle.setAuthStatus(toAuthStatusSnapshot(), () => {
+    if (aiAuthDialog) {
+      openConfigureAISupport(aiAuthDialog, {
+        reason: 'Configure App AI credentials for Speedgrapher.',
+      });
+    }
+  });
+}
+
+function normalizeTwoTierPrefs(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  const out = {};
+  if (typeof raw.theme === 'string') out.theme = raw.theme || 'host';
+  else if (typeof raw.themeMode === 'string') out.theme = raw.themeMode || 'host';
+  if (typeof raw.defaultMode === 'string' && raw.defaultMode) out.defaultMode = raw.defaultMode;
+  else if (typeof raw.studioMode === 'string' && raw.studioMode) out.defaultMode = raw.studioMode;
+  if (typeof raw.docType === 'string' && raw.docType) out.docType = raw.docType;
+  if (Array.isArray(raw.activeLenses)) out.activeLenses = [...raw.activeLenses];
+  if (typeof raw.includeLineRanges === 'boolean') out.includeLineRanges = raw.includeLineRanges;
+  if (typeof raw.model === 'string') out.model = raw.model;
+  else if (typeof raw.modelOverride === 'string') out.model = raw.modelOverride;
+  if (typeof raw.thinkingLevel === 'string' && raw.thinkingLevel) out.thinkingLevel = raw.thinkingLevel.toUpperCase();
+  if (typeof raw.valeScope === 'string' && raw.valeScope) out.valeScope = raw.valeScope;
+  return out;
+}
+
+export function applyTwoTierSettingsFromPayload(res) {
+  if (!res || typeof res !== 'object') return;
+  const workspaceBound = Boolean(state.workspacePath);
+  let globalPrefs = state.twoTierSettings?.global || {};
+  let workspacePrefs = state.twoTierSettings?.workspace || {};
+  let globalPath = state.twoTierSettings?.globalPath || '';
+  let workspacePath = state.twoTierSettings?.workspacePath || '';
+
+  if (res.settings && typeof res.settings === 'object') {
+    if (res.settings.global && typeof res.settings.global === 'object') {
+      globalPrefs = normalizeTwoTierPrefs(res.settings.global);
+    }
+    if (res.settings.workspace && typeof res.settings.workspace === 'object') {
+      workspacePrefs = normalizeTwoTierPrefs(res.settings.workspace);
+    }
+    if (typeof res.settings.globalPath === 'string') globalPath = res.settings.globalPath;
+    if (typeof res.settings.workspacePath === 'string') workspacePath = res.settings.workspacePath;
+  } else {
+    if (res.uiState && typeof res.uiState === 'object') {
+      globalPrefs = { ...globalPrefs, ...normalizeTwoTierPrefs(res.uiState) };
+    }
+    if (workspaceBound && res.workspaceConfig && typeof res.workspaceConfig === 'object') {
+      const wsNorm = normalizeTwoTierPrefs(res.workspaceConfig);
+      workspacePrefs = { ...workspacePrefs, ...wsNorm };
+    }
+  }
+
+  state.twoTierSettings = resolveEffectiveSettings(
+    { ...DEFAULT_TWO_TIER_SETTINGS, activeLenses: [...DEFAULT_TWO_TIER_SETTINGS.activeLenses] },
+    globalPrefs,
+    workspacePrefs,
+    { workspaceBound, globalPath, workspacePath }
+  );
+
+  const eff = state.twoTierSettings.effective;
+  if (typeof eff.includeLineRanges === 'boolean') {
+    state.includeLineRanges = eff.includeLineRanges;
+  }
+  if (eff.valeScope === 'local' || eff.valeScope === 'global') {
+    state.valeRulesData.scope = eff.valeScope;
+    state.workspaceConfig.valeScope = eff.valeScope;
+  }
+  if (typeof eff.model === 'string') {
+    state.workspaceConfig.modelOverride = eff.model;
+    state.aiSettings.modelOverride = eff.model;
+    state.aiSettings.model = eff.model || state.aiSettings.defaultModel || 'gemini-4-hydrogen';
+  }
+  if (typeof eff.thinkingLevel === 'string' && eff.thinkingLevel) {
+    state.workspaceConfig.thinkingLevel = eff.thinkingLevel;
+    state.aiSettings.thinkingLevel = eff.thinkingLevel;
+  }
 }
 
 export async function refreshSettingsState() {
-  const badge = document.getElementById('settings-status-badge');
-  if (badge) {
-    badge.textContent = 'Checking…';
-    delete badge.dataset.status;
-  }
   try {
     const stateRes = await callMcpTool('app_get_state', {
       workspace: state.workspacePath || '',
@@ -995,193 +1102,125 @@ export async function refreshSettingsState() {
         repo: String(stateRes.worktree.repo || ''),
       };
     }
+    applyTwoTierSettingsFromPayload(stateRes);
   } catch (err) {
     showError(err.message);
   }
   renderSettingsPopover();
   updateHeaderTelemetry();
-  syncAISetupGateVisibility();
 }
 
 export function toggleSettingsPopover(forceOpen = undefined) {
-  const dialog = document.getElementById('settings-dialog');
-  if (!dialog) return;
-  const isOpen = dialog.open;
+  if (!settingsDialogHandle) return;
+  const isOpen = Boolean(settingsDialogHandle.dialog?.open);
   const next = typeof forceOpen === 'boolean' ? forceOpen : !isOpen;
   if (next) {
     closeAllPopovers();
     state.settingsPopoverOpen = true;
+    settingsDialogHandle.setWorkspaceBound(Boolean(state.workspacePath), getWorkspaceDisplayName());
     renderSettingsPopover();
     refreshSettingsState();
-    if (!state.needsWorkspace && state.workspacePath) {
+    if (state.workspacePath) {
       loadValeRulesAndVocab(state.workspaceConfig?.valeScope || state.valeRulesData.scope || 'local');
-    } else {
-      renderValeRulesTab();
-      renderVocabTab();
     }
-    if (!dialog.open) {
-      dialog.showModal();
-    }
+    settingsDialogHandle.open();
   } else {
     state.settingsPopoverOpen = false;
-    if (dialog.open) {
-      dialog.close();
-    }
+    settingsDialogHandle.close();
   }
 }
 
 function getWorkspaceDisplayName() {
+  if (state.worktree?.repo) return state.worktree.repo;
   if (state.workspacePath) {
     return pathBasename(state.workspacePath) || state.workspacePath;
   }
-  return 'default';
+  return '';
 }
 
-export function flashSettingsSaved(scope = 'plugin') {
+export function flashSettingsSaved(scope = 'global') {
   const statusEl = document.getElementById('settings-save-status-text');
   if (!statusEl) return;
   if (scope === 'workspace') {
-    statusEl.textContent = `Saved for ${getWorkspaceDisplayName()}`;
+    const wsName = getWorkspaceDisplayName() || 'workspace';
+    statusEl.textContent = `Saved for ${wsName}`;
   } else {
     statusEl.textContent = 'All changes saved';
   }
 }
 
-export function syncAISetupGateVisibility() {
-  const gate = document.getElementById('ai-setup-gate');
-  if (!gate || !authSetupController) return;
-  const s = state.aiSettings || {};
-  const snap = authSetupController.getSnapshot();
-  if (state.aiStateLoaded && !s.configured && !snap.authSetupOpen) {
-    authSetupController.open({ allowDismiss: false });
-    return;
-  }
-  state.authSetupOpen = snap.authSetupOpen;
-  setHidden(gate, !snap.authSetupOpen);
-}
-
 export function openAISetupView(opts = {}) {
   toggleSettingsPopover(false);
   closeAllPopovers();
-  if (!authSetupController) return;
+  if (!aiAuthDialog) return;
   const tab =
     typeof opts === 'string'
       ? opts === 'apikey' || opts === 'api_key'
         ? 'api_key'
         : 'enterprise'
       : opts?.tab;
-  const allowDismiss =
-    typeof opts === 'object' && opts !== null && typeof opts.allowDismiss === 'boolean'
-      ? opts.allowDismiss
-      : Boolean(state.aiSettings?.configured);
-  authSetupController.open({
-    allowDismiss,
+  const reason = typeof opts === 'object' && opts !== null ? opts.reason : undefined;
+  openConfigureAISupport(aiAuthDialog, {
     ...(tab ? { tab } : {}),
+    ...(reason ? { reason } : {}),
   });
 }
 
 export function closeAISetupView() {
-  authSetupController?.dismiss();
+  aiAuthDialog?.close();
 }
 
-export function renderSettingsPopover() {
-  const s = state.aiSettings || {};
-  const ws = state.workspaceConfig || {};
-
-  // AI Authentication status card
-  const badge = document.getElementById('settings-status-badge');
-  if (badge) {
-    badge.textContent = s.configured ? 'Connected' : 'Not connected';
-    badge.dataset.status = s.configured ? 'ok' : 'warn';
-  }
-
-  const providerEl = document.getElementById('settings-ro-provider');
-  if (providerEl) {
-    providerEl.textContent = s.providerLabel || (s.configured ? s.authMode : 'Not connected');
-  }
-
-  const defaultModelEl = document.getElementById('settings-ro-default-model');
-  if (defaultModelEl) {
-    defaultModelEl.textContent = s.defaultModel || 'gemini-4-hydrogen';
-  }
-
-  const projRow = document.getElementById('settings-ro-project-row');
-  const projEl = document.getElementById('settings-ro-project');
-  if (projRow && projEl) {
-    if (s.project) {
-      projEl.textContent = `${s.project} (${s.location || 'global'})`;
-      setHidden(projRow, false);
+function applyEffectiveSettingSideEffects(key, val) {
+  if (key === 'theme') {
+    if (val === 'light' || val === 'dark') {
+      state.userToggledTheme = true;
+      applyKitTheme(val);
+      applyThemeMode(val, 'user');
     } else {
-      setHidden(projRow, true);
+      state.userToggledTheme = false;
+      applyKitTheme(state.hostTheme);
+      applyThemeMode(state.hostTheme, 'host');
     }
-  }
-
-  const remEl = document.getElementById('settings-ro-remediation');
-  if (remEl) {
-    if (!s.configured && s.remediation) {
-      remEl.textContent = s.remediation;
-      setHidden(remEl, false);
-    } else {
-      setHidden(remEl, true);
+  } else if (key === 'docType' && val) {
+    state.docType = val;
+    renderSeoAndGeoPopover();
+    syncDocumentToDisk('user', `Set SEO profile to ${val}`);
+  } else if (key === 'activeLenses' && Array.isArray(val)) {
+    state.activeLenses = new Set(val);
+    updateHeaderTelemetry();
+    renderCanvas();
+  } else if (key === 'includeLineRanges') {
+    state.includeLineRanges = Boolean(val);
+    renderAgentDock();
+  } else if (key === 'valeScope' && (val === 'local' || val === 'global')) {
+    state.valeRulesData.scope = val;
+    state.workspaceConfig.valeScope = val;
+    if (state.workspacePath) {
+      loadValeRulesAndVocab(val);
     }
-  }
-
-  // Layer 2: Workspace Overrides
-  const wsNameEl = document.getElementById('settings-workspace-name');
-  if (wsNameEl) {
-    wsNameEl.textContent = getWorkspaceDisplayName();
-  }
-
-  const overrideVal = String(ws.modelOverride || s.modelOverride || '').trim();
-  const modelInput = document.getElementById('settings-model-input');
-  if (modelInput && document.activeElement !== modelInput) {
-    modelInput.value = overrideVal;
-    modelInput.placeholder = `Use default (${s.defaultModel || 'gemini-4-hydrogen'})`;
-  }
-  const inheritBadge = document.getElementById('settings-model-inherit-badge');
-  const resetBtn = document.getElementById('btn-reset-model-override');
-  if (inheritBadge) setHidden(inheritBadge, Boolean(overrideVal));
-  if (resetBtn) setHidden(resetBtn, !overrideVal);
-
-  const activeThinking = (ws.thinkingLevel || s.thinkingLevel || 'LOW').toUpperCase();
-  document.querySelectorAll('.settings-thinking-btn').forEach((btn) => {
-    const active = btn.dataset.thinkingLevel === activeThinking;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-  });
-
-  const activeDocType = ws.docType || state.docType || 'auto';
-  document.querySelectorAll('.settings-seo-profile-btn').forEach((btn) => {
-    const active = btn.dataset.wsDocType === activeDocType;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-  });
-
-  const kwInput = document.getElementById('settings-keyword-input');
-  if (kwInput && document.activeElement !== kwInput) {
-    kwInput.value = ws.keyword ?? state.keyword ?? '';
-  }
-
-  // Layer 3: Appearance & Handoff
-  const themePref = !state.userToggledTheme ? 'host' : state.themeMode === 'dark' ? 'dark' : 'light';
-  document.querySelectorAll('.settings-theme-btn').forEach((btn) => {
-    const active = btn.dataset.themePref === themePref;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-  });
-
-  const includeLinesChk = document.getElementById('settings-include-lines-check');
-  if (includeLinesChk) {
-    includeLinesChk.checked = state.includeLineRanges !== false;
+  } else if (key === 'model') {
+    state.workspaceConfig.modelOverride = String(val || '');
+    state.aiSettings.modelOverride = String(val || '');
+    state.aiSettings.model = String(val || '') || state.aiSettings.defaultModel || 'gemini-4-hydrogen';
+  } else if (key === 'thinkingLevel' && val) {
+    state.workspaceConfig.thinkingLevel = String(val).toUpperCase();
+    state.aiSettings.thinkingLevel = String(val).toUpperCase();
   }
 }
 
-export async function saveWorkspaceSettingsPatch(workspacePatch = {}) {
+export async function saveTwoTierSetting(scope, patch = {}) {
+  const targetScope = scope === 'workspace' && state.workspacePath ? 'workspace' : 'global';
+  state.twoTierSettings = applySettingsPatch(state.twoTierSettings, targetScope, patch);
+  for (const k of Object.keys(patch)) {
+    applyEffectiveSettingSideEffects(k, state.twoTierSettings.effective[k]);
+  }
+  renderSettingsPopover();
   try {
     clearError();
     const res = await callMcpTool('app_save_settings', {
+      scope: targetScope,
+      patch,
       workspace: state.workspacePath || '',
-      workspaceConfig: workspacePatch,
     });
     if (res?.aiSettings) {
       state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
@@ -1189,35 +1228,384 @@ export async function saveWorkspaceSettingsPatch(workspacePatch = {}) {
     if (res?.workspaceConfig) {
       state.workspaceConfig = { ...state.workspaceConfig, ...res.workspaceConfig };
     }
-    renderSettingsPopover();
-    flashSettingsSaved('workspace');
-    setSyncStatus('synced', `Saved for ${getWorkspaceDisplayName()}`);
-    if (state.pendingTournamentBlockId && state.aiSettings.configured) {
-      const pendingId = state.pendingTournamentBlockId;
-      state.pendingTournamentBlockId = null;
-      launchVariantTournamentForBlock(pendingId);
+    if (res?.settings) {
+      applyTwoTierSettingsFromPayload(res);
     }
+    renderSettingsPopover();
+    flashSettingsSaved(targetScope);
   } catch (err) {
     showError(err.message);
   }
 }
 
-export async function saveUiSettingsPatch(uiPatch = {}) {
+export async function resetTwoTierSettingKey(key) {
+  if (!state.workspacePath || !key) return;
+  state.twoTierSettings = resetWorkspaceOverrideKey(state.twoTierSettings, key);
+  applyEffectiveSettingSideEffects(key, state.twoTierSettings.effective[key]);
+  renderSettingsPopover();
   try {
     clearError();
     const res = await callMcpTool('app_save_settings', {
+      scope: 'workspace',
+      reset_key: key,
       workspace: state.workspacePath || '',
-      ui: uiPatch,
     });
-    if (res?.uiState) {
-      if (typeof res.uiState.includeLineRanges === 'boolean') {
-        state.includeLineRanges = res.uiState.includeLineRanges;
-      }
+    if (res?.settings) {
+      applyTwoTierSettingsFromPayload(res);
     }
     renderSettingsPopover();
-    renderAgentDock();
-    flashSettingsSaved('plugin');
+    flashSettingsSaved('workspace');
   } catch (err) {
     showError(err.message);
   }
+}
+
+export async function resetAllWorkspaceSettings() {
+  if (!state.workspacePath) return;
+  state.twoTierSettings = resolveEffectiveSettings(
+    state.twoTierSettings.defaults,
+    state.twoTierSettings.global,
+    {},
+    {
+      workspaceBound: true,
+      globalPath: state.twoTierSettings.globalPath,
+      workspacePath: state.twoTierSettings.workspacePath,
+    }
+  );
+  for (const k of Object.keys(state.twoTierSettings.effective)) {
+    applyEffectiveSettingSideEffects(k, state.twoTierSettings.effective[k]);
+  }
+  renderSettingsPopover();
+  try {
+    clearError();
+    const res = await callMcpTool('app_save_settings', {
+      scope: 'workspace',
+      reset_workspace: true,
+      workspace: state.workspacePath || '',
+    });
+    if (res?.settings) {
+      applyTwoTierSettingsFromPayload(res);
+    }
+    renderSettingsPopover();
+    flashSettingsSaved('workspace');
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+export function renderSettingsPopover() {
+  if (!settingsDialogHandle) return;
+  syncSettingsAuthCard();
+
+  const body = settingsDialogHandle.body;
+  if (!body) return;
+
+  const scope = settingsDialogHandle.getScope();
+  const snap = state.twoTierSettings;
+  const s = state.aiSettings || {};
+  const isWsBound = Boolean(state.workspacePath);
+
+  const valTheme = getScopedSettingValue(snap, scope, 'theme') || 'host';
+  const valMode = getScopedSettingValue(snap, scope, 'defaultMode') || 'editor';
+  const valDocType = getScopedSettingValue(snap, scope, 'docType') || 'auto';
+  const valLenses = Array.isArray(getScopedSettingValue(snap, scope, 'activeLenses'))
+    ? getScopedSettingValue(snap, scope, 'activeLenses')
+    : ['heatmap', 'slop', 'vale'];
+  const valIncludeLines = getScopedSettingValue(snap, scope, 'includeLineRanges') !== false;
+  const valModel = String(getScopedSettingValue(snap, scope, 'model') || '');
+  const valThinking = String(getScopedSettingValue(snap, scope, 'thinkingLevel') || 'LOW').toUpperCase();
+  const valValeScope = getScopedSettingValue(snap, scope, 'valeScope') === 'global' ? 'global' : 'local';
+
+  // Preserve open state of Vale disclosure across re-renders
+  const prevDetailsOpen = Boolean(body.querySelector('#settings-vale-disclosure')?.open);
+
+  body.innerHTML = '';
+
+  const makeRow = (label, key, controlEl) => {
+    const row = document.createElement('div');
+    row.className = 'sg-settings-row';
+    const top = document.createElement('div');
+    top.className = 'sg-settings-row-main';
+    const lbl = document.createElement('span');
+    lbl.className = 'sg-settings-label';
+    lbl.textContent = label;
+    top.appendChild(lbl);
+    top.appendChild(controlEl);
+    row.appendChild(top);
+    if (isWsBound && isWorkspaceOverridden(snap, key)) {
+      const ind = renderWorkspaceOverrideIndicator(true, () => resetTwoTierSettingKey(key));
+      row.appendChild(ind);
+    }
+    return row;
+  };
+
+  const makeSegControl = (options, activeVal, ariaLabel, onSelect) => {
+    const group = document.createElement('div');
+    group.className = 'seg-control';
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', ariaLabel);
+    for (const opt of options) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const active = opt.value === activeVal;
+      btn.className = `seg-btn${active ? ' active' : ''}`;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.textContent = opt.label;
+      btn.addEventListener('click', () => onSelect(opt.value));
+      group.appendChild(btn);
+    }
+    return group;
+  };
+
+  const section = document.createElement('div');
+  section.className = 'sg-settings-section';
+
+  // 1. Theme
+  section.appendChild(
+    makeRow(
+      'Theme',
+      'theme',
+      makeSegControl(
+        [
+          { value: 'host', label: 'Host' },
+          { value: 'light', label: 'Light' },
+          { value: 'dark', label: 'Dark' },
+        ],
+        valTheme,
+        'Theme preference',
+        (v) => saveTwoTierSetting(scope, { theme: v })
+      )
+    )
+  );
+
+  // 2. Default Mode
+  section.appendChild(
+    makeRow(
+      'Default Mode',
+      'defaultMode',
+      makeSegControl(
+        [
+          { value: 'editor', label: 'Editor' },
+          { value: 'reader', label: 'Reader' },
+          { value: 'reviewer', label: 'Reviewer' },
+          { value: 'raw', label: 'Raw' },
+        ],
+        valMode,
+        'Default studio mode',
+        (v) => saveTwoTierSetting(scope, { defaultMode: v })
+      )
+    )
+  );
+
+  // 3. Default SEO Profile
+  section.appendChild(
+    makeRow(
+      'Default SEO Profile',
+      'docType',
+      makeSegControl(
+        [
+          { value: 'auto', label: 'Auto' },
+          { value: 'doc', label: 'Doc' },
+          { value: 'page', label: 'Page' },
+        ],
+        valDocType,
+        'Default SEO profile',
+        (v) => saveTwoTierSetting(scope, { docType: v })
+      )
+    )
+  );
+
+  // 4. Default Lenses
+  const lensGroup = document.createElement('div');
+  lensGroup.className = 'seg-control';
+  lensGroup.setAttribute('role', 'group');
+  lensGroup.setAttribute('aria-label', 'Default editorial lenses');
+  const lensChoices = [
+    { value: 'heatmap', label: 'Heatmap' },
+    { value: 'slop', label: 'Slop' },
+    { value: 'vale', label: 'Vale' },
+    { value: 'fog', label: 'Fog' },
+  ];
+  for (const lc of lensChoices) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const active = valLenses.includes(lc.value);
+    btn.className = `seg-btn${active ? ' active' : ''}`;
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.textContent = lc.label;
+    btn.addEventListener('click', () => {
+      const nextSet = new Set(valLenses);
+      if (nextSet.has(lc.value)) nextSet.delete(lc.value);
+      else nextSet.add(lc.value);
+      saveTwoTierSetting(scope, { activeLenses: Array.from(nextSet) });
+    });
+    lensGroup.appendChild(btn);
+  }
+  section.appendChild(makeRow('Default Lenses', 'activeLenses', lensGroup));
+
+  // 5. Include Line Ranges in Host AI messages
+  const lineCheckWrap = document.createElement('label');
+  lineCheckWrap.className = 'sg-settings-checkbox-wrap';
+  const lineChk = document.createElement('input');
+  lineChk.type = 'checkbox';
+  lineChk.checked = valIncludeLines;
+  lineChk.setAttribute('aria-label', 'Include line ranges in Host AI messages');
+  lineChk.addEventListener('change', () => {
+    saveTwoTierSetting(scope, { includeLineRanges: Boolean(lineChk.checked) });
+  });
+  lineCheckWrap.appendChild(lineChk);
+  section.appendChild(makeRow('Include Line Ranges in Host AI', 'includeLineRanges', lineCheckWrap));
+
+  // 6. App AI Model
+  const modelInput = document.createElement('input');
+  modelInput.type = 'text';
+  modelInput.className = 'text-input sg-settings-input';
+  modelInput.value = valModel;
+  modelInput.placeholder = `Default (${s.defaultModel || 'gemini-4-hydrogen'})`;
+  modelInput.spellcheck = false;
+  modelInput.autocomplete = 'off';
+  modelInput.setAttribute('aria-label', 'App AI Model');
+  const commitModel = () => {
+    saveTwoTierSetting(scope, { model: modelInput.value.trim() });
+  };
+  modelInput.addEventListener('change', commitModel);
+  modelInput.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitModel();
+    }
+  });
+  section.appendChild(makeRow('App AI Model', 'model', modelInput));
+
+  // 7. Thinking Level
+  section.appendChild(
+    makeRow(
+      'App AI Thinking Level',
+      'thinkingLevel',
+      makeSegControl(
+        [
+          { value: 'LOW', label: 'Low' },
+          { value: 'MEDIUM', label: 'Medium' },
+          { value: 'HIGH', label: 'High' },
+        ],
+        valThinking,
+        'App AI thinking level',
+        (v) => saveTwoTierSetting(scope, { thinkingLevel: v })
+      )
+    )
+  );
+
+  // 8. Vale Rule Scope
+  section.appendChild(
+    makeRow(
+      'Vale Rule Scope',
+      'valeScope',
+      makeSegControl(
+        [
+          { value: 'local', label: 'Local' },
+          { value: 'global', label: 'Global' },
+        ],
+        valValeScope,
+        'Vale rule scope',
+        (v) => saveTwoTierSetting(scope, { valeScope: v })
+      )
+    )
+  );
+
+  // Collapsible Vale Rules & Vocabulary (when bound)
+  const valeDetails = document.createElement('details');
+  valeDetails.id = 'settings-vale-disclosure';
+  valeDetails.className = 'settings-disclosure';
+  valeDetails.open = prevDetailsOpen;
+  valeDetails.innerHTML = `
+    <summary class="settings-disclosure-summary">Vale grammar rules &amp; allowed words</summary>
+    <div class="settings-disclosure-body">
+      <div id="vale-config-path-badge" class="settings-path-hint"></div>
+      <div class="settings-inline-row">
+        <input id="vale-filter-input" class="text-input" type="text" placeholder="Filter grammar rules…" value="${escapeHtml(state.valeRulesData.filterQuery || '')}" />
+        <button id="vale-filter-active-btn" class="m3-btn m3-btn-outlined" type="button">Used here</button>
+      </div>
+      <div id="vale-rules-list" class="vale-rules-list"></div>
+      <div class="settings-subhead">Allowed words (<code>accept.txt</code>)</div>
+      <div class="settings-inline-row">
+        <input id="vocab-new-term-input" class="text-input" type="text" placeholder="Add word (e.g. Ebitengine, Genkit)…" />
+        <button id="btn-add-vocab-term" class="m3-btn m3-btn-tonal" type="button">Add</button>
+      </div>
+      <div id="vocab-list" class="vocab-terms-list"></div>
+    </div>
+  `;
+  valeDetails.querySelector('#vale-filter-input')?.addEventListener('input', (e) => {
+    state.valeRulesData.filterQuery = e.target.value;
+    renderValeRulesTab();
+  });
+  valeDetails.querySelector('#vale-filter-active-btn')?.addEventListener('click', () => {
+    state.valeRulesData.onlyActiveInDoc = !state.valeRulesData.onlyActiveInDoc;
+    renderValeRulesTab();
+  });
+  valeDetails.querySelector('#btn-add-vocab-term')?.addEventListener('click', () => {
+    const inp = valeDetails.querySelector('#vocab-new-term-input');
+    const term = inp?.value.trim() || '';
+    if (term) {
+      addTermToValeVocab(term);
+      inp.value = '';
+    }
+  });
+  valeDetails.querySelector('#vocab-new-term-input')?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const term = e.target.value.trim();
+      if (term) {
+        addTermToValeVocab(term);
+        e.target.value = '';
+      }
+    }
+  });
+  section.appendChild(valeDetails);
+
+  // Footer status + Reset all workspace overrides button
+  const footer = document.createElement('div');
+  footer.className = 'sg-settings-footer';
+  const statusSpan = document.createElement('span');
+  statusSpan.id = 'settings-save-status-text';
+  statusSpan.className = 'sg-settings-status';
+  statusSpan.textContent = 'All changes saved';
+  footer.appendChild(statusSpan);
+
+  if (scope === 'workspace' && isWsBound && snap.overrides.length > 0) {
+    const resetAllBtn = document.createElement('button');
+    resetAllBtn.type = 'button';
+    resetAllBtn.className = 'm3-btn m3-btn-outlined';
+    resetAllBtn.textContent = `Reset all overrides (${snap.overrides.length})`;
+    resetAllBtn.addEventListener('click', () => resetAllWorkspaceSettings());
+    footer.appendChild(resetAllBtn);
+  }
+
+  section.appendChild(footer);
+  body.appendChild(section);
+
+  renderValeRulesTab();
+  renderVocabTab();
+}
+
+export async function saveWorkspaceSettingsPatch(workspacePatch = {}) {
+  const scope = state.workspacePath ? 'workspace' : 'global';
+  const patch = {};
+  if (workspacePatch.modelOverride !== undefined) patch.model = workspacePatch.modelOverride;
+  if (workspacePatch.thinkingLevel !== undefined) patch.thinkingLevel = workspacePatch.thinkingLevel;
+  if (workspacePatch.valeScope !== undefined) patch.valeScope = workspacePatch.valeScope;
+  if (workspacePatch.docType !== undefined) patch.docType = workspacePatch.docType;
+  if (workspacePatch.keyword !== undefined) patch.keyword = workspacePatch.keyword;
+  await saveTwoTierSetting(scope, patch);
+}
+
+export async function saveUiSettingsPatch(uiPatch = {}) {
+  const patch = {};
+  if (uiPatch.themeMode !== undefined) patch.theme = uiPatch.themeMode || 'host';
+  if (uiPatch.studioMode !== undefined) patch.defaultMode = uiPatch.studioMode;
+  if (uiPatch.activeLenses !== undefined) patch.activeLenses = uiPatch.activeLenses;
+  if (uiPatch.docType !== undefined) patch.docType = uiPatch.docType;
+  if (uiPatch.includeLineRanges !== undefined) patch.includeLineRanges = uiPatch.includeLineRanges;
+  await saveTwoTierSetting('global', patch);
 }

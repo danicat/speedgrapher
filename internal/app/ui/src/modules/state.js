@@ -14,9 +14,40 @@
 
 export const MAX_HISTORY_ENTRIES = 100;
 
+export const DEFAULT_TWO_TIER_SETTINGS = {
+  theme: 'host',
+  defaultMode: 'editor',
+  docType: 'auto',
+  activeLenses: ['heatmap', 'slop', 'vale'],
+  includeLineRanges: true,
+  model: '',
+  thinkingLevel: 'LOW',
+  valeScope: 'local',
+};
+
+export function createEmptyParagraphBlock(id = 'b-1') {
+  return {
+    id,
+    type: 'paragraph',
+    level: 0,
+    raw: '',
+    baselineRaw: '',
+    reviews: [],
+    startLine: 1,
+    endLine: 1,
+    diff: null,
+    tournament: null,
+    busy: false,
+    busyLabel: '',
+  };
+}
+
 export const state = {
   workspacePath: '',
   needsWorkspace: true,
+  hasOpenDocument: true,
+  scratchSessionId: '',
+  scratchResourceUri: '',
   worktree: {
     isLinked: false,
     branch: '',
@@ -46,7 +77,7 @@ export const state = {
   hostTimeZone: '',
 
   // 4-Mode Studio Architecture: 'reader' | 'editor' | 'reviewer' | 'raw'
-  studioMode: 'reader',
+  studioMode: 'editor',
 
   // Active lenses in Editor/Reviewer Mode
   activeLenses: new Set(['heatmap', 'slop', 'vale']),
@@ -79,6 +110,17 @@ export const state = {
     valeScope: 'local',
     docType: 'auto',
     keyword: '',
+  },
+
+  twoTierSettings: {
+    defaults: { ...DEFAULT_TWO_TIER_SETTINGS, activeLenses: [...DEFAULT_TWO_TIER_SETTINGS.activeLenses] },
+    global: {},
+    workspace: {},
+    effective: { ...DEFAULT_TWO_TIER_SETTINGS, activeLenses: [...DEFAULT_TWO_TIER_SETTINGS.activeLenses] },
+    overrides: [],
+    workspaceBound: false,
+    globalPath: '',
+    workspacePath: '',
   },
 
   aiSettings: {
@@ -116,7 +158,7 @@ export const state = {
     onlyActiveInDoc: false,
   },
 
-  blocks: [],
+  blocks: [createEmptyParagraphBlock('b-1')],
   activeBlockId: null,
   activeBlockOriginalRaw: null,
   highlightedBlockId: null,

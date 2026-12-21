@@ -17,6 +17,7 @@
 // - Send (Filled Primary) -> sendMessage ONLY (never silently overwrites updateModelContext).
 // - Emits strictly canonical plain-text wire envelopes (zero raw Markdown syntax).
 
+import { formatUnboundEnvelope } from '@danicat/mcp-app-kit-ui/bind';
 import {
   state,
   setHidden,
@@ -28,13 +29,15 @@ import {
   showStudioToast,
 } from './state.js';
 import {
+  callMcpTool,
   attachContextToModel,
   clearModelContext,
   sendMessageToChat,
 } from './api.js';
-import { getTotalReviewComments } from './markdown.js';
+import { getTotalReviewComments, serializeBlocksToMarkdown } from './markdown.js';
+import { suggestFilenameFromDraft } from './sync.js';
 import { ICONS } from './icons.js';
-import { buildSpeedgrapherEnvelope } from './wire.js';
+import { buildSpeedgrapherEnvelope, sanitizePlainTextSegment } from './wire.js';
 
 let dockBound = false;
 let dockCallbacks = {};
@@ -118,7 +121,7 @@ export function renderAgentDock() {
   setHidden(attachBtn, !canAttach);
   setHidden(sendBtn, !canSend);
 
-  const hasDoc = Boolean(!state.needsWorkspace && (state.filePath || (state.blocks && state.blocks.length > 0)));
+  const hasDoc = Boolean(state.hasOpenDocument);
   if (attachBtn) attachBtn.disabled = !hasDoc;
   if (sendBtn) sendBtn.disabled = !hasDoc;
 
@@ -231,24 +234,28 @@ export function renderAgentDock() {
   });
 }
 
-function buildCurrentEnvelopeAndSummary(mode = 'send') {
+async function ensureScratchResource() {
+  const name = suggestFilenameFromDraft();
+  const fullMd = serializeBlocksToMarkdown(state.blocks);
+  const res = await callMcpTool('app_save_scratch', {
+    session_id: state.scratchSessionId || '',
+    name,
+    content: fullMd,
+  });
+  const nextSessionId = String(res?.session_id || res?.sessionId || state.scratchSessionId || '').trim();
+  const nextUri = String(res?.resource_uri || res?.resourceUri || res?.uri || state.scratchResourceUri || '').trim();
+  if (nextSessionId) state.scratchSessionId = nextSessionId;
+  if (nextUri) state.scratchResourceUri = nextUri;
+  return { sessionId: state.scratchSessionId, resourceUri: state.scratchResourceUri, name };
+}
+
+function buildCurrentEnvelopeAndSummary(mode = 'send', scratch = null) {
   const input = document.getElementById('dock-composer-input');
   const note = (input?.value || '').trim();
   const reviewItems = collectReviewItems();
   const sel = getEffectiveSelection();
   const notesActive = reviewItems.length > 0 && Boolean(state.dockChips.notes);
   const selActive = Boolean(sel) && Boolean(state.dockChips.selection);
-
-  const envelope = buildSpeedgrapherEnvelope({
-    filePath: state.filePath || '',
-    worktree: state.worktree,
-    note: mode === 'attach' ? (note ? `Context note: ${note}` : 'Passive context for my next chat message.') : note,
-    includeLineRanges: state.includeLineRanges !== false,
-    includeReviewNotes: notesActive,
-    reviewItems,
-    includeSelection: selActive,
-    selection: sel,
-  });
 
   const parts = [];
   if (notesActive) parts.push(`Review Notes (${reviewItems.length})`);
@@ -261,11 +268,69 @@ function buildCurrentEnvelopeAndSummary(mode = 'send') {
     parts.push(state.filePath ? pathBasename(state.filePath) : 'Draft');
   }
 
+  if (!state.workspacePath && !state.filePath && scratch?.resourceUri) {
+    const contextLines = [];
+    let contextType = 'Scratch Draft';
+    if (notesActive && selActive) {
+      contextType = `Review Notes (${reviewItems.length}) + Selection`;
+    } else if (notesActive) {
+      contextType = `Review Notes (${reviewItems.length})`;
+    } else if (selActive) {
+      contextType = sel.quote ? 'Selection' : 'Active Passage';
+    }
+    if (notesActive) {
+      reviewItems.forEach((item, idx) => {
+        const loc =
+          state.includeLineRanges && item.startLine
+            ? `Lines ${item.startLine}-${item.endLine || item.startLine}`
+            : `Comment ${idx + 1}`;
+        const quoteStr = item.quote ? ` (quoting "${sanitizePlainTextSegment(item.quote, 120)}")` : '';
+        contextLines.push(`${idx + 1}. ${loc}${quoteStr}: ${sanitizePlainTextSegment(item.text, 400)}`);
+      });
+    }
+    if (selActive) {
+      const excerpt = sanitizePlainTextSegment(sel.quote || sel.excerpt, 1200);
+      if (excerpt) contextLines.push(excerpt);
+    }
+    const userMessage =
+      mode === 'attach'
+        ? note
+          ? `Context note: ${sanitizePlainTextSegment(note, 2000)}`
+          : 'Passive context for my next chat message.'
+        : sanitizePlainTextSegment(note, 2000);
+    const envelope = formatUnboundEnvelope(userMessage, {
+      appName: 'Speedgrapher',
+      contextType,
+      mode: 'scratch-resource',
+      resourceUri: scratch.resourceUri,
+      context: contextLines.join('\n'),
+    });
+    return {
+      envelope,
+      note,
+      summaryLabel: parts.join(' + '),
+      shouldFlushDisk: false,
+      resourceLink: { uri: scratch.resourceUri, name: scratch.name || 'untitled.md', mimeType: 'text/markdown' },
+    };
+  }
+
+  const envelope = buildSpeedgrapherEnvelope({
+    filePath: state.filePath || '',
+    worktree: state.worktree,
+    note: mode === 'attach' ? (note ? `Context note: ${note}` : 'Passive context for my next chat message.') : note,
+    includeLineRanges: state.includeLineRanges !== false,
+    includeReviewNotes: notesActive,
+    reviewItems,
+    includeSelection: selActive,
+    selection: sel,
+  });
+
   return {
     envelope,
     note,
     summaryLabel: parts.join(' + '),
     shouldFlushDisk: notesActive && Boolean(state.filePath),
+    resourceLink: null,
   };
 }
 
@@ -274,12 +339,13 @@ async function handleDockAttach() {
     showError('Attach to next chat message is unavailable on this surface.');
     return;
   }
-  const { envelope, summaryLabel, shouldFlushDisk } = buildCurrentEnvelopeAndSummary('attach');
   try {
+    const scratch = !state.workspacePath && !state.filePath ? await ensureScratchResource() : null;
+    const { envelope, summaryLabel, shouldFlushDisk, resourceLink } = buildCurrentEnvelopeAndSummary('attach', scratch);
     if (shouldFlushDisk && dockCallbacks.onFlushDisk) {
       await dockCallbacks.onFlushDisk('Synced review notes before attaching context');
     }
-    await attachContextToModel(envelope);
+    await attachContextToModel(envelope, resourceLink);
     state.attachedContextSummary = summaryLabel;
     state.lastAttachedEnvelope = envelope;
     renderAgentDock();
@@ -296,19 +362,32 @@ async function handleDockSend() {
     return;
   }
   const input = document.getElementById('dock-composer-input');
-  let { envelope, note, summaryLabel, shouldFlushDisk } = buildCurrentEnvelopeAndSummary('send');
-  // Never pass identical text to both updateModelContext and sendMessage.
-  if (state.attachedContextSummary && state.lastAttachedEnvelope && envelope === state.lastAttachedEnvelope) {
-    envelope = buildSpeedgrapherEnvelope({
-      filePath: state.filePath || '',
-      worktree: state.worktree,
-      note: note || `Please use the attached context (${state.attachedContextSummary}) to help with this document.`,
-      includeLineRanges: state.includeLineRanges !== false,
-      includeReviewNotes: false,
-      includeSelection: false,
-    });
-  }
   try {
+    const scratch = !state.workspacePath && !state.filePath ? await ensureScratchResource() : null;
+    let { envelope, note, summaryLabel, shouldFlushDisk } = buildCurrentEnvelopeAndSummary('send', scratch);
+    // Never pass identical text to both updateModelContext and sendMessage.
+    if (state.attachedContextSummary && state.lastAttachedEnvelope && envelope === state.lastAttachedEnvelope) {
+      if (scratch?.resourceUri) {
+        envelope = formatUnboundEnvelope(
+          note || `Please use the attached context (${state.attachedContextSummary}) to help with this draft.`,
+          {
+            appName: 'Speedgrapher',
+            contextType: 'Scratch Draft',
+            mode: 'scratch-resource',
+            resourceUri: scratch.resourceUri,
+          }
+        );
+      } else {
+        envelope = buildSpeedgrapherEnvelope({
+          filePath: state.filePath || '',
+          worktree: state.worktree,
+          note: note || `Please use the attached context (${state.attachedContextSummary}) to help with this document.`,
+          includeLineRanges: state.includeLineRanges !== false,
+          includeReviewNotes: false,
+          includeSelection: false,
+        });
+      }
+    }
     if (shouldFlushDisk && dockCallbacks.onFlushDisk) {
       await dockCallbacks.onFlushDisk('Synced review notes before sending to chat');
     }
@@ -318,10 +397,10 @@ async function handleDockSend() {
       input.value = '';
       syncComposerFallbackHeight(input);
     }
-    setSyncStatus('agent', 'Sent to coding agent');
-    showStudioToast(`Sent ${summaryLabel} to coding agent`);
+    setSyncStatus('agent', 'Sent to Host AI');
+    showStudioToast(`Sent ${summaryLabel} to Host AI`);
   } catch (err) {
-    showError(`Failed to send to coding agent: ${err.message}`);
+    showError(`Failed to send to Host AI: ${err.message}`);
   }
 }
 

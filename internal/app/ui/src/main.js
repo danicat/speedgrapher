@@ -25,15 +25,20 @@ import {
 } from '@danicat/mcp-app-kit-ui/theme';
 import {
   AuthSetupController,
-  createConfigureAISupportView,
+  createConfigureAISupportDialog,
+  openConfigureAISupport,
 } from '@danicat/mcp-app-kit-ui/auth-setup';
-import { createConnectWorkspaceView } from '@danicat/mcp-app-kit-ui/bind';
-import { attachDialogLightDismissFallback } from '@danicat/mcp-app-kit-ui/settings-dialog';
+import {
+  createWorkspaceBindControl,
+  DEFAULT_BIND_REJECT_REASON,
+} from '@danicat/mcp-app-kit-ui/bind';
+import { createSettingsDialog } from '@danicat/mcp-app-kit-ui/settings-dialog';
 import {
   state,
   runtime,
   fileBrowserState,
   setHidden,
+  pathBasename,
   countWordsInText,
   detectIdeThemeMode,
   applyThemeMode,
@@ -63,21 +68,19 @@ import {
   toggleSeoPopover,
   toggleSettingsPopover,
   renderSeoAndGeoPopover,
-  setValeSettingsScope,
-  renderValeRulesTab,
-  addTermToValeVocab,
   renderSettingsPopover,
+  refreshSettingsState,
   saveWorkspaceSettingsPatch,
-  saveUiSettingsPatch,
   showLensPopover,
   showBlockDiagnosticPopover,
   scheduleHideLensPopover,
   hideLensPopover,
-  openAISetupView,
   closeAISetupView,
-  syncAISetupGateVisibility,
   applyAuthSettingsPayload,
+  applyTwoTierSettingsFromPayload,
   setAuthSetupController,
+  setAIAuthDialog,
+  setSettingsDialog,
   toAuthStatusSnapshot,
 } from './modules/popovers.js';
 import { openCommentPopoverForBlock, closeCommentPopover } from './modules/comments.js';
@@ -152,7 +155,9 @@ window.addEventListener('unhandledrejection', (e) => {
 
 let openSequence = 0;
 let authSetupController = null;
-let connectWorkspaceView = null;
+let aiAuthDialog = null;
+let settingsDialog = null;
+let workspaceBindControl = null;
 
 function syncDisplayModeButton() {
   const btn = document.getElementById('btn-display-mode');
@@ -174,7 +179,7 @@ function applyHostCapabilities(caps) {
     updateModelContext: Boolean(caps?.updateModelContext),
     openLinks: Boolean(caps?.openLinks),
   };
-  connectWorkspaceView?.setCanSendMessage(hasMessageCapability());
+  workspaceBindControl?.setCanSendMessage(hasMessageCapability());
   updateFilePickerLabel();
   updateHeaderTelemetry();
   renderAgentDock();
@@ -232,14 +237,33 @@ function applyWorktreeInfo(wt) {
   }
 }
 
-function mountConnectWorkspaceView() {
-  const host = document.getElementById('canvas-unbound');
-  if (!host) return;
-  host.innerHTML = '';
-  connectWorkspaceView = createConnectWorkspaceView({
+function syncBoundWorkspaceUI() {
+  const ws = state.workspacePath || '';
+  const bound = Boolean(ws);
+  const repoName = state.worktree?.repo || (ws ? pathBasename(ws) : '');
+  const branch = state.worktree?.branch || '';
+  const isLinkedWorktree = Boolean(state.worktree?.isLinked && branch);
+  workspaceBindControl?.setState({
+    bound,
+    workspace: ws,
+    repoName,
+    branch,
+    isLinkedWorktree,
+  });
+  settingsDialog?.setWorkspaceBound(bound, repoName);
+}
+
+function mountWorkspaceBindControl() {
+  const slot = document.getElementById('workspace-bind-slot');
+  if (!slot) return;
+  slot.innerHTML = '';
+  workspaceBindControl = createWorkspaceBindControl({
     appName: 'Speedgrapher',
     entrypointTool: 'open_speedgrapher',
     canSendMessage: hasMessageCapability(),
+    unboundMode: 'scratch-resource',
+    lockTarget: document.querySelector('.studio-shell'),
+    errorContainer: document.getElementById('bind-error-slot'),
     sendMessage: (text) => sendMessageToChat(text),
     callWaitTool: async ({ bind_token, timeout_ms }, signal) => {
       const res = await callMcpTool(
@@ -257,16 +281,22 @@ function mountConnectWorkspaceView() {
           },
         };
       }
+      if (res?.rejected) {
+        return {
+          status: 'rejected',
+          reason: res.rejectReason || DEFAULT_BIND_REJECT_REASON,
+        };
+      }
       return { status: 'pending' };
     },
     onBound: async (payload) => {
       const ws = String(payload?.workspace || '').trim();
       if (!ws) return;
-      if (!state.needsWorkspace && state.workspacePath === ws) return;
       clearError();
       state.workspacePath = ws;
       state.needsWorkspace = false;
       applyWorktreeInfo(payload.worktree);
+      syncBoundWorkspaceUI();
       if (payload.state && typeof payload.state === 'object') {
         applyAppStateResponse(payload.state);
       } else {
@@ -274,18 +304,15 @@ function mountConnectWorkspaceView() {
       }
     },
   });
-  host.appendChild(connectWorkspaceView.element);
+  slot.appendChild(workspaceBindControl.element);
 }
 
-function mountAISetupGate() {
-  const gateHost = document.getElementById('ai-setup-gate');
-  if (!gateHost) return;
-  gateHost.innerHTML = '';
-
+function mountAIAuthAndSettingsDialogs() {
   authSetupController = new AuthSetupController({
     status: toAuthStatusSnapshot(),
     open: false,
-    allowDismiss: false,
+    allowDismiss: true,
+    mandatory: false,
     bridge: {
       async configureEnterpriseAuth({ project, location }) {
         const res = await callMcpTool('app_configure_enterprise_auth', { project, location });
@@ -318,7 +345,6 @@ function mountAISetupGate() {
     },
     onContinue: () => {
       state.authSetupOpen = false;
-      setHidden(gateHost, true);
       renderSettingsPopover();
       updateHeaderTelemetry();
       if (state.pendingTournamentBlockId && state.aiSettings?.configured) {
@@ -329,28 +355,61 @@ function mountAISetupGate() {
     },
     onDismiss: () => {
       state.authSetupOpen = false;
-      setHidden(gateHost, true);
     },
     onStateChange: (snap) => {
       state.authSetupOpen = snap.authSetupOpen;
-      setHidden(gateHost, !snap.authSetupOpen);
     },
   });
 
   setAuthSetupController(authSetupController);
-  const view = createConfigureAISupportView({
+  aiAuthDialog = createConfigureAISupportDialog({
     controller: authSetupController,
     copyText: async (text) => {
       await navigator.clipboard.writeText(text);
       showStudioToast('Copied credentials path');
     },
   });
-  gateHost.appendChild(view.element);
+  setAIAuthDialog(aiAuthDialog);
+
+  settingsDialog = createSettingsDialog({
+    title: 'Settings',
+    scopes: {
+      workspaceBound: Boolean(state.workspacePath),
+      workspaceLabel: state.worktree?.repo || '',
+      onScopeChange: () => {
+        renderSettingsPopover();
+      },
+    },
+    onConfigureAuth: () => {
+      openConfigureAISupport(aiAuthDialog, {
+        reason: 'Configure App AI credentials for Speedgrapher.',
+      });
+    },
+    onOpen: () => {
+      state.settingsPopoverOpen = true;
+      renderSettingsPopover();
+      refreshSettingsState();
+    },
+    onClose: () => {
+      state.settingsPopoverOpen = false;
+    },
+  });
+  setSettingsDialog(settingsDialog);
+  settingsDialog.setAuthStatus(toAuthStatusSnapshot(), () => {
+    openConfigureAISupport(aiAuthDialog, {
+      reason: 'Configure App AI credentials for Speedgrapher.',
+    });
+  });
 }
 
 async function applyToolPayload(payload, options = {}) {
   if (!payload || typeof payload !== 'object') return;
   const seq = ++openSequence;
+
+  if (typeof payload.bindError === 'string' && payload.bindError.trim()) {
+    workspaceBindControl?.notifyExternalBindFailed(payload.bindError.trim());
+    return;
+  }
 
   const incomingWs =
     (typeof payload.workspaceDir === 'string' && payload.workspaceDir) ||
@@ -358,15 +417,17 @@ async function applyToolPayload(payload, options = {}) {
     '';
   const wasUnbound = state.needsWorkspace || !state.workspacePath;
 
+  applyWorktreeInfo(payload.worktree);
+
   if (incomingWs) {
     state.workspacePath = incomingWs;
     state.needsWorkspace = false;
-    connectWorkspaceView?.notifyExternalBound({ workspace: incomingWs });
+    workspaceBindControl?.notifyExternalBound({ workspace: incomingWs, worktree: payload.worktree });
+    syncBoundWorkspaceUI();
   } else if (payload.needsWorkspace === true && !state.workspacePath) {
     state.needsWorkspace = true;
+    syncBoundWorkspaceUI();
   }
-
-  applyWorktreeInfo(payload.worktree);
 
   if (Array.isArray(payload.recentFiles)) {
     state.recentFiles = payload.recentFiles;
@@ -431,49 +492,61 @@ function applyAppStateResponse(res) {
       if (kwInput) kwInput.value = state.keyword;
     }
   }
+  applyWorktreeInfo(res.worktree);
   if (res.workspaceDir) {
     state.workspacePath = res.workspaceDir;
     state.needsWorkspace = false;
-    connectWorkspaceView?.notifyExternalBound({ workspace: res.workspaceDir });
+    workspaceBindControl?.notifyExternalBound({ workspace: res.workspaceDir, worktree: res.worktree });
   } else if (res.needsWorkspace === true && !state.workspacePath) {
     state.needsWorkspace = true;
   }
-  applyWorktreeInfo(res.worktree);
+  syncBoundWorkspaceUI();
   if (res.homeDir) {
     state.homeDir = res.homeDir;
   }
 
+  applyTwoTierSettingsFromPayload(res);
+  const eff = state.twoTierSettings.effective;
   const ui = res.uiState || {};
-  if (typeof ui.includeLineRanges === 'boolean') {
+  if (typeof eff.includeLineRanges === 'boolean') {
+    state.includeLineRanges = eff.includeLineRanges;
+  } else if (typeof ui.includeLineRanges === 'boolean') {
     state.includeLineRanges = ui.includeLineRanges;
   }
   if (Array.isArray(ui.recentFiles) && state.recentFiles.length === 0) {
     state.recentFiles = ui.recentFiles;
   }
-  if (Array.isArray(ui.activeLenses) && ui.activeLenses.length > 0) {
-    state.activeLenses = new Set(ui.activeLenses);
+  const lensesSrc = Array.isArray(eff.activeLenses) && eff.activeLenses.length > 0
+    ? eff.activeLenses
+    : Array.isArray(ui.activeLenses) && ui.activeLenses.length > 0
+      ? ui.activeLenses
+      : null;
+  if (lensesSrc) {
+    state.activeLenses = new Set(lensesSrc);
   }
-  if (ui.docType && state.docType === 'auto') {
-    state.docType = ui.docType;
+  if ((eff.docType || ui.docType) && state.docType === 'auto') {
+    state.docType = eff.docType || ui.docType;
   }
   if (ui.keyword && !state.keyword) {
     state.keyword = ui.keyword;
     const kwInput = document.getElementById('keyword-input');
     if (kwInput) kwInput.value = state.keyword;
   }
-  if ((ui.themeMode === 'dark' || ui.themeMode === 'light') && !state.userToggledTheme) {
-    if (ui.themeMode !== state.hostTheme) {
+  const effectiveTheme = eff.theme || ui.themeMode || 'host';
+  if ((effectiveTheme === 'dark' || effectiveTheme === 'light') && !state.userToggledTheme) {
+    if (effectiveTheme !== state.hostTheme) {
       state.userToggledTheme = true;
-      applyKitTheme(ui.themeMode);
-      applyThemeMode(ui.themeMode, 'user');
+      applyKitTheme(effectiveTheme);
+      applyThemeMode(effectiveTheme, 'user');
     } else {
       state.userToggledTheme = false;
       applyKitTheme(state.hostTheme);
       applyThemeMode(state.hostTheme, 'host');
     }
   }
-  if (ui.studioMode && openSequence === 0) {
-    setStudioMode(ui.studioMode, { skipPersist: true });
+  const defaultMode = eff.defaultMode || ui.studioMode;
+  if (defaultMode && openSequence === 0 && state.filePath) {
+    setStudioMode(defaultMode, { skipPersist: true });
   }
 
   renderSettingsPopover();
@@ -481,7 +554,6 @@ function applyAppStateResponse(res) {
   updateHeaderTelemetry();
   renderAgentDock();
   renderCanvas();
-  syncAISetupGateVisibility();
 }
 
 async function loadInitialAppState() {
@@ -522,13 +594,14 @@ function captureBlockCanvasSelection() {
 function initStudioEvents() {
   initStudioTooltips();
   bindAgentDockEvents();
-  mountConnectWorkspaceView();
-  mountAISetupGate();
+  mountWorkspaceBindControl();
+  mountAIAuthAndSettingsDialogs();
 
   const initialTheme = detectIdeThemeMode();
   state.hostTheme = initialTheme;
   applyKitTheme(initialTheme);
   applyThemeMode(initialTheme, 'host');
+  setStudioMode('editor', { skipPersist: true });
 
   window.addEventListener('focus', () => {
     pollDiskNow();
@@ -556,12 +629,8 @@ function initStudioEvents() {
     }
   });
 
-  // Zone 1: Bare Filename Pill & Linked-Worktree Branch Cue toggle inline File Switcher drawer
+  // Zone 1: Bare Filename Pill toggles inline File Switcher drawer
   document.getElementById('active-file-pill')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    toggleFileBrowserPopover();
-  });
-  document.getElementById('worktree-branch-cue')?.addEventListener('click', (e) => {
     e.stopPropagation();
     toggleFileBrowserPopover();
   });
@@ -703,6 +772,13 @@ function initStudioEvents() {
     }
   });
 
+  document.getElementById('fb-root-home')?.addEventListener('click', () => {
+    const home = fileBrowserState.homeDir || state.homeDir;
+    if (home) {
+      loadFileBrowserDirectory(home);
+    }
+  });
+
   const fbInput = document.getElementById('fb-filter-input');
   fbInput?.addEventListener('input', (e) => {
     fileBrowserState.filterText = e.target.value;
@@ -777,138 +853,15 @@ function initStudioEvents() {
   document.getElementById('btn-undo')?.addEventListener('click', () => performUndo());
   document.getElementById('btn-redo')?.addEventListener('click', () => performRedo());
 
-  // Sole Sanctioned Popup: Native <dialog closedby="any"> Settings
-  const settingsDialog = document.getElementById('settings-dialog');
-  if (settingsDialog) {
-    attachDialogLightDismissFallback(settingsDialog);
-  }
-  settingsDialog?.addEventListener('close', () => {
-    state.settingsPopoverOpen = false;
-  });
-
+  // Shadow-DOM Settings Dialog (created via @danicat/mcp-app-kit-ui/settings-dialog)
   document.getElementById('btn-settings')?.addEventListener('click', () => {
     toggleSettingsPopover();
-  });
-  document.getElementById('btn-close-settings')?.addEventListener('click', () => {
-    toggleSettingsPopover(false);
-  });
-  document.getElementById('btn-done-settings')?.addEventListener('click', () => {
-    toggleSettingsPopover(false);
-  });
-
-  // Configure AI support (2-tab centered gate managed by AuthSetupController)
-  document.getElementById('btn-configure-ai')?.addEventListener('click', () => {
-    openAISetupView({ allowDismiss: true });
   });
 
   document.getElementById('btn-close-seo')?.addEventListener('click', () => closeAllPopovers());
   document.getElementById('btn-close-cmd')?.addEventListener('click', () => closeAllPopovers());
   document.getElementById('btn-popover-close')?.addEventListener('click', () => hideLensPopover());
   document.getElementById('btn-close-comment-popover')?.addEventListener('click', () => closeCommentPopover());
-
-  // Settings Dialog: Layer 2 Workspace Overrides (Eager Atomic Auto-Save)
-  const settingsModelInput = document.getElementById('settings-model-input');
-  settingsModelInput?.addEventListener('change', () => {
-    saveWorkspaceSettingsPatch({ modelOverride: settingsModelInput.value.trim() });
-  });
-  settingsModelInput?.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      saveWorkspaceSettingsPatch({ modelOverride: settingsModelInput.value.trim() });
-    }
-  });
-
-  document.getElementById('btn-reset-model-override')?.addEventListener('click', () => {
-    if (settingsModelInput) settingsModelInput.value = '';
-    saveWorkspaceSettingsPatch({ modelOverride: '' });
-  });
-
-  document.querySelectorAll('.settings-thinking-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const level = (btn.dataset.thinkingLevel || 'LOW').toUpperCase();
-      saveWorkspaceSettingsPatch({ thinkingLevel: level });
-    });
-  });
-
-  document.querySelectorAll('.settings-seo-profile-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const dt = btn.dataset.wsDocType || 'auto';
-      state.docType = dt;
-      renderSeoAndGeoPopover();
-      saveWorkspaceSettingsPatch({ docType: dt });
-      syncDocumentToDisk('user', `Set SEO profile to ${dt}`);
-    });
-  });
-
-  const settingsKwInput = document.getElementById('settings-keyword-input');
-  settingsKwInput?.addEventListener('change', () => {
-    const kw = settingsKwInput.value.trim();
-    state.keyword = kw;
-    const drawerKw = document.getElementById('keyword-input');
-    if (drawerKw) drawerKw.value = kw;
-    saveWorkspaceSettingsPatch({ keyword: kw });
-    syncDocumentToDisk('user', `Updated keyword "${kw}"`);
-  });
-
-  document.querySelectorAll('.vale-scope-btn').forEach((btn) => {
-    btn.addEventListener('click', () => setValeSettingsScope(btn.dataset.valeScope));
-  });
-
-  document.getElementById('vale-filter-input')?.addEventListener('input', (e) => {
-    state.valeRulesData.filterQuery = e.target.value;
-    renderValeRulesTab();
-  });
-
-  document.getElementById('vale-filter-active-btn')?.addEventListener('click', () => {
-    state.valeRulesData.onlyActiveInDoc = !state.valeRulesData.onlyActiveInDoc;
-    renderValeRulesTab();
-  });
-
-  document.getElementById('btn-add-vocab-term')?.addEventListener('click', () => {
-    const input = document.getElementById('vocab-new-term-input');
-    const term = input?.value.trim() || '';
-    if (term) {
-      addTermToValeVocab(term);
-      input.value = '';
-    }
-  });
-
-  document.getElementById('vocab-new-term-input')?.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      const term = e.target.value.trim();
-      if (term) {
-        addTermToValeVocab(term);
-        e.target.value = '';
-      }
-    }
-  });
-
-  // Settings Dialog: Layer 3 Appearance & Handoff (Eager Atomic Auto-Save)
-  document.querySelectorAll('.settings-theme-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const pref = btn.dataset.themePref || 'host';
-      if (pref === 'host') {
-        state.userToggledTheme = false;
-        applyKitTheme(state.hostTheme);
-        applyThemeMode(state.hostTheme, 'host');
-        saveUiSettingsPatch({ themeMode: '' });
-      } else {
-        const nextTheme = pref === 'dark' ? 'dark' : 'light';
-        state.userToggledTheme = true;
-        applyKitTheme(nextTheme);
-        applyThemeMode(nextTheme, 'user');
-        saveUiSettingsPatch({ themeMode: nextTheme });
-      }
-    });
-  });
-
-  document.getElementById('settings-include-lines-check')?.addEventListener('change', (e) => {
-    state.includeLineRanges = Boolean(e.target.checked);
-    saveUiSettingsPatch({ includeLineRanges: state.includeLineRanges });
-  });
 
   document.getElementById('btn-dismiss-error')?.addEventListener('click', () => clearError());
 
@@ -944,7 +897,7 @@ function initStudioEvents() {
     openCommandPaletteForBlock(null, '', seoPrompt, 'readability');
   });
 
-  // Inline Local Gemini AI Bar (#local-ai-bar)
+  // Inline App AI Bar (#local-ai-bar)
   const cmdInput = document.getElementById('cmd-input');
   const submitCmdPalette = () => {
     const mode = state.cmdMode;
@@ -990,12 +943,6 @@ function initStudioEvents() {
     const isInputFocused = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
     const isEditableFocused = Boolean(document.activeElement?.isContentEditable);
     const isTyping = isInputFocused || isEditableFocused;
-
-    if ((e.metaKey || e.ctrlKey) && e.key === ',') {
-      e.preventDefault();
-      toggleSettingsPopover();
-      return;
-    }
 
     if (!isTyping && !e.defaultPrevented && isUndoShortcut(e)) {
       e.preventDefault();

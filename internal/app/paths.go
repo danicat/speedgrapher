@@ -100,10 +100,56 @@ func denyPatterns() []string {
 }
 
 func newPathGuard(extraAllowedRoots []string) (*pathguard.Guard, error) {
+	return newPathGuardWithPluginRoot(extraAllowedRoots, "")
+}
+
+func newPathGuardWithPluginRoot(extraAllowedRoots []string, pluginRoot string) (*pathguard.Guard, error) {
 	return pathguard.New(pathguard.Config{
 		ExtraAllowedRoots: extraAllowedRoots,
 		DenyPatterns:      denyPatterns(),
+		PluginRoot:        strings.TrimSpace(pluginRoot),
 	})
+}
+
+func optionalWorkspaceDir(rawWorkspace string) (string, error) {
+	if strings.TrimSpace(rawWorkspace) == "" {
+		return "", nil
+	}
+	return validateWorkspaceDir(rawWorkspace)
+}
+
+func resolveWithModeGuard(g *pathguard.Guard, workspaceDir, candidatePath string, forWrite bool) (string, error) {
+	ws := strings.TrimSpace(workspaceDir)
+	if ws != "" {
+		canonWS, err := g.ResolveRoot(ws)
+		if err != nil {
+			return "", fmt.Errorf("workspace directory validation failed for %s: %w", ws, err)
+		}
+		canonCand, err := resolveSymlinksWithAncestor(candidatePath)
+		if err != nil {
+			return "", err
+		}
+		rel, err := filepath.Rel(canonWS, canonCand)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return "", fmt.Errorf("access denied: path %q is outside bound workspace %q", canonCand, canonWS)
+		}
+		if rel == "." {
+			if forWrite {
+				if err := g.AssertNotPluginRoot(canonWS); err != nil {
+					return "", err
+				}
+			}
+			return canonWS, nil
+		}
+		if forWrite {
+			return g.ResolveModeWrite(canonWS, "", rel)
+		}
+		return g.ResolveModeRead(canonWS, "", rel)
+	}
+	if forWrite {
+		return g.ResolveModeWrite("", "", candidatePath)
+	}
+	return g.ResolveModeRead("", "", candidatePath)
 }
 
 // WorktreeInfo describes Git worktree status for a bound workspace.
@@ -663,6 +709,10 @@ func checkAllowedRoots(candidatePath string) error {
 }
 
 func resolveMarkdownEntryPath(rawInput, baseDocPath, workspaceDir string) (string, error) {
+	return resolveMarkdownPathWithGuard(rawInput, baseDocPath, workspaceDir, "", false)
+}
+
+func resolveMarkdownPathWithGuard(rawInput, baseDocPath, workspaceDir, pluginRoot string, forWrite bool) (string, error) {
 	targetPath, err := normalizeTargetPath(rawInput, baseDocPath, workspaceDir)
 	if err != nil {
 		return "", err
@@ -704,9 +754,13 @@ func resolveMarkdownEntryPath(rawInput, baseDocPath, workspaceDir string) (strin
 	if !isAllowedMarkdownExt(targetPath) {
 		return "", fmt.Errorf("unsupported file extension %q for %q (only .md and .markdown are allowed)", filepath.Ext(targetPath), targetPath)
 	}
-	canonical, err := filepath.EvalSymlinks(targetPath)
+	g, err := newPathGuardWithPluginRoot(nil, pluginRoot)
 	if err != nil {
-		canonical, _ = filepath.Abs(targetPath)
+		return "", fmt.Errorf("failed to initialize path guard: %w", err)
+	}
+	canonical, err := resolveWithModeGuard(g, workspaceDir, targetPath, forWrite)
+	if err != nil {
+		return "", err
 	}
 	if isBlockedSystemPath(canonical) {
 		return "", fmt.Errorf("access to protected system path is blocked: %s", canonical)
@@ -714,13 +768,14 @@ func resolveMarkdownEntryPath(rawInput, baseDocPath, workspaceDir string) (strin
 	if err := checkAllowedRoots(canonical); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(workspaceDir) != "" && !isPathInsideRoot(canonical, workspaceDir) {
-		return "", fmt.Errorf("access denied: path %q is outside bound workspace %q", canonical, workspaceDir)
-	}
 	return canonical, nil
 }
 
 func resolveNewMarkdownPath(rawFilename, rawDir, baseDocPath, workspaceDir string) (string, error) {
+	return resolveNewMarkdownPathWithGuard(rawFilename, rawDir, baseDocPath, workspaceDir, "")
+}
+
+func resolveNewMarkdownPathWithGuard(rawFilename, rawDir, baseDocPath, workspaceDir, pluginRoot string) (string, error) {
 	input := strings.TrimSpace(rawFilename)
 	if input == "" {
 		return "", fmt.Errorf("missing required filename or path")
@@ -801,18 +856,40 @@ func resolveNewMarkdownPath(rawFilename, rawDir, baseDocPath, workspaceDir strin
 	if isBlockedSystemPath(canonicalParent) {
 		return "", fmt.Errorf("creating files in protected system path is blocked: %s", canonicalParent)
 	}
-	finalPath := filepath.Join(canonicalParent, filepath.Base(targetPath))
-	if err := checkAllowedRoots(finalPath); err != nil {
+	candPath := filepath.Join(canonicalParent, filepath.Base(targetPath))
+	g, err := newPathGuardWithPluginRoot(nil, pluginRoot)
+	if err != nil {
+		return "", fmt.Errorf("failed to initialize path guard: %w", err)
+	}
+	finalPath, err := resolveWithModeGuard(g, workspaceDir, candPath, true)
+	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(workspaceDir) != "" && !isPathInsideRoot(finalPath, workspaceDir) {
-		return "", fmt.Errorf("access denied: path %q is outside bound workspace %q", finalPath, workspaceDir)
+	if err := checkAllowedRoots(finalPath); err != nil {
+		return "", err
 	}
 	return finalPath, nil
 }
 
 func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[string]any, error) {
+	return listMarkdownDirectoryWithGuard(rawDir, currentFilePath, workspaceDir, "")
+}
+
+func listMarkdownDirectoryWithGuard(rawDir, currentFilePath, workspaceDir, pluginRoot string) (map[string]any, error) {
+	g, err := newPathGuardWithPluginRoot(nil, pluginRoot)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize path guard: %w", err)
+	}
 	home, _ := os.UserHomeDir()
+	canonHome := ""
+	if home != "" {
+		if h, hErr := g.ResolveRoot(home); hErr == nil {
+			canonHome = h
+		} else {
+			canonHome = filepath.Clean(home)
+		}
+	}
+
 	var targetDir string
 
 	if strings.TrimSpace(rawDir) != "" {
@@ -823,9 +900,6 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 		if isBlockedSystemPath(norm) {
 			return nil, fmt.Errorf("browsing protected system path is blocked: %s", norm)
 		}
-		if err := checkAllowedRoots(norm); err != nil {
-			return nil, err
-		}
 		st, err := os.Stat(norm)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -835,18 +909,15 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 		}
 		if !st.IsDir() {
 			if isAllowedMarkdownExt(norm) {
-				canonical, cErr := resolveSymlinksWithAncestor(norm)
-				if cErr != nil {
-					canonical = norm
+				canonical, err := resolveWithModeGuard(g, workspaceDir, norm, false)
+				if err != nil {
+					return nil, err
 				}
 				if isBlockedSystemPath(canonical) {
 					return nil, fmt.Errorf("browsing protected system path is blocked: %s", canonical)
 				}
 				if err := checkAllowedRoots(canonical); err != nil {
 					return nil, err
-				}
-				if strings.TrimSpace(workspaceDir) != "" && !isPathInsideRoot(canonical, workspaceDir) {
-					return nil, fmt.Errorf("access denied: path %q is outside bound workspace %q", canonical, workspaceDir)
 				}
 				return map[string]any{
 					"isFile":     true,
@@ -879,6 +950,11 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 			targetDir = workspaceDir
 		}
 	}
+	if targetDir == "" && workspaceDir == "" && canonHome != "" {
+		if st, err := os.Stat(canonHome); err == nil && st.IsDir() {
+			targetDir = canonHome
+		}
+	}
 	if targetDir == "" {
 		return nil, fmt.Errorf("missing required workspace or directory path")
 	}
@@ -889,14 +965,31 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 	}
 	canonicalDir = filepath.Clean(canonicalDir)
 
-	if isBlockedSystemPath(canonicalDir) || isBareHomePath(canonicalDir) {
-		return nil, fmt.Errorf("browsing protected system or home path is blocked: %s", canonicalDir)
+	if strings.TrimSpace(workspaceDir) != "" {
+		if isBlockedSystemPath(canonicalDir) || isBareHomePath(canonicalDir) {
+			return nil, fmt.Errorf("browsing protected system or home path is blocked: %s", canonicalDir)
+		}
+		canonicalDir, err = resolveWithModeGuard(g, workspaceDir, canonicalDir, false)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if isBlockedSystemPath(canonicalDir) {
+			return nil, fmt.Errorf("browsing protected system path is blocked: %s", canonicalDir)
+		}
+		if canonHome == "" {
+			return nil, fmt.Errorf("cannot determine user home directory for unbound browsing")
+		}
+		if canonicalDir != canonHome {
+			canonicalDir, err = g.ResolveModeRead("", canonHome, canonicalDir)
+			if err != nil {
+				return nil, fmt.Errorf("access denied: directory %q is outside home directory %q: %w", targetDir, canonHome, err)
+			}
+		}
 	}
+
 	if err := checkAllowedRoots(canonicalDir); err != nil {
 		return nil, err
-	}
-	if strings.TrimSpace(workspaceDir) != "" && !isPathInsideRoot(canonicalDir, workspaceDir) {
-		return nil, fmt.Errorf("access denied: directory %q is outside bound workspace %q", canonicalDir, workspaceDir)
 	}
 
 	entries, err := os.ReadDir(canonicalDir)
@@ -954,7 +1047,11 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 
 	parentDir := ""
 	if p := filepath.Dir(canonicalDir); p != canonicalDir {
-		if strings.TrimSpace(workspaceDir) == "" || isPathInsideRoot(p, workspaceDir) {
+		if strings.TrimSpace(workspaceDir) != "" {
+			if isPathInsideRoot(p, workspaceDir) {
+				parentDir = p
+			}
+		} else if canonHome != "" && isPathInsideRoot(p, canonHome) {
 			parentDir = p
 		}
 	}
@@ -963,7 +1060,7 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 		"isFile":       false,
 		"currentDir":   canonicalDir,
 		"parentDir":    parentDir,
-		"homeDir":      home,
+		"homeDir":      firstNonEmpty(canonHome, home),
 		"workspaceDir": workspaceDir,
 		"directories":  dirs,
 		"files":        files,
@@ -971,6 +1068,10 @@ func listMarkdownDirectory(rawDir, currentFilePath, workspaceDir string) (map[st
 }
 
 func readLocalImageBytes(rawSrc, rawDocPath, rawWsPath string) (canonicalPath string, rawBytes []byte, mimeType string, err error) {
+	return readLocalImageBytesWithGuard(rawSrc, rawDocPath, rawWsPath, "")
+}
+
+func readLocalImageBytesWithGuard(rawSrc, rawDocPath, rawWsPath, pluginRoot string) (canonicalPath string, rawBytes []byte, mimeType string, err error) {
 	src := stripQueryAndFragment(unwrapAngleBrackets(rawSrc))
 	if hexEscapeRe.MatchString(src) {
 		if decoded, decErr := url.PathUnescape(src); decErr == nil {
@@ -1074,18 +1175,19 @@ func readLocalImageBytes(rawSrc, rawDocPath, rawWsPath string) (canonicalPath st
 		return "", nil, "", fmt.Errorf("image file not found on disk: %s", resolvedPath)
 	}
 
-	canonical, err := filepath.EvalSymlinks(resolvedPath)
+	g, err := newPathGuardWithPluginRoot(nil, pluginRoot)
 	if err != nil {
-		canonical = resolvedPath
+		return "", nil, "", fmt.Errorf("failed to initialize path guard: %w", err)
+	}
+	canonical, err := resolveWithModeGuard(g, wsPath, resolvedPath, false)
+	if err != nil {
+		return "", nil, "", err
 	}
 	if isBlockedSystemPath(canonical) {
 		return "", nil, "", fmt.Errorf("access to protected system path is blocked: %s", canonical)
 	}
 	if err := checkAllowedRoots(canonical); err != nil {
 		return "", nil, "", err
-	}
-	if wsPath != "" && !isPathInsideRoot(canonical, wsPath) {
-		return "", nil, "", fmt.Errorf("access denied: image path %q is outside bound workspace %q", canonical, wsPath)
 	}
 
 	ext := strings.ToLower(filepath.Ext(canonical))

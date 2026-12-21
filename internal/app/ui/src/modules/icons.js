@@ -77,7 +77,7 @@ export const ICONS = {
       size
     ),
 
-  // Local AI & Editorial Actions
+  // App AI & Editorial Actions
   aiWand: (size = 16) =>
     svgIcon(
       '<path d="M4 20L14 10"/><path d="M15 4l.9 2.6L18.5 7.5l-2.6.9L15 11l-.9-2.6-2.6-.9 2.6-.9L15 4Z"/><path d="M19 13l.5 1.5L21 15l-1.5.5L19 17l-.5-1.5L17 15l1.5-.5L19 13Z"/>',

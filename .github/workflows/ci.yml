@@ -22,9 +22,9 @@ on:
 
 jobs:
   ci:
-    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@v0.1.1
+    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@v0.2.2
     with:
       ui-dir: 'internal/app/ui'
       html-bundle-path: 'internal/app/ui/dist/index.html'
       check-launcher: true
-      kit-ref: 'v0.1.1'
+      kit-ref: 'v0.2.2'
