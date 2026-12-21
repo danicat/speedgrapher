@@ -28,7 +28,9 @@ import {
   parseChecksums,
   parseGitHubRepo,
   parseLauncherArgs,
+  readLaunchConfig,
   resolveCacheDir,
+  resolveCompanionsForOs,
   resolvePlatformArch,
   sanitizeEnvPath,
   sha256File,
@@ -359,6 +361,74 @@ describe('launch.mjs unit helpers', () => {
         assert.match(err.message, /windows\/arm64/);
         return true;
       },
+    );
+  });
+
+  it('filters OS-scoped companions by target OS and fails fast on invalid os declarations', () => {
+    const rawCompanions = [
+      'universal-str',
+      { name: 'universal-obj', cmd: './cmd/universal-obj' },
+      { name: 'mac-helper', cmd: './cmd/mac-helper', os: ['darwin'] },
+      { name: 'posix-helper', cmd: './cmd/posix-helper', os: ['darwin', 'linux'] },
+      { name: 'win-helper', cmd: './cmd/win-helper', os: ['windows'] },
+    ];
+
+    assert.deepEqual(resolveCompanionsForOs(rawCompanions, 'darwin'), [
+      'universal-str',
+      'universal-obj',
+      'mac-helper',
+      'posix-helper',
+    ]);
+    assert.deepEqual(resolveCompanionsForOs(rawCompanions, 'linux'), [
+      'universal-str',
+      'universal-obj',
+      'posix-helper',
+    ]);
+    assert.deepEqual(resolveCompanionsForOs(rawCompanions, 'windows'), [
+      'universal-str',
+      'universal-obj',
+      'win-helper',
+    ]);
+
+    const workDir = makeTempDir('mcp-kit-oscfg-');
+    try {
+      const binDir = path.join(workDir, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(binDir, 'launch.config.json'),
+        JSON.stringify({ companions: rawCompanions }, null, 2),
+        'utf8',
+      );
+      assert.deepEqual(readLaunchConfig(workDir, 'darwin').companions, [
+        'universal-str',
+        'universal-obj',
+        'mac-helper',
+        'posix-helper',
+      ]);
+      assert.deepEqual(readLaunchConfig(workDir, 'linux').companions, [
+        'universal-str',
+        'universal-obj',
+        'posix-helper',
+      ]);
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+
+    assert.throws(
+      () => resolveCompanionsForOs([{ name: 'bad-os', os: ['solaris'] }], 'linux'),
+      /Invalid launch\.config\.json companion "bad-os" "os" value "solaris"/i,
+    );
+    assert.throws(
+      () => resolveCompanionsForOs([{ name: 'bad-mixed', os: ['darwin', 'solaris'] }], 'darwin'),
+      /Invalid launch\.config\.json companion "bad-mixed" "os" value "solaris"/i,
+    );
+    assert.throws(
+      () => resolveCompanionsForOs([{ name: 'empty-os', os: [] }], 'darwin'),
+      /expected a non-empty array of OS names/i,
+    );
+    assert.throws(
+      () => resolveCompanionsForOs([{ name: 'string-os', os: 'darwin' }], 'darwin'),
+      /expected a non-empty array of OS names/i,
     );
   });
 });
@@ -715,6 +785,130 @@ describe('launch.mjs integration suite', () => {
       assert.equal(out.marker, 'node-bin-check');
       assert.equal(out.nodeBin, process.execPath);
     } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('10. scopes companions by OS (downloads matching, skips non-matching with zero HTTP requests, fails fast on invalid os)', async () => {
+    const currentOS = TARGET.osName;
+    const otherOS = currentOS === 'darwin' ? 'linux' : 'darwin';
+    const workDir = makeTempDir('mcp-kit-os-companions-');
+    const pluginMixed = path.join(workDir, 'plugin-mixed');
+    const pluginOnlyOther = path.join(workDir, 'plugin-other');
+    const pluginBadSolaris = path.join(workDir, 'plugin-solaris');
+    const pluginBadEmpty = path.join(workDir, 'plugin-empty-os');
+    const dataMixed = path.join(workDir, 'data-mixed');
+    const dataOnlyOther = path.join(workDir, 'data-other');
+    const dataBad = path.join(workDir, 'data-bad');
+
+    const primaryAsset = formatAssetName('demo-plugin', '0.1.0', TARGET);
+    const universalAsset = formatAssetName('universal-helper', '0.1.0', TARGET);
+    const matchAsset = formatAssetName('match-os-helper', '0.1.0', TARGET);
+    const matchBytes = buildFixtureBinaryBytes('match-os-helper');
+    const universalBytes = buildFixtureBinaryBytes('universal-helper');
+
+    // Deliberately omit skip-os-helper from both assets and checksums.txt so any lookup or request fails immediately.
+    const server = await startAssetServer({
+      [primaryAsset]: buildFixtureBinaryBytes('os-scoped-main'),
+      [universalAsset]: universalBytes,
+      [matchAsset]: matchBytes,
+    });
+
+    try {
+      // Subcase A: mixed companions (unscoped + matching OS + non-matching OS)
+      const launcherMixed = createPluginFixture({
+        rootDir: pluginMixed,
+        launchConfig: {
+          companions: [
+            { name: 'universal-helper', cmd: './cmd/universal-helper' },
+            { name: 'match-os-helper', cmd: './cmd/match-os-helper', os: [currentOS] },
+            { name: 'skip-os-helper', cmd: './cmd/skip-os-helper', os: [otherOS] },
+          ],
+        },
+      });
+      chmodTreeReadOnly(pluginMixed);
+
+      const resMixed = await runLauncher(launcherMixed, ['--check-os'], {
+        PLUGIN_ROOT: pluginMixed,
+        PLUGIN_DATA: dataMixed,
+        MCP_APP_KIT_RELEASE_BASE_URL: server.baseUrl,
+      });
+      assert.equal(resMixed.code, 0, `Mixed OS-scoped companion launch failed: ${resMixed.stderr}`);
+      const outMixed = JSON.parse(resMixed.stdout);
+      assert.equal(outMixed.marker, 'os-scoped-main');
+      assert.deepEqual(Object.keys(outMixed.companions).sort(), ['match-os-helper', 'universal-helper']);
+      assert.equal(sha256File(outMixed.companions['match-os-helper']), sha256Buffer(matchBytes));
+      assert.equal(sha256File(outMixed.companions['universal-helper']), sha256Buffer(universalBytes));
+      assert.equal('skip-os-helper' in outMixed.companions, false);
+      assert.equal(
+        server.requests.some((req) => req.includes('skip-os-helper')),
+        false,
+        `Expected zero HTTP requests for non-matching OS companion, got: ${server.requests.join(', ')}`,
+      );
+
+      // Subcase B: only non-matching OS companion -> omitted from MCP_APP_KIT_COMPANIONS entirely
+      const requestsBeforeB = server.requests.length;
+      const launcherOnlyOther = createPluginFixture({
+        rootDir: pluginOnlyOther,
+        launchConfig: {
+          companions: [
+            { name: 'skip-os-helper', cmd: './cmd/skip-os-helper', os: [otherOS] },
+          ],
+        },
+      });
+      chmodTreeReadOnly(pluginOnlyOther);
+
+      const resOther = await runLauncher(launcherOnlyOther, [], {
+        PLUGIN_ROOT: pluginOnlyOther,
+        PLUGIN_DATA: dataOnlyOther,
+        MCP_APP_KIT_RELEASE_BASE_URL: server.baseUrl,
+      });
+      assert.equal(resOther.code, 0, `Other-OS-only companion launch failed: ${resOther.stderr}`);
+      const outOther = JSON.parse(resOther.stdout);
+      assert.equal(outOther.companions, null, 'MCP_APP_KIT_COMPANIONS must be omitted when no companion matches OS');
+      assert.equal(
+        server.requests.slice(requestsBeforeB).some((req) => req.includes('skip-os-helper')),
+        false,
+      );
+
+      // Subcase C: invalid os ["solaris"] fails fast with zero network requests
+      const requestsBeforeBad = server.requests.length;
+      const launcherSolaris = createPluginFixture({
+        rootDir: pluginBadSolaris,
+        launchConfig: {
+          companions: [{ name: 'bad-helper', cmd: './cmd/bad-helper', os: ['solaris'] }],
+        },
+      });
+      const resSolaris = await runLauncher(launcherSolaris, [], {
+        PLUGIN_ROOT: pluginBadSolaris,
+        PLUGIN_DATA: dataBad,
+        MCP_APP_KIT_RELEASE_BASE_URL: server.baseUrl,
+      });
+      assert.notEqual(resSolaris.code, 0, 'Invalid OS "solaris" must fail fast');
+      assert.match(resSolaris.stderr, /solaris/i);
+      assert.equal(resSolaris.stdout, '');
+      assert.equal(server.requests.length, requestsBeforeBad, 'Invalid OS config must fail before any HTTP request');
+
+      // Subcase D: invalid empty os [] fails fast with zero network requests
+      const launcherEmpty = createPluginFixture({
+        rootDir: pluginBadEmpty,
+        launchConfig: {
+          companions: [{ name: 'empty-helper', cmd: './cmd/empty-helper', os: [] }],
+        },
+      });
+      const resEmpty = await runLauncher(launcherEmpty, [], {
+        PLUGIN_ROOT: pluginBadEmpty,
+        PLUGIN_DATA: dataBad,
+        MCP_APP_KIT_RELEASE_BASE_URL: server.baseUrl,
+      });
+      assert.notEqual(resEmpty.code, 0, 'Empty OS array must fail fast');
+      assert.match(resEmpty.stderr, /non-empty array/i);
+      assert.equal(resEmpty.stdout, '');
+      assert.equal(server.requests.length, requestsBeforeBad, 'Empty OS config must fail before any HTTP request');
+    } finally {
+      await server.close();
+      chmodTreeWritable(pluginMixed);
+      chmodTreeWritable(pluginOnlyOther);
       fs.rmSync(workDir, { recursive: true, force: true });
     }
   });

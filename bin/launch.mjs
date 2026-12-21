@@ -25,6 +25,7 @@ const UNEXPANDED_VAR_RE = /^\$\{[A-Za-z0-9_]+\}$/;
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const RENAME_RACE_CODES = new Set(['EEXIST', 'EACCES', 'EPERM', 'EBUSY']);
 const PRUNE_IGNORE_CODES = new Set(['ENOENT', 'EBUSY', 'EPERM', 'EACCES']);
+const VALID_COMPANION_OS = new Set(['darwin', 'linux', 'windows']);
 
 function logErr(message) {
   process.stderr.write(`[launcher] ${message}\n`);
@@ -147,7 +148,52 @@ export function readPluginManifest(pluginRoot) {
   return { name, version, repository: repo };
 }
 
-export function readLaunchConfig(pluginRoot) {
+function validateCompanionOs(osList, companionName) {
+  if (osList === undefined) return null;
+  if (!Array.isArray(osList) || osList.length === 0) {
+    throw new Error(
+      `Invalid launch.config.json companion "${companionName}" "os": expected a non-empty array of OS names ("darwin", "linux", "windows").`,
+    );
+  }
+  const normalized = [];
+  for (const entry of osList) {
+    if (typeof entry !== 'string' || !VALID_COMPANION_OS.has(entry)) {
+      throw new Error(
+        `Invalid launch.config.json companion "${companionName}" "os" value "${String(entry)}": must be one of "darwin", "linux", "windows".`,
+      );
+    }
+    normalized.push(entry);
+  }
+  return [...new Set(normalized)];
+}
+
+export function resolveCompanionsForOs(rawCompanions, targetOs) {
+  if (!VALID_COMPANION_OS.has(targetOs)) {
+    throw new Error(`Invalid target OS "${String(targetOs)}": must be one of "darwin", "linux", "windows".`);
+  }
+  if (!Array.isArray(rawCompanions)) {
+    throw new Error('Invalid launch.config.json "companions": expected an array of binary names or companion objects.');
+  }
+  const matched = [];
+  for (const item of rawCompanions) {
+    if (typeof item === 'string') {
+      matched.push(assertSafeName(item, 'launch.config.json companion name'));
+      continue;
+    }
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const name = assertSafeName(item.name, 'launch.config.json companion name');
+      const osScope = validateCompanionOs(item.os, name);
+      if (osScope === null || osScope.includes(targetOs)) {
+        matched.push(name);
+      }
+      continue;
+    }
+    throw new Error('Invalid launch.config.json companion entry: expected a binary name string or {"name", ...} object.');
+  }
+  return [...new Set(matched)];
+}
+
+export function readLaunchConfig(pluginRoot, targetOs = resolvePlatformArch().osName) {
   const configPath = path.join(pluginRoot, 'bin', 'launch.config.json');
   let rawText;
   try {
@@ -175,20 +221,11 @@ export function readLaunchConfig(pluginRoot) {
     binaryName = assertSafeName(parsed.binaryName, 'launch.config.json "binaryName"');
   }
 
-  const companions = [];
-  if (parsed.companions !== undefined) {
-    if (!Array.isArray(parsed.companions)) {
-      throw new Error(`Invalid launch.config.json "companions": expected an array of binary names.`);
-    }
-    for (const item of parsed.companions) {
-      const rawName = typeof item === 'string'
-        ? item
-        : (item && typeof item === 'object' && !Array.isArray(item) ? item.name : undefined);
-      companions.push(assertSafeName(rawName, 'launch.config.json companion name'));
-    }
-  }
+  const companions = parsed.companions !== undefined
+    ? resolveCompanionsForOs(parsed.companions, targetOs)
+    : [];
 
-  return { binaryName, companions: [...new Set(companions)] };
+  return { binaryName, companions };
 }
 
 export function parseLauncherArgs(argv) {
@@ -530,12 +567,13 @@ export async function bootstrapBinaries({
   arch = process.arch,
 }) {
   const target = resolvePlatformArch(platform, arch);
+  const activeCompanions = resolveCompanionsForOs(companions ?? [], target.osName);
 
   // 1. Read-only local dev override: zero network calls, zero writes in pluginRoot.
   const localOverride = findLocalDevOverride({
     pluginRoot,
     binaryName,
-    companions,
+    companions: activeCompanions,
     ext: target.ext,
     platform,
   });
@@ -558,7 +596,7 @@ export async function bootstrapBinaries({
   const cacheDir = cacheInfo.cacheDir;
   fs.mkdirSync(cacheDir, { recursive: true });
 
-  const allBinaryNames = [binaryName, ...companions];
+  const allBinaryNames = [binaryName, ...activeCompanions];
   const assetEntries = allBinaryNames.map((name) => {
     const assetName = formatAssetName(name, manifest.version, target);
     return {
@@ -644,7 +682,8 @@ export function buildForwardedArgs(parsedArgs, resolvedDataDir) {
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const pluginRoot = resolvePluginRoot(env, import.meta.url);
   const manifest = readPluginManifest(pluginRoot);
-  const launchConfig = readLaunchConfig(pluginRoot);
+  const target = resolvePlatformArch(process.platform, process.arch);
+  const launchConfig = readLaunchConfig(pluginRoot, target.osName);
   const parsedArgs = parseLauncherArgs(argv);
 
   const binaryName = launchConfig.binaryName || manifest.name;
