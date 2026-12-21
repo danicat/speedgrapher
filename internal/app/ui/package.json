@@ -21,7 +21,7 @@
     "@tiptap/starter-kit": "^3.35.1"
   },
   "devDependencies": {
-    "playwright-core": "^1.53.1",
+    "playwright-core": "^1.65.1",
     "vite": "^6.2.0",
     "vite-plugin-singlefile": "^2.2.0"
   }
