@@ -33,6 +33,7 @@ import (
 	"github.com/danicat/mcp-app-kit/auth"
 	"github.com/danicat/mcp-app-kit/auth/gemini"
 	"github.com/danicat/mcp-app-kit/bind"
+	"github.com/danicat/mcp-app-kit/drafts"
 	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/danicat/mcp-app-kit/pathguard"
 	"github.com/danicat/mcp-app-kit/scratch"
@@ -74,6 +75,7 @@ type runtimeApp struct {
 	store       *Store
 	settings    *settings.Store
 	scratch     *scratch.Store
+	drafts      *drafts.Store
 	authStore   *auth.Store
 	provider    *gemini.Provider
 	logger      *Logger
@@ -179,19 +181,28 @@ func Register(server *mcp.Server, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	draftsStore, err := drafts.NewStore(drafts.Options{
+		AppName:    "speedgrapher",
+		DataDir:    dataDir,
+		PluginRoot: cfg.PluginRoot,
+	})
+	if err != nil {
+		return err
+	}
 	rt := &runtimeApp{
 		cfg:       cfg,
 		store:     store,
 		settings:  settingsStore,
 		scratch:   scratchStore,
+		drafts:    draftsStore,
 		authStore: authStore,
 		provider:  provider,
 		logger:    logger,
 		ai:        NewAIClient(authStore, provider, store, logger, cfg.PluginRoot),
-		bind: bind.NewStore[boundWorkspace](bind.Options{
+		bind: bind.NewStoreWithValidator(bind.Options{
 			TTL:        bind.DefaultTTL,
 			MaxEntries: 64,
-		}),
+		}, bind.RejectScratchWorkspace(scratchStore.BaseDir(), func(b boundWorkspace) string { return b.WorkspaceDir })),
 		fileLocks: make(map[string]*sync.Mutex),
 	}
 
@@ -397,6 +408,31 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) error {
 		Description: "App-only tool: saves an isolated per-session scratch Markdown draft under PLUGIN_DATA/scratch/ and returns its MCP resource URI.",
 	}, rt.handleAppSaveScratch)
 
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "app_list_drafts",
+		Description: "App-only tool: lists scoped unsaved drafts for the active workspace or unbound home scope.",
+	}, rt.handleAppListDrafts)
+
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "app_save_draft",
+		Description: "App-only tool: saves an unsaved draft strictly inside the active workspace or unbound home scope.",
+	}, rt.handleAppSaveDraft)
+
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "app_load_draft",
+		Description: "App-only tool: loads an unsaved draft from the active workspace or unbound home scope.",
+	}, rt.handleAppLoadDraft)
+
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "app_delete_draft",
+		Description: "App-only tool: deletes an unsaved draft from the active workspace or unbound home scope.",
+	}, rt.handleAppDeleteDraft)
+
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "app_test_model",
+		Description: "App-only tool: verifies that a specific Gemini model identifier is live and accessible with current credentials.",
+	}, rt.handleAppTestModel)
+
 	return nil
 }
 
@@ -485,10 +521,26 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 
 	var workspaceDir string
 	if requestedWorkspace != "" {
+		if rt.scratch != nil {
+			normWS := requestedWorkspace
+			if n, nErr := normalizeTargetPath(requestedWorkspace, "", ""); nErr == nil && n != "" {
+				normWS = n
+			}
+			if err := mcpui.ValidateWorkspaceBinding(normWS, rt.scratch.BaseDir()); err != nil {
+				rt.logger.Errorf("open_speedgrapher rejected scratch workspace %q: %v", requestedWorkspace, err)
+				return nil, OpenResult{}, err
+			}
+		}
 		workspaceDir, err = validateWorkspaceDir(requestedWorkspace)
 		if err != nil {
 			rt.logger.Errorf("open_speedgrapher workspace error for %q: %v", requestedWorkspace, err)
 			return nil, OpenResult{}, err
+		}
+		if rt.scratch != nil {
+			if err := mcpui.ValidateWorkspaceBinding(workspaceDir, rt.scratch.BaseDir()); err != nil {
+				rt.logger.Errorf("open_speedgrapher rejected scratch workspace %q: %v", workspaceDir, err)
+				return nil, OpenResult{}, err
+			}
 		}
 	}
 
@@ -507,6 +559,12 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 			workspaceDir, err = validateWorkspaceDir(derivedWS)
 			if err != nil {
 				return nil, OpenResult{}, err
+			}
+			if rt.scratch != nil {
+				if err := mcpui.ValidateWorkspaceBinding(workspaceDir, rt.scratch.BaseDir()); err != nil {
+					rt.logger.Errorf("open_speedgrapher rejected derived scratch workspace %q: %v", workspaceDir, err)
+					return nil, OpenResult{}, err
+				}
 			}
 		}
 	}
@@ -586,6 +644,15 @@ func (rt *runtimeApp) buildAppState(workspaceDir string) (AppStateResult, error)
 			rt.logger.Warnf("failed loading two-tier settings: %v", err)
 		}
 	}
+	var draftList []drafts.DraftMeta
+	if rt.drafts != nil {
+		listed, listErr := rt.drafts.List(workspaceDir)
+		if listErr != nil && !errors.Is(listErr, drafts.ErrNotFound) {
+			rt.logger.Warnf("failed listing drafts: %v", listErr)
+		} else if len(listed) > 0 {
+			draftList = listed
+		}
+	}
 	homeDir, _ := os.UserHomeDir()
 	settingsPayload := rt.authStore.Settings()
 	snap := rt.authStore.Snapshot()
@@ -595,6 +662,7 @@ func (rt *runtimeApp) buildAppState(workspaceDir string) (AppStateResult, error)
 		UIState:         uiState,
 		WorkspaceConfig: wsCfg,
 		Settings:        settingsSnap,
+		Drafts:          draftList,
 		HomeDir:         homeDir,
 		EnvPath:         settingsPayload.EnvPath,
 		EnvExists:       settingsPayload.EnvExists,
@@ -663,6 +731,7 @@ type AppStateResult struct {
 	UIState         UIState            `json:"uiState"`
 	WorkspaceConfig WorkspaceConfig    `json:"workspaceConfig"`
 	Settings        *settings.Snapshot `json:"settings,omitempty"`
+	Drafts          []drafts.DraftMeta `json:"drafts,omitempty"`
 	HomeDir         string             `json:"homeDir,omitempty"`
 	EnvPath         string             `json:"env_path"`
 	EnvExists       bool               `json:"env_exists"`
@@ -675,11 +744,27 @@ type AppStateResult struct {
 func (rt *runtimeApp) handleAppGetState(_ context.Context, _ *mcp.CallToolRequest, in GetStateParams) (*mcp.CallToolResult, AppStateResult, error) {
 	workspaceDir := ""
 	if rawWS := strings.TrimSpace(in.Workspace); rawWS != "" {
+		if rt.scratch != nil {
+			normWS := rawWS
+			if n, nErr := normalizeTargetPath(rawWS, "", ""); nErr == nil && n != "" {
+				normWS = n
+			}
+			if err := mcpui.ValidateWorkspaceBinding(normWS, rt.scratch.BaseDir()); err != nil {
+				rt.logger.Errorf("app_get_state rejected scratch workspace %q: %v", rawWS, err)
+				return nil, AppStateResult{}, err
+			}
+		}
 		var err error
 		workspaceDir, err = validateWorkspaceDir(rawWS)
 		if err != nil {
 			rt.logger.Errorf("app_get_state invalid workspace %q: %v", rawWS, err)
 			return nil, AppStateResult{}, err
+		}
+		if rt.scratch != nil {
+			if err := mcpui.ValidateWorkspaceBinding(workspaceDir, rt.scratch.BaseDir()); err != nil {
+				rt.logger.Errorf("app_get_state rejected scratch workspace %q: %v", workspaceDir, err)
+				return nil, AppStateResult{}, err
+			}
 		}
 	}
 	state, err := rt.buildAppState(workspaceDir)
@@ -1643,5 +1728,206 @@ func (rt *runtimeApp) handleAppSaveScratch(_ context.Context, _ *mcp.CallToolReq
 		Name:        meta.Name,
 		ResourceURI: meta.URI,
 		Bytes:       meta.Size,
+	}, nil
+}
+
+// ListDraftsParams specifies inputs for app_list_drafts.
+type ListDraftsParams struct {
+	Workspace string `json:"workspace,omitempty"`
+}
+
+// ListDraftsResult is returned by app_list_drafts.
+type ListDraftsResult struct {
+	Drafts []drafts.DraftMeta `json:"drafts"`
+}
+
+// SaveDraftParams specifies inputs for app_save_draft.
+type SaveDraftParams struct {
+	Workspace string `json:"workspace,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Content   string `json:"content"`
+}
+
+// SaveDraftResult is returned by app_save_draft.
+type SaveDraftResult struct {
+	Draft drafts.DraftMeta `json:"draft"`
+}
+
+// LoadDraftParams specifies inputs for app_load_draft.
+type LoadDraftParams struct {
+	Workspace string `json:"workspace,omitempty"`
+	ID        string `json:"id"`
+}
+
+// LoadDraftResult is returned by app_load_draft.
+type LoadDraftResult struct {
+	Draft   drafts.DraftMeta `json:"draft"`
+	Content string           `json:"content"`
+}
+
+// DeleteDraftParams specifies inputs for app_delete_draft.
+type DeleteDraftParams struct {
+	Workspace string `json:"workspace,omitempty"`
+	ID        string `json:"id"`
+}
+
+// DeleteDraftResult is returned by app_delete_draft.
+type DeleteDraftResult struct {
+	OK bool `json:"ok"`
+}
+
+func resolveDraftName(id, title string) string {
+	if trimmedID := strings.TrimSpace(id); trimmedID != "" {
+		return trimmedID
+	}
+	rawTitle := strings.ToLower(strings.TrimSpace(title))
+	if rawTitle != "" {
+		var b strings.Builder
+		lastDash := false
+		for _, r := range rawTitle {
+			switch {
+			case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+				b.WriteRune(r)
+				lastDash = false
+			case r == '-' || r == '_' || r == ' ':
+				if b.Len() > 0 && !lastDash {
+					b.WriteByte('-')
+					lastDash = true
+				}
+			}
+		}
+		slug := strings.Trim(b.String(), "-")
+		if slug != "" {
+			if len(slug) > 64 {
+				slug = strings.TrimRight(slug[:64], "-")
+			}
+			return slug + ".md"
+		}
+	}
+	return "untitled.md"
+}
+
+func (rt *runtimeApp) handleAppListDrafts(_ context.Context, _ *mcp.CallToolRequest, in ListDraftsParams) (*mcp.CallToolResult, ListDraftsResult, error) {
+	if rt.drafts == nil {
+		return nil, ListDraftsResult{}, fmt.Errorf("drafts store is not initialized")
+	}
+	ws, err := optionalWorkspaceDir(in.Workspace)
+	if err != nil {
+		return nil, ListDraftsResult{}, err
+	}
+	listed, err := rt.drafts.List(ws)
+	if err != nil && !errors.Is(err, drafts.ErrNotFound) {
+		rt.logger.Errorf("app_list_drafts failed: %v", err)
+		return nil, ListDraftsResult{}, err
+	}
+	if listed == nil {
+		listed = []drafts.DraftMeta{}
+	}
+	return mcpui.TextResult("ok"), ListDraftsResult{Drafts: listed}, nil
+}
+
+func (rt *runtimeApp) handleAppSaveDraft(_ context.Context, _ *mcp.CallToolRequest, in SaveDraftParams) (*mcp.CallToolResult, SaveDraftResult, error) {
+	if rt.drafts == nil {
+		return nil, SaveDraftResult{}, fmt.Errorf("drafts store is not initialized")
+	}
+	if len(in.Content) > MaxDocBytes {
+		return nil, SaveDraftResult{}, fmt.Errorf("draft content (%d bytes) exceeds %d-byte limit", len(in.Content), MaxDocBytes)
+	}
+	ws, err := optionalWorkspaceDir(in.Workspace)
+	if err != nil {
+		return nil, SaveDraftResult{}, err
+	}
+	name := resolveDraftName(in.ID, in.Title)
+	meta, err := rt.drafts.Save(ws, name, []byte(in.Content))
+	if err != nil {
+		rt.logger.Errorf("app_save_draft failed for %q: %v", name, err)
+		return nil, SaveDraftResult{}, err
+	}
+	return mcpui.TextResult("ok"), SaveDraftResult{Draft: meta}, nil
+}
+
+func (rt *runtimeApp) handleAppLoadDraft(_ context.Context, _ *mcp.CallToolRequest, in LoadDraftParams) (*mcp.CallToolResult, LoadDraftResult, error) {
+	if rt.drafts == nil {
+		return nil, LoadDraftResult{}, fmt.Errorf("drafts store is not initialized")
+	}
+	ws, err := optionalWorkspaceDir(in.Workspace)
+	if err != nil {
+		return nil, LoadDraftResult{}, err
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return nil, LoadDraftResult{}, fmt.Errorf("missing required \"id\" parameter")
+	}
+	data, meta, err := rt.drafts.Load(ws, id)
+	if err != nil {
+		rt.logger.Warnf("app_load_draft failed for %q: %v", id, err)
+		return nil, LoadDraftResult{}, err
+	}
+	return mcpui.TextResult("ok"), LoadDraftResult{Draft: meta, Content: string(data)}, nil
+}
+
+func (rt *runtimeApp) handleAppDeleteDraft(_ context.Context, _ *mcp.CallToolRequest, in DeleteDraftParams) (*mcp.CallToolResult, DeleteDraftResult, error) {
+	if rt.drafts == nil {
+		return nil, DeleteDraftResult{}, fmt.Errorf("drafts store is not initialized")
+	}
+	ws, err := optionalWorkspaceDir(in.Workspace)
+	if err != nil {
+		return nil, DeleteDraftResult{}, err
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return nil, DeleteDraftResult{}, fmt.Errorf("missing required \"id\" parameter")
+	}
+	if err := rt.drafts.Delete(ws, id); err != nil {
+		rt.logger.Warnf("app_delete_draft failed for %q: %v", id, err)
+		return nil, DeleteDraftResult{}, err
+	}
+	return mcpui.TextResult("ok"), DeleteDraftResult{OK: true}, nil
+}
+
+// TestModelParams specifies inputs for app_test_model.
+type TestModelParams struct {
+	ModelID string `json:"model_id"`
+}
+
+// TestModelResult is returned by app_test_model.
+type TestModelResult struct {
+	OK        bool         `json:"ok"`
+	Model     string       `json:"model,omitempty"`
+	Backend   auth.Backend `json:"backend,omitempty"`
+	Detail    string       `json:"detail,omitempty"`
+	LatencyMs int64        `json:"latencyMs,omitempty"`
+}
+
+func (rt *runtimeApp) handleAppTestModel(ctx context.Context, _ *mcp.CallToolRequest, in TestModelParams) (*mcp.CallToolResult, TestModelResult, error) {
+	modelID := strings.TrimSpace(in.ModelID)
+	if modelID == "" {
+		msg := "missing required \"model_id\" parameter"
+		return mcpui.TextResult(msg), TestModelResult{
+			OK:     false,
+			Detail: msg,
+		}, nil
+	}
+	testCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	res, err := rt.provider.TestModel(testCtx, rt.authStore.Snapshot(), modelID)
+	if err != nil {
+		rt.logger.Warnf("app_test_model failed for %q: %v", modelID, err)
+		return mcpui.TextResult(err.Error()), TestModelResult{
+			OK:        false,
+			Model:     firstNonEmpty(res.Model, modelID),
+			Backend:   res.Backend,
+			Detail:    err.Error(),
+			LatencyMs: res.LatencyMS,
+		}, nil
+	}
+	return mcpui.TextResult(firstNonEmpty(res.Detail, "ok")), TestModelResult{
+		OK:        true,
+		Model:     res.Model,
+		Backend:   res.Backend,
+		Detail:    res.Detail,
+		LatencyMs: res.LatencyMS,
 	}, nil
 }

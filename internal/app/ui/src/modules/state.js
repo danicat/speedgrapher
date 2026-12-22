@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { createToastRegion } from '@danicat/mcp-app-kit-ui/feedback';
+
 export const MAX_HISTORY_ENTRIES = 100;
 
 export const DEFAULT_TWO_TIER_SETTINGS = {
@@ -20,6 +22,7 @@ export const DEFAULT_TWO_TIER_SETTINGS = {
   docType: 'auto',
   activeLenses: ['heatmap', 'slop', 'vale'],
   includeLineRanges: true,
+  toolbarLayout: 'wrap',
   model: '',
   thinkingLevel: 'LOW',
   valeScope: 'local',
@@ -46,6 +49,9 @@ export const state = {
   workspacePath: '',
   needsWorkspace: true,
   hasOpenDocument: true,
+  activeDraftId: '',
+  recoverableDrafts: [],
+  toolbarLayout: 'wrap',
   scratchSessionId: '',
   scratchResourceUri: '',
   worktree: {
@@ -208,6 +214,7 @@ export const runtime = {
   redoStack: [],
   typingHistoryTimer: null,
   syncDebounceTimer: null,
+  draftSaveDebounceTimer: null,
   prefsDebounceTimer: null,
   pollIntervalId: null,
   isPollingDisk: false,
@@ -323,35 +330,51 @@ export function applyThemeMode(mode, source = state.userToggledTheme ? 'user' : 
   document.documentElement.setAttribute('data-theme-source', nextSource);
 }
 
-export function showError(message) {
-  const detail = document.getElementById('error-banner-detail');
-  if (detail) {
-    detail.textContent = String(message || 'Unknown error');
+let toastRegion = null;
+
+function ensureToastRegion() {
+  if (typeof document === 'undefined' || !document.body) return null;
+  if (!toastRegion) {
+    toastRegion = createToastRegion({ ariaLabel: 'Notifications' });
   }
-  setHidden('error-banner', false);
+  return toastRegion;
+}
+
+export function showError(message) {
+  const clean = String(message || 'Unknown error');
+  const liveEl = document.getElementById('toolbar-live-status');
+  if (liveEl) liveEl.textContent = clean;
+  const region = ensureToastRegion();
+  if (region) {
+    region.show({
+      id: 'studio-error',
+      tone: 'danger',
+      title: 'Error',
+      message: clean,
+      durationMs: 0,
+    });
+  }
 }
 
 export function clearError() {
-  setHidden('error-banner', true);
+  toastRegion?.dismiss('studio-error');
 }
 
-let toastTimer = null;
-
-export function showStudioToast(message) {
+export function showStudioToast(message, options = {}) {
   const clean = String(message || '').trim();
   if (!clean) return;
   const liveEl = document.getElementById('toolbar-live-status');
   if (liveEl) liveEl.textContent = clean;
-
-  const toastEl = document.getElementById('studio-toast');
-  if (!toastEl) return;
-  toastEl.textContent = clean;
-  setHidden(toastEl, false);
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toastTimer = null;
-    setHidden(toastEl, true);
-  }, 2600);
+  const region = ensureToastRegion();
+  if (region) {
+    region.show({
+      id: options.id || 'studio-status',
+      tone: options.tone || 'info',
+      title: options.title,
+      message: clean,
+      durationMs: typeof options.durationMs === 'number' ? options.durationMs : 3000,
+    });
+  }
 }
 
 export function setSyncStatus(mode, label) {
@@ -362,6 +385,6 @@ export function setSyncStatus(mode, label) {
   const pill = document.getElementById('active-file-pill');
   if (pill && label) {
     const fileTitle = state.filePath || 'Open or switch Markdown file';
-    pill.setAttribute('data-tip', `${fileTitle} · ${label}`);
+    pill.setAttribute('data-kit-tooltip', `${fileTitle} · ${label}`);
   }
 }

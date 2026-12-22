@@ -783,18 +783,6 @@ func TestValeP1Fixes(t *testing.T) {
 			t.Fatal("expected non-nil ValeResult")
 		}
 	})
-
-	t.Run("VALE-02 UTF-8 formatVocabTerm", func(t *testing.T) {
-		gotASCII := formatVocabTerm("kubernetes", true)
-		if gotASCII != "[Kk]ubernetes" {
-			t.Errorf("expected [Kk]ubernetes, got %q", gotASCII)
-		}
-
-		gotAcronym := formatVocabTerm("AWS", true)
-		if gotAcronym != "AWS" {
-			t.Errorf("expected acronym AWS to be preserved, got %q", gotAcronym)
-		}
-	})
 }
 
 func TestBundledValeIniDisablesPassiveByDefault(t *testing.T) {

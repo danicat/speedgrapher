@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { isScratchWorkspacePath } from '@danicat/mcp-app-kit-ui/bind';
 import {
   state,
   fileBrowserState,
@@ -77,6 +78,22 @@ export async function persistUiPreferencesNow() {
   }
 }
 
+let filePickerDialogHandle = null;
+let zone1FileActionsHandle = null;
+let onDraftBannerClearedCb = null;
+
+export function setFilePickerDialog(dialog) {
+  filePickerDialogHandle = dialog;
+}
+
+export function setZone1FileActions(actions) {
+  zone1FileActionsHandle = actions;
+}
+
+export function setOnDraftBannerCleared(cb) {
+  onDraftBannerClearedCb = cb;
+}
+
 export function updateFilePickerLabel() {
   const saveBtn = document.getElementById('btn-save-file');
   const saveAsBtn = document.getElementById('btn-save-as-file');
@@ -115,6 +132,12 @@ export function updateFilePickerLabel() {
     saveBtn.classList.toggle('is-unsaved-draft', isUnsavedDraft);
   }
 
+  zone1FileActionsHandle?.setDisabled({ save: !hasDoc });
+  filePickerDialogHandle?.setWorkspaceBound(
+    Boolean(state.workspacePath),
+    state.worktree?.repo || (state.workspacePath ? pathBasename(state.workspacePath) : undefined)
+  );
+
   if (saveAsBtn) {
     saveAsBtn.disabled = !hasDoc;
   }
@@ -135,10 +158,15 @@ export function startNewFile() {
     clearTimeout(runtime.syncDebounceTimer);
     runtime.syncDebounceTimer = null;
   }
+  if (runtime.draftSaveDebounceTimer) {
+    clearTimeout(runtime.draftSaveDebounceTimer);
+    runtime.draftSaveDebounceTimer = null;
+  }
   closeFileBrowserPopover();
   clearError();
   state.hasOpenDocument = true;
   state.filePath = '';
+  state.activeDraftId = '';
   state.scratchSessionId = '';
   state.scratchResourceUri = '';
   state.mtimeMs = 0;
@@ -174,8 +202,9 @@ export function closeFileBrowserPopover() {
   fileBrowserState.open = false;
   fileBrowserState.creatingNewFile = false;
   fileBrowserState.saveDraftMode = false;
-  setHidden('file-browser-drawer', true);
-  setHidden('fb-new-file-bar', true);
+  if (filePickerDialogHandle?.isOpen()) {
+    filePickerDialogHandle.close();
+  }
   const pill = document.getElementById('active-file-pill');
   if (pill) {
     pill.setAttribute('aria-expanded', 'false');
@@ -183,61 +212,39 @@ export function closeFileBrowserPopover() {
   }
 }
 
-export function toggleNewFileBar(forceVisible = undefined, defaultName = '', options = {}) {
-  const next = typeof forceVisible === 'boolean' ? forceVisible : !fileBrowserState.creatingNewFile;
-  const hasDoc = Boolean(state.hasOpenDocument);
-  const saveDraft = typeof options.saveDraftMode === 'boolean' ? options.saveDraftMode : hasDoc;
-
-  fileBrowserState.creatingNewFile = next;
-  fileBrowserState.saveDraftMode = next ? saveDraft : false;
-  setHidden('fb-new-file-bar', !next);
-  const confirmBtn = document.getElementById('fb-btn-create-confirm');
-  if (confirmBtn) {
-    confirmBtn.textContent = 'Save';
-  }
-  if (next) {
-    const inputEl = document.getElementById('fb-new-file-input');
-    if (inputEl) {
-      const initialVal =
-        defaultName ||
-        (state.filePath ? pathBasename(state.filePath) : suggestFilenameFromDraft());
-      inputEl.value = initialVal;
-      inputEl.placeholder = 'filename.md';
-      setTimeout(() => {
-        inputEl.focus();
-        const dotIdx = initialVal.lastIndexOf('.');
-        if (dotIdx > 0) {
-          inputEl.setSelectionRange(0, dotIdx);
-        } else {
-          inputEl.select();
-        }
-      }, 10);
-    }
-  } else {
-    const filterInput = document.getElementById('fb-filter-input');
-    setTimeout(() => filterInput?.focus(), 10);
-  }
+export function toggleNewFileBar() {
+  // Handled by shared FilePickerDialog in save mode.
 }
 
-export async function openNewFilePrompt(defaultName = '', options = {}) {
-  if (!fileBrowserState.open) {
-    await toggleFileBrowserPopover(true);
-  }
-  toggleNewFileBar(true, defaultName, options);
+export async function openNewFilePrompt(defaultName = '') {
+  await openSaveDraftPrompt(defaultName);
 }
 
-export async function openSaveDraftPrompt() {
-  const defaultName = state.filePath
-    ? pathBasename(state.filePath)
-    : suggestFilenameFromDraft();
-  await openNewFilePrompt(defaultName, { saveDraftMode: true });
+export async function openSaveDraftPrompt(defaultNameOverride = '') {
+  const defaultName =
+    defaultNameOverride ||
+    (state.filePath ? pathBasename(state.filePath) : suggestFilenameFromDraft());
+  const startDir = state.filePath
+    ? pathDirname(state.filePath)
+    : fileBrowserState.currentDir || state.workspacePath || state.homeDir || '';
+  if (filePickerDialogHandle) {
+    filePickerDialogHandle.setWorkspaceBound(
+      Boolean(state.workspacePath),
+      state.worktree?.repo || (state.workspacePath ? pathBasename(state.workspacePath) : undefined)
+    );
+    await filePickerDialogHandle.open({
+      mode: 'save',
+      title: state.filePath ? 'Save As' : 'Save Markdown File',
+      defaultFileName: defaultName,
+      initialDir: startDir || null,
+    });
+  }
 }
 
 export async function openSaveAsPrompt() {
-  const defaultName = state.filePath
-    ? pathBasename(state.filePath)
-    : suggestFilenameFromDraft();
-  await openNewFilePrompt(defaultName, { saveDraftMode: true });
+  await openSaveDraftPrompt(
+    state.filePath ? pathBasename(state.filePath) : suggestFilenameFromDraft()
+  );
 }
 
 export async function createNewDocument(rawFilename, rawDir = '', options = {}) {
@@ -262,6 +269,7 @@ export async function createNewDocument(rawFilename, rawDir = '', options = {}) 
       ? rawEditor.value.replace(/\r\n/g, '\n')
       : serializeBlocksToMarkdown(state.blocks);
   const initialContent = shouldSaveContent ? currentMarkdown : '';
+  const prevDraftId = state.activeDraftId;
 
   try {
     clearError();
@@ -276,10 +284,17 @@ export async function createNewDocument(rawFilename, rawDir = '', options = {}) 
       keyword: state.keyword,
     });
 
-    closeFileBrowserPopover();
     applyOpenedDocumentResponse(res, { targetMode: state.studioMode === 'raw' ? 'raw' : 'editor' });
+    if (prevDraftId) {
+      state.activeDraftId = '';
+      callMcpTool('app_delete_draft', {
+        workspace: state.workspacePath || '',
+        id: prevDraftId,
+      }).catch(() => {});
+      onDraftBannerClearedCb?.();
+    }
     if (state.filePath) {
-      showStudioToast(`Saved to ${state.filePath}`);
+      showStudioToast(`Saved to ${state.filePath}`, { tone: 'success' });
     }
 
     if (state.blocks.length === 0) {
@@ -295,213 +310,193 @@ export async function createNewDocument(rawFilename, rawDir = '', options = {}) 
 }
 
 export async function toggleFileBrowserPopover(forceOpen = undefined) {
-  const next = typeof forceOpen === 'boolean' ? forceOpen : !fileBrowserState.open;
+  if (!filePickerDialogHandle) return;
+  const isOpen = filePickerDialogHandle.isOpen();
+  const next = typeof forceOpen === 'boolean' ? forceOpen : !isOpen;
   if (!next) {
     closeFileBrowserPopover();
     return;
   }
-
   closeAllPopovers();
   hideLensPopover();
   closeCommentPopover();
-
-  fileBrowserState.open = true;
-  fileBrowserState.creatingNewFile = false;
-  fileBrowserState.saveDraftMode = false;
-  fileBrowserState.filterText = '';
-  fileBrowserState.selectedIndex = 0;
-
-  setHidden('file-browser-drawer', false);
-  setHidden('fb-new-file-bar', true);
-  const pill = document.getElementById('active-file-pill');
-  if (pill) {
-    pill.setAttribute('aria-expanded', 'true');
-    pill.classList.add('active');
-  }
-
-  const inputEl = document.getElementById('fb-filter-input');
-  if (inputEl) {
-    inputEl.value = '';
-    setTimeout(() => inputEl.focus(), 10);
-  }
-
   const startDir = state.filePath
     ? pathDirname(state.filePath)
     : fileBrowserState.currentDir || state.workspacePath || state.homeDir || '';
-  await loadFileBrowserDirectory(startDir);
+  filePickerDialogHandle.setWorkspaceBound(
+    Boolean(state.workspacePath),
+    state.worktree?.repo || (state.workspacePath ? pathBasename(state.workspacePath) : undefined)
+  );
+  await filePickerDialogHandle.open({
+    mode: 'open',
+    title: 'Open Markdown File',
+    initialDir: startDir || null,
+  });
+}
+
+export async function listDirectoryForPicker(dirPath = null) {
+  const res = await callMcpTool('app_list_dir', {
+    dir: dirPath || '',
+    currentFilePath: state.filePath || '',
+    workspace: state.workspacePath || '',
+  });
+  if (res.workspaceDir && !isScratchWorkspacePath(res.workspaceDir) && !state.workspacePath) {
+    state.workspacePath = res.workspaceDir;
+  }
+  fileBrowserState.currentDir = res.currentDir || '';
+  fileBrowserState.parentDir = res.parentDir || '';
+  fileBrowserState.homeDir = res.homeDir || state.homeDir || '';
+  fileBrowserState.workspaceDir =
+    res.workspaceDir && !isScratchWorkspacePath(res.workspaceDir)
+      ? res.workspaceDir
+      : state.workspacePath || '';
+  if (Array.isArray(res.recentFiles)) {
+    fileBrowserState.recentFiles = res.recentFiles;
+    state.recentFiles = res.recentFiles;
+  }
+  const dirs = (Array.isArray(res.directories) ? res.directories : []).map((d) => ({
+    name: d.name,
+    path: d.path,
+    kind: 'directory',
+  }));
+  const files = (Array.isArray(res.files) ? res.files : []).map((f) => ({
+    name: f.name,
+    path: f.path,
+    kind: 'file',
+    size: typeof f.size === 'number' ? f.size : undefined,
+    modifiedAt: typeof f.modifiedAt === 'string' ? f.modifiedAt : undefined,
+  }));
+  return {
+    currentDir: res.currentDir || '',
+    parentDir: res.parentDir || null,
+    rootLabel: state.workspacePath
+      ? state.worktree?.repo || pathBasename(state.workspacePath) || 'Workspace'
+      : 'Home ($HOME)',
+    entries: [...dirs, ...files],
+  };
 }
 
 export async function loadFileBrowserDirectory(targetDir = '') {
-  try {
-    const res = await callMcpTool('app_list_dir', {
-      dir: targetDir,
-      currentFilePath: state.filePath || '',
-      workspace: state.workspacePath || '',
-    });
-
-    if (res.isFile && res.filePath) {
-      closeFileBrowserPopover();
-      await navigateToLinkedDocument(res.filePath);
-      return;
-    }
-
-    if (res.workspaceDir && !state.workspacePath) {
-      state.workspacePath = res.workspaceDir;
-    }
-
-    fileBrowserState.currentDir = res.currentDir || '';
-    fileBrowserState.parentDir = res.parentDir || '';
-    fileBrowserState.homeDir = res.homeDir || state.homeDir || '';
-    fileBrowserState.workspaceDir = res.workspaceDir || state.workspacePath || '';
-    fileBrowserState.directories = Array.isArray(res.directories) ? res.directories : [];
-    fileBrowserState.files = Array.isArray(res.files) ? res.files : [];
-    if (Array.isArray(res.recentFiles)) {
-      fileBrowserState.recentFiles = res.recentFiles;
-      state.recentFiles = res.recentFiles;
-    }
-    fileBrowserState.filterText = '';
-    fileBrowserState.selectedIndex = 0;
-
-    const inputEl = document.getElementById('fb-filter-input');
-    if (inputEl) {
-      inputEl.value = '';
-    }
-
-    renderFileBrowserPopover();
-  } catch (err) {
-    showError(`Failed to list directory: ${err.message}`);
-  }
+  return await listDirectoryForPicker(targetDir || null);
 }
 
 export function getFilteredFileBrowserEntries() {
-  const q = (fileBrowserState.filterText || '').trim().toLowerCase();
-  const dirs = q
-    ? fileBrowserState.directories.filter((d) => d.name.toLowerCase().includes(q))
-    : fileBrowserState.directories;
-  const files = q
-    ? fileBrowserState.files.filter((f) => f.name.toLowerCase().includes(q))
-    : fileBrowserState.files;
-  return [...dirs, ...files];
+  return [];
 }
 
 export function renderFileBrowserPopover() {
-  const dirLabel = document.getElementById('fb-current-dir');
-  const upBtn = document.getElementById('fb-btn-up');
-  const wsBtn = document.getElementById('fb-root-workspace');
-  const homeBtn = document.getElementById('fb-root-home');
-  const listEl = document.getElementById('fb-entry-list');
-  if (!listEl) return;
-
-  const home = fileBrowserState.homeDir || state.homeDir || '';
-  let displayDir = fileBrowserState.currentDir || '';
-  if (home && displayDir.startsWith(home)) {
-    displayDir = `~${displayDir.slice(home.length) || '/'}`;
-  }
-  if (dirLabel) {
-    dirLabel.textContent = displayDir;
-    setElementTooltip(dirLabel, fileBrowserState.currentDir || '', '', 'bottom');
-  }
-
-  if (upBtn) {
-    upBtn.disabled = !fileBrowserState.parentDir;
-  }
-
-  if (wsBtn) {
-    setHidden(wsBtn, !fileBrowserState.workspaceDir);
-    wsBtn.classList.toggle(
-      'active',
-      Boolean(fileBrowserState.workspaceDir && fileBrowserState.currentDir === fileBrowserState.workspaceDir)
-    );
-  }
-
-  if (homeBtn) {
-    setHidden(homeBtn, !home);
-    homeBtn.classList.toggle('active', Boolean(home && fileBrowserState.currentDir === home));
-  }
-
-  const entries = getFilteredFileBrowserEntries();
-  if (fileBrowserState.selectedIndex >= entries.length) {
-    fileBrowserState.selectedIndex = Math.max(0, entries.length - 1);
-  }
-
-  listEl.innerHTML = '';
-  if (entries.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'fb-empty-msg';
-    empty.textContent = fileBrowserState.filterText
-      ? 'No matching folders or .md files in this directory.'
-      : 'No subdirectories or .md files in this folder.';
-    listEl.appendChild(empty);
-  } else {
-    entries.forEach((entry, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      const isCurrentDoc = entry.type === 'file' && state.filePath && entry.path === state.filePath;
-      btn.className = `fb-entry-item${idx === fileBrowserState.selectedIndex ? ' is-active' : ''}${
-        isCurrentDoc ? ' is-current-doc' : ''
-      }`;
-      btn.setAttribute('role', 'option');
-      btn.setAttribute('aria-selected', idx === fileBrowserState.selectedIndex ? 'true' : 'false');
-
-      const icon = entry.type === 'dir' ? ICONS.folder(14) : ICONS.fileDoc(14);
-      const badge = entry.type === 'dir' ? 'Folder' : isCurrentDoc ? 'Active' : '.md';
-
-      btn.innerHTML = `
-        <span class="fb-entry-main">
-          <span class="fb-entry-icon" aria-hidden="true">${icon}</span>
-          <span class="fb-entry-name">${escapeHtml(entry.name)}</span>
-        </span>
-        <span class="fb-entry-badge">${escapeHtml(badge)}</span>
-      `;
-
-      btn.addEventListener('click', () => {
-        activateFileBrowserEntry(entry);
-      });
-
-      listEl.appendChild(btn);
-    });
-  }
-
-  const rawFilter = (fileBrowserState.filterText || '').trim();
-  if (rawFilter && !rawFilter.includes('/') && !rawFilter.includes('\\')) {
-    const candidateName = /\.(md|markdown)$/i.test(rawFilter) ? rawFilter : `${rawFilter}.md`;
-    const exactExists = fileBrowserState.files.some(
-      (f) => f.name.toLowerCase() === candidateName.toLowerCase()
-    );
-    if (!exactExists) {
-      const isUnsavedDraft = state.hasOpenDocument && !state.filePath;
-      const createRowBtn = document.createElement('button');
-      createRowBtn.type = 'button';
-      createRowBtn.className = 'fb-entry-item fb-entry-create';
-      createRowBtn.innerHTML = `
-        <span class="fb-entry-main">
-          <span class="fb-entry-icon" aria-hidden="true">${isUnsavedDraft ? ICONS.save(14) : ICONS.filePlus(14)}</span>
-          <span class="fb-entry-name">${isUnsavedDraft ? 'Save draft as' : 'Create'} <strong>${escapeHtml(candidateName)}</strong></span>
-        </span>
-        <span class="fb-entry-badge">${isUnsavedDraft ? 'Save .md' : 'New .md'}</span>
-      `;
-      createRowBtn.addEventListener('click', () => {
-        createNewDocument(candidateName, fileBrowserState.currentDir, {
-          saveCurrentDraft: isUnsavedDraft,
-        });
-      });
-      listEl.appendChild(createRowBtn);
-    }
-  }
-
-  const activeEl = listEl.querySelector('.fb-entry-item.is-active');
-  if (activeEl) {
-    activeEl.scrollIntoView({ block: 'nearest' });
-  }
+  // Handled by shared FilePickerDialog.
 }
 
 export async function activateFileBrowserEntry(entry) {
   if (!entry) return;
-  if (entry.type === 'dir') {
-    await loadFileBrowserDirectory(entry.path);
+  if (entry.type === 'dir' || entry.kind === 'directory') {
+    await listDirectoryForPicker(entry.path);
   } else {
     closeFileBrowserPopover();
     await navigateToLinkedDocument(entry.path);
+  }
+}
+
+export function scheduleDebouncedDraftSave() {
+  if (!state.hasOpenDocument || state.filePath) return;
+  if (runtime.draftSaveDebounceTimer) {
+    clearTimeout(runtime.draftSaveDebounceTimer);
+  }
+  runtime.draftSaveDebounceTimer = setTimeout(() => {
+    runtime.draftSaveDebounceTimer = null;
+    saveDraftNow();
+  }, 1400);
+}
+
+export async function saveDraftNow() {
+  if (!state.hasOpenDocument || state.filePath) return;
+  if (state.studioMode === 'editor') {
+    flushWysiwygToBlocks();
+  }
+  const rawEditor = document.getElementById('raw-markdown-editor');
+  const content =
+    state.studioMode === 'raw' && rawEditor
+      ? rawEditor.value.replace(/\r\n/g, '\n')
+      : serializeBlocksToMarkdown(state.blocks);
+  if (!content.trim()) return;
+  const title = suggestFilenameFromDraft().replace(/\.md$/i, '') || 'Untitled';
+  try {
+    const res = await callMcpTool('app_save_draft', {
+      workspace: state.workspacePath || '',
+      id: state.activeDraftId || '',
+      title,
+      content,
+    });
+    const returnedId = String(res?.id || res?.name || res?.draft?.id || res?.draft?.name || '').trim();
+    if (returnedId) {
+      state.activeDraftId = returnedId;
+    }
+  } catch {
+    // Non-fatal autosave; explicit Save to disk still works.
+  }
+}
+
+export async function openRecoverableDraft(draft) {
+  if (!draft) return false;
+  const draftId = String(draft.id || draft.name || '').trim();
+  if (!draftId) return false;
+  try {
+    clearError();
+    setSyncStatus('saving', 'Loading draft…');
+    const res = await callMcpTool('app_load_draft', {
+      workspace: state.workspacePath || '',
+      id: draftId,
+    });
+    const content = typeof res?.content === 'string' ? res.content : '';
+    state.hasOpenDocument = true;
+    state.filePath = '';
+    state.activeDraftId = String(res?.id || res?.name || draftId);
+    state.scratchSessionId = '';
+    state.scratchResourceUri = '';
+    state.mtimeMs = 0;
+    state.fileSize = content.length;
+    state.lastDiskContent = '';
+    state.blocks = parseDocumentIntoBlocks(content);
+    if (state.blocks.length === 0) {
+      state.blocks = [createEmptyParagraphBlock('b-1')];
+    }
+    recomputeBlockLineNumbers();
+    state.activeBlockId = null;
+    state.activeCommentBlockId = null;
+    state.metrics = {
+      ...state.metrics,
+      words: countWordsInText(content),
+    };
+    resetHistoryForDocument(content, `Restored draft ${draft.name || draftId}`);
+    setStudioMode(state.studioMode === 'raw' ? 'raw' : 'editor', { skipPersist: true });
+    updateFilePickerLabel();
+    updateDocNavButtons();
+    updateHeaderTelemetry();
+    renderCanvas({ forceReload: true, preserveSelection: false });
+    setSyncStatus('idle', 'Draft restored — unsaved');
+    onDraftBannerClearedCb?.();
+    showStudioToast(`Restored unsaved draft "${draft.name || 'Untitled'}"`, { tone: 'success' });
+    scheduleDebouncedSync('user', 'Audit restored draft');
+    return true;
+  } catch (err) {
+    setSyncStatus('idle', 'Error');
+    showError(`Failed to open draft: ${err.message}`);
+    return false;
+  }
+}
+
+export async function dismissRecoverableDraft(draft) {
+  const draftId = String(draft?.id || draft?.name || '').trim();
+  onDraftBannerClearedCb?.();
+  if (!draftId) return;
+  try {
+    await callMcpTool('app_delete_draft', {
+      workspace: state.workspacePath || '',
+      id: draftId,
+    });
+  } catch {
+    // Already deleted or unavailable.
   }
 }
 
@@ -740,7 +735,7 @@ function applyOpenedDocumentResponse(res, options = {}) {
   state.lastDiskContent = typeof res.content === 'string' ? res.content : '';
   state.docType = res.docType || state.docType || 'auto';
   state.keyword = res.keyword ?? state.keyword ?? '';
-  if (res.workspacePath && !state.workspacePath) {
+  if (res.workspacePath && !isScratchWorkspacePath(res.workspacePath) && !state.workspacePath) {
     state.workspacePath = res.workspacePath;
   }
 
@@ -835,6 +830,9 @@ export async function openDocument(targetPath, options = {}) {
 
 export function scheduleDebouncedSync(source = 'user', label = 'Edited prose') {
   setSyncStatus('saving', state.filePath ? 'Unsaved edits…' : 'Auditing draft…');
+  if (!state.filePath && state.hasOpenDocument) {
+    scheduleDebouncedDraftSave();
+  }
   if (runtime.syncDebounceTimer) clearTimeout(runtime.syncDebounceTimer);
   runtime.syncDebounceTimer = setTimeout(() => {
     runtime.syncDebounceTimer = null;
@@ -1039,6 +1037,13 @@ export async function flushPendingSyncAndStopPolling() {
     clearTimeout(runtime.prefsDebounceTimer);
     runtime.prefsDebounceTimer = null;
     await persistUiPreferencesNow().catch(() => {});
+  }
+  if (runtime.draftSaveDebounceTimer) {
+    clearTimeout(runtime.draftSaveDebounceTimer);
+    runtime.draftSaveDebounceTimer = null;
+    if (!state.filePath && state.hasOpenDocument) {
+      await saveDraftNow().catch(() => {});
+    }
   }
   if (runtime.syncDebounceTimer) {
     clearTimeout(runtime.syncDebounceTimer);

@@ -1334,7 +1334,7 @@ body {
   padding: 2px 6px;
   border-radius: 7px;
   background: color-mix(in oklab, var(--ui-surface) 92%, var(--ui-surface-container));
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
   box-shadow: 0 2px 8px color-mix(in oklab, var(--ui-fg) 10%, transparent);
   z-index: 6;
   opacity: 0;
@@ -3881,7 +3881,7 @@ a.hugo-ref-link {
   max-width: 220px;
   padding: 0 8px;
   border-radius: 7px;
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
   background: var(--ui-surface);
   color: var(--ui-fg);
   font-family: var(--ui-font-mono);
@@ -3920,7 +3920,7 @@ a.hugo-ref-link {
   padding: 2px;
   border-radius: 9px;
   background: var(--ui-surface);
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
 }
 
 .h-sep {
@@ -4087,7 +4087,7 @@ a.hugo-ref-link {
 .studio-shell button.m3-btn-outlined {
   background: var(--ui-surface);
   color: var(--ui-fg);
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
 }
 
 @media (hover: hover) {
@@ -4118,7 +4118,7 @@ a.hugo-ref-link {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 10px;
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
   background: var(--ui-surface);
   color: var(--ui-fg);
   font-size: 12px;
@@ -4376,7 +4376,7 @@ a.hugo-ref-link {
 .studio-shell button.attached-clear-btn {
   padding: 2px 8px;
   border-radius: 6px;
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
   background: var(--ui-surface);
   color: var(--ui-fg);
   font-size: 11.5px;
@@ -4409,7 +4409,7 @@ a.hugo-ref-link {
   border-radius: 8px;
   font-family: var(--ui-font-sans);
   font-size: 12px;
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
   background: var(--ui-surface);
   color: var(--ui-fg);
   cursor: pointer;
@@ -4463,7 +4463,7 @@ a.hugo-ref-link {
   resize: none;
   padding: 6px 9px;
   border-radius: 8px;
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
   background: var(--ui-surface);
   color: var(--ui-fg);
   font-family: var(--ui-font-sans);
@@ -4537,7 +4537,7 @@ dialog.settings-dialog {
   max-height: calc(100% - 32px);
   padding: 0;
   border-radius: 16px;
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
   background: var(--ui-surface-highest);
   color: var(--ui-fg);
   overflow: hidden;
@@ -4642,7 +4642,7 @@ dialog.settings-dialog::backdrop {
   gap: 6px;
   padding: 9px 10px;
   border-radius: 10px;
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
   background: var(--ui-surface);
 }
 
@@ -4756,7 +4756,7 @@ dialog.settings-dialog::backdrop {
   padding: 2px;
   border-radius: 8px;
   background: var(--ui-surface-container);
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
   gap: 2px;
 }
 
@@ -4779,7 +4779,7 @@ dialog.settings-dialog::backdrop {
 }
 
 .settings-disclosure {
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
   border-radius: 10px;
   background: var(--ui-surface-container);
   overflow: hidden;
@@ -5006,7 +5006,7 @@ dialog.settings-dialog::backdrop {
   padding: 2px;
   border-radius: 8px;
   background: var(--ui-surface-container);
-  border: 1px solid var(--ui-outline-subtle);
+  border: 1px solid var(--ui-outline);
 }
 
 .kit-settings-custom-body .seg-btn {
@@ -5054,4 +5054,92 @@ dialog.settings-dialog::backdrop {
 .sg-settings-status {
   color: var(--ui-fg-muted);
   font-size: 12px;
+}
+
+/* ===========================================================================
+ * mcp-app-kit-ui v0.3.0 Primitive Integrations (Zone 1 File Actions, Toolbars)
+ * =========================================================================== */
+
+.zone-top.kit-zone-header {
+  height: 40px;
+  min-height: 40px;
+  padding: 0 8px;
+  gap: 6px;
+}
+
+.zone1-file-actions-slot {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.zone1-file-actions-slot .kit-file-actions button {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 4px;
+  border-radius: 7px;
+  color: var(--ui-fg-secondary);
+}
+
+.zone1-file-actions-slot .kit-file-actions button:hover:not(:disabled) {
+  color: var(--ui-fg);
+  background: color-mix(in oklab, var(--ui-fg) 8%, transparent);
+}
+
+.zone-strip > .kit-toolbar.zone-strip-toolbar {
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.editor-format-toolbar > .kit-toolbar.editor-format-kit-toolbar {
+  gap: 4px;
+}
+
+@container (max-width: 460px) {
+  .zone-top.kit-zone-header {
+    padding: 0 6px;
+    gap: 4px;
+  }
+
+  .zone-top-left {
+    gap: 4px;
+  }
+
+  .zone-top-right {
+    gap: 3px;
+  }
+
+  .zone-top.kit-zone-header {
+    height: auto;
+    min-height: 40px;
+    flex-wrap: wrap;
+    padding: 4px 8px;
+    row-gap: 4px;
+  }
+
+  .zone-top-left {
+    flex: 1 1 auto;
+    min-width: max-content;
+    overflow: visible;
+  }
+
+  .zone-top-right {
+    margin-left: auto;
+  }
+
+  .studio-shell button.bare-file-pill {
+    min-width: 72px;
+    max-width: 140px;
+    padding: 0 7px;
+    gap: 4px;
+  }
+
+  .studio-shell button.studio-icon-btn,
+  .zone1-file-actions-slot .kit-file-actions button {
+    min-inline-size: 26px;
+    min-block-size: 26px;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 4px;
+  }
 }

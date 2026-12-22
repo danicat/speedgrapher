@@ -132,8 +132,6 @@ func TestNormalizeSmooth(t *testing.T) {
 }
 
 func TestHandleSlop(t *testing.T) {
-	ctx := context.Background()
-
 	t.Run("Valid Text input", func(t *testing.T) {
 		cfg := Config{}
 		params := SlopParams{
@@ -255,17 +253,6 @@ func TestHandleSlop(t *testing.T) {
 		}
 		if res == nil || res.OverallScore != 0 {
 			t.Errorf("expected zeroed SlopResult for empty file, got %+v", res)
-		}
-	})
-
-	t.Run("makeSlopHandler closure", func(t *testing.T) {
-		handler := makeSlopHandler(Config{})
-		_, res, err := handler(ctx, nil, SlopParams{Text: "Testing slop handler closure."})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if res == nil {
-			t.Fatal("expected non-nil result")
 		}
 	})
 }

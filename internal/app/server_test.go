@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 	"github.com/danicat/mcp-app-kit/auth"
 	"github.com/danicat/mcp-app-kit/auth/gemini"
 	"github.com/danicat/mcp-app-kit/bind"
+	"github.com/danicat/mcp-app-kit/drafts"
 	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/danicat/mcp-app-kit/scratch"
 	"github.com/danicat/mcp-app-kit/settings"
@@ -62,6 +64,33 @@ func createFakeVale(t *testing.T) string {
 	return fakeVale
 }
 
+func isolateAppTestEnv(t *testing.T, dataDir string) {
+	t.Helper()
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("CLOUDSDK_CONFIG", filepath.Join(fakeHome, ".config", "gcloud"))
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(fakeHome, "missing-adc.json"))
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GCP_PROJECT", "")
+	t.Setenv("GOOGLE_CLOUD_LOCATION", "")
+	t.Setenv("GOOGLE_GENAI_USE_VERTEXAI", "")
+	t.Setenv("GOOGLE_GENAI_USE_ENTERPRISE", "")
+	t.Setenv("PLUGIN_DATA", dataDir)
+	t.Setenv("SPEEDGRAPHER_DATA_DIR", dataDir)
+	t.Setenv(EnvAllowedRoots, "")
+}
+
+func newHermeticBlockHTTPClient() *http.Client {
+	return &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("hermetic test guard: blocked unexpected outbound HTTP request to %s", req.URL.String())
+		}),
+	}
+}
+
 func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, advertiseUI bool, geminiOpts ...gemini.Option) (*mcp.ClientSession, *runtimeApp, func()) {
 	t.Helper()
 	if valeBin == "" {
@@ -69,11 +98,15 @@ func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, adve
 	}
 	dataDir := t.TempDir()
 	wsDir := t.TempDir()
+	isolateAppTestEnv(t, dataDir)
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "speedgrapher-test", Version: "test"}, nil)
 	store, err := NewStore(dataDir)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
+	}
+	if len(geminiOpts) == 0 {
+		geminiOpts = []gemini.Option{gemini.WithHTTPClient(newHermeticBlockHTTPClient())}
 	}
 	provider := gemini.NewProvider(geminiOpts...)
 	authStore, err := NewAuthStore(dataDir, provider)
@@ -103,6 +136,14 @@ func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, adve
 	if err != nil {
 		t.Fatalf("settings.NewStore: %v", err)
 	}
+	draftsStore, err := drafts.NewStore(drafts.Options{
+		AppName:    "speedgrapher",
+		DataDir:    dataDir,
+		PluginRoot: pluginRoot,
+	})
+	if err != nil {
+		t.Fatalf("drafts.NewStore: %v", err)
+	}
 	rt := &runtimeApp{
 		cfg: Config{
 			DataDir:       dataDir,
@@ -114,14 +155,15 @@ func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, adve
 		store:     store,
 		settings:  settingsStore,
 		scratch:   scratchStore,
+		drafts:    draftsStore,
 		authStore: authStore,
 		provider:  provider,
 		logger:    logger,
 		ai:        NewAIClient(authStore, provider, store, logger, pluginRoot),
-		bind: bind.NewStore[boundWorkspace](bind.Options{
+		bind: bind.NewStoreWithValidator(bind.Options{
 			TTL:        bind.DefaultTTL,
 			MaxEntries: 64,
-		}),
+		}, bind.RejectScratchWorkspace(scratchStore.BaseDir(), func(b boundWorkspace) string { return b.WorkspaceDir })),
 	}
 	if err := rt.registerResource(server); err != nil {
 		t.Fatalf("registerResource: %v", err)
@@ -834,6 +876,11 @@ func TestUICapabilityGate(t *testing.T) {
 		"app_ai_rewrite",
 		"app_tournament",
 		"app_save_scratch",
+		"app_list_drafts",
+		"app_save_draft",
+		"app_load_draft",
+		"app_delete_draft",
+		"app_test_model",
 		"app_wait_workspace_bind",
 		"app_configure_enterprise_auth",
 		"app_refresh_auth",
@@ -1368,6 +1415,8 @@ func TestUnboundHomeReadWriteAndConfinement(t *testing.T) {
 
 	session, rt, cleanup := setupTestMCPApp(t, nil, "")
 	defer cleanup()
+	setTestHomeDir(t, tmpHome)
+	t.Setenv(EnvAllowedRoots, "")
 	rt.cfg.PluginRoot = pluginRoot
 
 	// 1. Unbound app_list_dir with empty workspace and empty dir defaults to $HOME and blocks parentDir above $HOME.
@@ -1653,7 +1702,7 @@ func TestTwoTierSettingsGlobalWorkspaceAndReset(t *testing.T) {
 	if initState.HomeDir == "" || initState.Settings == nil || !initState.Settings.WorkspaceBound {
 		t.Fatalf("expected HomeDir and bound Settings snapshot, got homeDir=%q settings=%+v", initState.HomeDir, initState.Settings)
 	}
-	if initState.Settings.Effective["studioMode"] != "editor" || initState.Settings.Effective["valeScope"] != "local" {
+	if initState.Settings.Effective["studioMode"] != "editor" || initState.Settings.Effective["valeScope"] != "local" || initState.Settings.Effective["toolbarLayout"] != "wrap" {
 		t.Fatalf("unexpected default effective settings: %+v", initState.Settings.Effective)
 	}
 
@@ -1731,5 +1780,294 @@ func TestTwoTierSettingsGlobalWorkspaceAndReset(t *testing.T) {
 	decodeStructured(t, resetWSRes, &resetWSOut)
 	if resetWSOut.Settings == nil || len(resetWSOut.Settings.Overrides) != 0 || resetWSOut.Settings.Effective["valeScope"] != "local" || resetWSOut.Settings.Effective["themeMode"] != "dark" {
 		t.Fatalf("unexpected reset_workspace settings: %+v", resetWSOut.Settings)
+	}
+}
+
+func TestRejectScratchWorkspaceBinding(t *testing.T) {
+	ctx := context.Background()
+	session, rt, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+
+	scratchRoot := rt.scratch.BaseDir()
+	scratchSubdir := filepath.Join(scratchRoot, "sess-123")
+	if err := os.MkdirAll(scratchSubdir, 0o700); err != nil {
+		t.Fatalf("mkdir scratch subdir: %v", err)
+	}
+
+	// 1. open_speedgrapher with workspace=rt.scratch.BaseDir() is mechanically rejected.
+	resRoot, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_speedgrapher",
+		Arguments: map[string]any{"workspace": scratchRoot},
+	})
+	if err == nil && !resRoot.IsError {
+		t.Fatalf("expected open_speedgrapher(workspace=scratchRoot) to fail, got %+v", resRoot)
+	}
+	if resRoot != nil {
+		var msg string
+		for _, c := range resRoot.Content {
+			if tc, ok := c.(*mcp.TextContent); ok {
+				msg += tc.Text
+			}
+		}
+		if !strings.Contains(msg, bind.ErrScratchWorkspace.Error()) {
+			t.Errorf("expected error mentioning %q, got %q", bind.ErrScratchWorkspace.Error(), msg)
+		}
+	}
+
+	// 2. open_speedgrapher with workspace inside scratch subdir is also rejected.
+	resSub, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_speedgrapher",
+		Arguments: map[string]any{"workspace": scratchSubdir},
+	})
+	if err == nil && !resSub.IsError {
+		t.Fatalf("expected open_speedgrapher(workspace=scratchSubdir) to fail, got %+v", resSub)
+	}
+
+	// 3. Direct rt.bind.Fulfill with a scratch subdir fails with bind.ErrScratchWorkspace.
+	fulfillErr := rt.bind.Fulfill("bind_scratch_test_123456", boundWorkspace{WorkspaceDir: scratchSubdir})
+	if !errors.Is(fulfillErr, bind.ErrScratchWorkspace) {
+		t.Fatalf("rt.bind.Fulfill(scratchSubdir) err = %v, want errors.Is(_, bind.ErrScratchWorkspace)", fulfillErr)
+	}
+}
+
+func TestScopedDraftsCRUDAndIsolation(t *testing.T) {
+	ctx := context.Background()
+	session, _, cleanup := setupTestMCPApp(t, nil, "")
+	defer cleanup()
+
+	wsA := t.TempDir()
+	wsB := t.TempDir()
+
+	// 1. Save an unbound draft (workspace omitted).
+	saveUnboundRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_draft",
+		Arguments: map[string]any{
+			"title":   "Morning Notes",
+			"content": "# Morning Notes\n\nUnbound thoughts.\n",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_save_draft unbound: %v", err)
+	}
+	var saveUnboundOut SaveDraftResult
+	decodeStructured(t, saveUnboundRes, &saveUnboundOut)
+	if saveUnboundOut.Draft.Name != "morning-notes.md" || saveUnboundOut.Draft.Scope != drafts.ScopeUnbound {
+		t.Fatalf("unexpected unbound draft meta: %+v", saveUnboundOut.Draft)
+	}
+
+	// 2. Save a bound draft in wsA.
+	saveARes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_draft",
+		Arguments: map[string]any{
+			"workspace": wsA,
+			"id":        "launch-post.md",
+			"content":   "# Launch Post\n\nBound to workspace A.\n",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_save_draft wsA: %v", err)
+	}
+	var saveAOut SaveDraftResult
+	decodeStructured(t, saveARes, &saveAOut)
+	if saveAOut.Draft.Name != "launch-post.md" || saveAOut.Draft.Scope != drafts.ScopeWorkspace {
+		t.Fatalf("unexpected wsA draft meta: %+v", saveAOut.Draft)
+	}
+
+	// 3. List drafts in each scope: prove zero cross-contamination between unbound, wsA, and wsB.
+	listUnboundRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_list_drafts",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("app_list_drafts unbound: %v", err)
+	}
+	var listUnboundOut ListDraftsResult
+	decodeStructured(t, listUnboundRes, &listUnboundOut)
+	if len(listUnboundOut.Drafts) != 1 || listUnboundOut.Drafts[0].Name != "morning-notes.md" {
+		t.Fatalf("expected only unbound draft, got %+v", listUnboundOut.Drafts)
+	}
+
+	listARes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_list_drafts",
+		Arguments: map[string]any{"workspace": wsA},
+	})
+	if err != nil {
+		t.Fatalf("app_list_drafts wsA: %v", err)
+	}
+	var listAOut ListDraftsResult
+	decodeStructured(t, listARes, &listAOut)
+	if len(listAOut.Drafts) != 1 || listAOut.Drafts[0].Name != "launch-post.md" {
+		t.Fatalf("expected only wsA draft, got %+v", listAOut.Drafts)
+	}
+
+	listBRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_list_drafts",
+		Arguments: map[string]any{"workspace": wsB},
+	})
+	if err != nil {
+		t.Fatalf("app_list_drafts wsB: %v", err)
+	}
+	var listBOut ListDraftsResult
+	decodeStructured(t, listBRes, &listBOut)
+	if len(listBOut.Drafts) != 0 {
+		t.Fatalf("expected 0 drafts in wsB, got %+v", listBOut.Drafts)
+	}
+
+	// 4. app_get_state includes scoped Drafts for wsA without leaking unbound drafts.
+	stateARes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_state",
+		Arguments: map[string]any{"workspace": wsA},
+	})
+	if err != nil {
+		t.Fatalf("app_get_state wsA: %v", err)
+	}
+	var stateAOut AppStateResult
+	decodeStructured(t, stateARes, &stateAOut)
+	if len(stateAOut.Drafts) != 1 || stateAOut.Drafts[0].Name != "launch-post.md" {
+		t.Fatalf("expected app_get_state(wsA) to list only wsA draft, got %+v", stateAOut.Drafts)
+	}
+
+	// 5. Load drafts from matching scopes succeeds; loading across scopes fails.
+	loadARes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_load_draft",
+		Arguments: map[string]any{
+			"workspace": wsA,
+			"id":        "launch-post.md",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_load_draft wsA: %v", err)
+	}
+	var loadAOut LoadDraftResult
+	decodeStructured(t, loadARes, &loadAOut)
+	if loadAOut.Content != "# Launch Post\n\nBound to workspace A.\n" || loadAOut.Draft.Name != "launch-post.md" {
+		t.Fatalf("unexpected loadAOut: %+v", loadAOut)
+	}
+
+	crossLoadRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_load_draft",
+		Arguments: map[string]any{
+			"workspace": wsA,
+			"id":        "morning-notes.md",
+		},
+	})
+	if err == nil && !crossLoadRes.IsError {
+		t.Fatalf("expected loading unbound draft from wsA to fail")
+	}
+
+	// 6. Delete draft in wsA leaves unbound draft untouched.
+	delARes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_delete_draft",
+		Arguments: map[string]any{
+			"workspace": wsA,
+			"id":        "launch-post.md",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_delete_draft wsA: %v", err)
+	}
+	var delAOut DeleteDraftResult
+	decodeStructured(t, delARes, &delAOut)
+	if !delAOut.OK {
+		t.Fatalf("expected ok=true from app_delete_draft, got %+v", delAOut)
+	}
+
+	listAAfterRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_list_drafts",
+		Arguments: map[string]any{"workspace": wsA},
+	})
+	if err != nil {
+		t.Fatalf("app_list_drafts wsA after delete: %v", err)
+	}
+	var listAAfterOut ListDraftsResult
+	decodeStructured(t, listAAfterRes, &listAAfterOut)
+	if len(listAAfterOut.Drafts) != 0 {
+		t.Fatalf("expected 0 drafts in wsA after delete, got %+v", listAAfterOut.Drafts)
+	}
+
+	loadUnboundRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_load_draft",
+		Arguments: map[string]any{"id": "morning-notes.md"},
+	})
+	if err != nil {
+		t.Fatalf("app_load_draft unbound after wsA delete: %v", err)
+	}
+	var loadUnboundOut LoadDraftResult
+	decodeStructured(t, loadUnboundRes, &loadUnboundOut)
+	if loadUnboundOut.Content != "# Morning Notes\n\nUnbound thoughts.\n" {
+		t.Fatalf("unexpected unbound content: %+v", loadUnboundOut)
+	}
+}
+
+func TestAppTestModel(t *testing.T) {
+	ctx := context.Background()
+	stubHTTP := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			hdr := make(http.Header)
+			hdr.Set("Content-Type", "application/json")
+			if strings.Contains(req.URL.Path, "gemini-4-hydrogen") {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"name":"models/gemini-4-hydrogen","displayName":"Gemini 4 Hydrogen"}`)),
+					Header:     hdr,
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":404,"message":"models/gemini-nonexistent is not found","status":"NOT_FOUND"}}`)),
+				Header:     hdr,
+			}, nil
+		}),
+	}
+	session, rt, cleanup := setupTestMCPApp(t, nil, "", gemini.WithHTTPClient(stubHTTP))
+	defer cleanup()
+
+	if err := os.WriteFile(rt.authStore.EnvPath(), []byte("GOOGLE_GENAI_USE_ENTERPRISE=false\nGEMINI_API_KEY=AIzaSyTestModelKey12345\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.authStore.Reload(); err != nil {
+		t.Fatalf("authStore.Reload: %v", err)
+	}
+
+	// 1. Success for an accessible model.
+	okRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_test_model",
+		Arguments: map[string]any{"model_id": "gemini-4-hydrogen"},
+	})
+	if err != nil {
+		t.Fatalf("app_test_model success: %v", err)
+	}
+	var okOut TestModelResult
+	decodeStructured(t, okRes, &okOut)
+	if !okOut.OK || okOut.Model != "gemini-4-hydrogen" || okOut.Backend != auth.BackendAPIKey {
+		t.Fatalf("unexpected app_test_model success result: %+v", okOut)
+	}
+
+	// 2. Zero-fallback failure for a missing model (HTTP 404).
+	failRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_test_model",
+		Arguments: map[string]any{"model_id": "gemini-nonexistent"},
+	})
+	if err != nil {
+		t.Fatalf("app_test_model missing model: %v", err)
+	}
+	var failOut TestModelResult
+	decodeStructured(t, failRes, &failOut)
+	if failOut.OK || !strings.Contains(failOut.Detail, "gemini-nonexistent") {
+		t.Fatalf("expected structured failure naming gemini-nonexistent, got %+v", failOut)
+	}
+
+	// 3. Empty model_id returns structured failure.
+	emptyRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_test_model",
+		Arguments: map[string]any{"model_id": ""},
+	})
+	if err != nil {
+		t.Fatalf("app_test_model empty model_id: %v", err)
+	}
+	var emptyOut TestModelResult
+	decodeStructured(t, emptyRes, &emptyOut)
+	if emptyOut.OK || emptyOut.Detail == "" {
+		t.Fatalf("expected structured failure for empty model_id, got %+v", emptyOut)
 	}
 }

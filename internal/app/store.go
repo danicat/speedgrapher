@@ -140,6 +140,7 @@ func defaultSettingsMap() map[string]any {
 	return map[string]any{
 		"themeMode":         "",
 		"studioMode":        "editor",
+		"toolbarLayout":     "wrap",
 		"docType":           "auto",
 		"keyword":           "",
 		"activeLenses":      []any{"heatmap", "slop", "vale"},

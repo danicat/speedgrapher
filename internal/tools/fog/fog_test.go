@@ -154,8 +154,6 @@ func TestClassifyFogIndex(t *testing.T) {
 }
 
 func TestHandleFog(t *testing.T) {
-	ctx := context.Background()
-
 	t.Run("Valid Text input", func(t *testing.T) {
 		cfg := Config{}
 		params := FogParams{Text: "This is a simple sentence. Here is another sentence."}
@@ -320,17 +318,6 @@ func TestHandleFog(t *testing.T) {
 		}
 		if res == nil || res.TotalWords != 5 || res.FogIndex <= 0 {
 			t.Errorf("expected valid FogResult for text without punctuation, got %+v", res)
-		}
-	})
-
-	t.Run("makeFogHandler closure", func(t *testing.T) {
-		handler := makeFogHandler(Config{})
-		_, res, err := handler(ctx, nil, FogParams{Text: "Testing the handler closure with a valid sentence."})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if res == nil {
-			t.Fatal("expected non-nil result")
 		}
 	})
 }

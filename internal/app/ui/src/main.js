@@ -31,7 +31,21 @@ import {
 import {
   createWorkspaceBindControl,
   DEFAULT_BIND_REJECT_REASON,
+  isScratchWorkspacePath,
 } from '@danicat/mcp-app-kit-ui/bind';
+import {
+  filterDraftsForScope,
+  showDraftRecoveryBanner,
+} from '@danicat/mcp-app-kit-ui/drafts';
+import {
+  createZone1FileActions,
+  createFilePickerDialog,
+} from '@danicat/mcp-app-kit-ui/file-picker';
+import {
+  createResponsiveToolbar,
+  isToolbarLayout,
+} from '@danicat/mcp-app-kit-ui/toolbar';
+import { getDefaultModalStack } from '@danicat/mcp-app-kit-ui/modal';
 import { createSettingsDialog } from '@danicat/mcp-app-kit-ui/settings-dialog';
 import {
   state,
@@ -81,6 +95,7 @@ import {
   setAuthSetupController,
   setAIAuthDialog,
   setSettingsDialog,
+  setOnToolbarLayoutChange,
   toAuthStatusSnapshot,
 } from './modules/popovers.js';
 import { openCommentPopoverForBlock, closeCommentPopover } from './modules/comments.js';
@@ -108,21 +123,21 @@ import {
   getActiveEditorSelectionText,
 } from './modules/editor.js';
 import {
+  setFilePickerDialog,
+  setZone1FileActions,
+  setOnDraftBannerCleared,
+  listDirectoryForPicker,
+  openRecoverableDraft,
+  dismissRecoverableDraft,
   updateFilePickerLabel,
   startNewFile,
   closeFileBrowserPopover,
   toggleFileBrowserPopover,
-  toggleNewFileBar,
   openSaveDraftPrompt,
   openSaveAsPrompt,
   createNewDocument,
-  loadFileBrowserDirectory,
-  getFilteredFileBrowserEntries,
-  renderFileBrowserPopover,
-  activateFileBrowserEntry,
   closeCurrentDocument,
   handleMarkdownLinkClick,
-  navigateToLinkedDocument,
   navigateBackDocument,
   navigateForwardDocument,
   openDocument,
@@ -158,6 +173,59 @@ let authSetupController = null;
 let aiAuthDialog = null;
 let settingsDialog = null;
 let workspaceBindControl = null;
+let filePickerDialog = null;
+let zone1FileActions = null;
+let zoneStripToolbar = null;
+let formatToolbar = null;
+const sharedModalStack = getDefaultModalStack();
+
+function sanitizeWorkspacePath(raw) {
+  const ws = String(raw || '').trim();
+  if (!ws || isScratchWorkspacePath(ws)) return '';
+  return ws;
+}
+
+function applyToolbarLayout(layout) {
+  const next = isToolbarLayout(layout) ? layout : 'wrap';
+  state.toolbarLayout = next;
+  zoneStripToolbar?.setLayout(next);
+  formatToolbar?.setLayout(next);
+}
+
+function applyRecoverableDrafts(rawDrafts) {
+  const list = Array.isArray(rawDrafts) ? rawDrafts : [];
+  const normalized = list
+    .filter((d) => d && typeof d === 'object')
+    .map((d) => ({
+      id: String(d.id || d.name || ''),
+      name: String(d.name || d.title || d.id || 'Untitled'),
+      scope:
+        d.scope === 'workspace' || d.scope === 'unbound'
+          ? d.scope
+          : d.workspace
+            ? 'workspace'
+            : 'unbound',
+      workspace: typeof d.workspace === 'string' ? d.workspace : undefined,
+      path: typeof d.path === 'string' ? d.path : undefined,
+      size: typeof d.size === 'number' ? d.size : undefined,
+      updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : undefined,
+    }));
+  const scoped = filterDraftsForScope(normalized, state.workspacePath || '');
+  state.recoverableDrafts = scoped;
+  if (scoped.length > 0 && workspaceBindControl?.noticeBanner) {
+    const first = scoped[0];
+    if (
+      state.activeDraftId &&
+      (first.id === state.activeDraftId || first.name === state.activeDraftId)
+    ) {
+      return;
+    }
+    showDraftRecoveryBanner(workspaceBindControl.noticeBanner, first, {
+      onOpen: (draft) => openRecoverableDraft(draft),
+      onDismiss: (draft) => dismissRecoverableDraft(draft),
+    });
+  }
+}
 
 function syncDisplayModeButton() {
   const btn = document.getElementById('btn-display-mode');
@@ -238,7 +306,10 @@ function applyWorktreeInfo(wt) {
 }
 
 function syncBoundWorkspaceUI() {
-  const ws = state.workspacePath || '';
+  const ws = sanitizeWorkspacePath(state.workspacePath);
+  if (ws !== state.workspacePath) {
+    state.workspacePath = ws;
+  }
   const bound = Boolean(ws);
   const repoName = state.worktree?.repo || (ws ? pathBasename(ws) : '');
   const branch = state.worktree?.branch || '';
@@ -251,6 +322,7 @@ function syncBoundWorkspaceUI() {
     isLinkedWorktree,
   });
   settingsDialog?.setWorkspaceBound(bound, repoName);
+  filePickerDialog?.setWorkspaceBound(bound, repoName);
 }
 
 function mountWorkspaceBindControl() {
@@ -263,7 +335,7 @@ function mountWorkspaceBindControl() {
     canSendMessage: hasMessageCapability(),
     unboundMode: 'scratch-resource',
     lockTarget: document.querySelector('.studio-shell'),
-    errorContainer: document.getElementById('bind-error-slot'),
+    noticeMountParent: document.getElementById('bind-error-slot'),
     sendMessage: (text) => sendMessageToChat(text),
     callWaitTool: async ({ bind_token, timeout_ms }, signal) => {
       const res = await callMcpTool(
@@ -271,11 +343,12 @@ function mountWorkspaceBindControl() {
         { bind_token, timeout_ms },
         { timeoutMs: timeout_ms + 6000, signal }
       );
-      if (res?.bound && res?.workspaceDir) {
+      const boundWs = sanitizeWorkspacePath(res?.workspaceDir);
+      if (res?.bound && boundWs) {
         return {
           status: 'bound',
           payload: {
-            workspace: res.workspaceDir,
+            workspace: boundWs,
             worktree: res.worktree,
             state: res.state,
           },
@@ -290,7 +363,7 @@ function mountWorkspaceBindControl() {
       return { status: 'pending' };
     },
     onBound: async (payload) => {
-      const ws = String(payload?.workspace || '').trim();
+      const ws = sanitizeWorkspacePath(payload?.workspace);
       if (!ws) return;
       clearError();
       state.workspacePath = ws;
@@ -305,6 +378,80 @@ function mountWorkspaceBindControl() {
     },
   });
   slot.appendChild(workspaceBindControl.element);
+  setOnDraftBannerCleared(() => workspaceBindControl?.hideNotice());
+}
+
+function mountZone1FileActionsAndPicker() {
+  const actionsSlot = document.getElementById('zone1-file-actions-slot');
+  if (actionsSlot) {
+    actionsSlot.innerHTML = '';
+    zone1FileActions = createZone1FileActions({
+      onNew: () => startNewFile(),
+      onOpen: () => toggleFileBrowserPopover(true),
+      onSave: () => {
+        flushPendingHistorySnapshot('Saved');
+        if (!state.filePath) {
+          openSaveDraftPrompt();
+        } else {
+          syncDocumentToDisk('user', 'Saved');
+        }
+      },
+      shortcuts: true,
+      disabled: { save: !state.hasOpenDocument },
+    });
+    actionsSlot.appendChild(zone1FileActions.element);
+    setZone1FileActions(zone1FileActions);
+  }
+
+  filePickerDialog = createFilePickerDialog({
+    workspaceBound: Boolean(state.workspacePath),
+    workspaceLabel: state.worktree?.repo || (state.workspacePath ? pathBasename(state.workspacePath) : undefined),
+    modalStack: sharedModalStack,
+    listDirectory: (dirPath) => listDirectoryForPicker(dirPath),
+    onConfirm: async (targetPath, meta) => {
+      if (meta.mode === 'open') {
+        await openDocument(targetPath);
+        return;
+      }
+      const ok = await createNewDocument(meta.fileName || pathBasename(targetPath), meta.dir);
+      if (!ok) {
+        throw new Error('Failed to save Markdown file.');
+      }
+      return {
+        savedPath: state.filePath || targetPath,
+        message: 'Saved Markdown file',
+      };
+    },
+  });
+  setFilePickerDialog(filePickerDialog);
+}
+
+function mountResponsiveToolbars() {
+  const stripEl = document.getElementById('zone-strip');
+  if (stripEl && !zoneStripToolbar) {
+    const children = Array.from(stripEl.childNodes);
+    zoneStripToolbar = createResponsiveToolbar({
+      layout: state.toolbarLayout || 'wrap',
+      ariaLabel: 'Editorial lenses and document tools',
+      className: 'zone-strip-toolbar',
+      children,
+    });
+    stripEl.appendChild(zoneStripToolbar.element);
+  }
+
+  const fmtEl = document.getElementById('editor-format-toolbar');
+  if (fmtEl && !formatToolbar) {
+    const children = Array.from(fmtEl.childNodes);
+    formatToolbar = createResponsiveToolbar({
+      layout: state.toolbarLayout || 'wrap',
+      ariaLabel: 'Text formatting',
+      className: 'editor-format-kit-toolbar',
+      children,
+    });
+    fmtEl.appendChild(formatToolbar.element);
+  }
+
+  setOnToolbarLayoutChange(applyToolbarLayout);
 }
 
 function mountAIAuthAndSettingsDialogs() {
@@ -373,6 +520,7 @@ function mountAIAuthAndSettingsDialogs() {
 
   settingsDialog = createSettingsDialog({
     title: 'Settings',
+    modalStack: sharedModalStack,
     scopes: {
       workspaceBound: Boolean(state.workspacePath),
       workspaceLabel: state.worktree?.repo || '',
@@ -411,10 +559,11 @@ async function applyToolPayload(payload, options = {}) {
     return;
   }
 
-  const incomingWs =
+  const incomingWs = sanitizeWorkspacePath(
     (typeof payload.workspaceDir === 'string' && payload.workspaceDir) ||
-    (typeof payload.workspace === 'string' && payload.workspace) ||
-    '';
+      (typeof payload.workspace === 'string' && payload.workspace) ||
+      ''
+  );
   const wasUnbound = state.needsWorkspace || !state.workspacePath;
 
   applyWorktreeInfo(payload.worktree);
@@ -493,16 +642,20 @@ function applyAppStateResponse(res) {
     }
   }
   applyWorktreeInfo(res.worktree);
-  if (res.workspaceDir) {
-    state.workspacePath = res.workspaceDir;
+  const incomingStateWs = sanitizeWorkspacePath(res.workspaceDir);
+  if (incomingStateWs) {
+    state.workspacePath = incomingStateWs;
     state.needsWorkspace = false;
-    workspaceBindControl?.notifyExternalBound({ workspace: res.workspaceDir, worktree: res.worktree });
+    workspaceBindControl?.notifyExternalBound({ workspace: incomingStateWs, worktree: res.worktree });
   } else if (res.needsWorkspace === true && !state.workspacePath) {
     state.needsWorkspace = true;
   }
   syncBoundWorkspaceUI();
   if (res.homeDir) {
     state.homeDir = res.homeDir;
+  }
+  if (Array.isArray(res.drafts)) {
+    applyRecoverableDrafts(res.drafts);
   }
 
   applyTwoTierSettingsFromPayload(res);
@@ -594,7 +747,9 @@ function captureBlockCanvasSelection() {
 function initStudioEvents() {
   initStudioTooltips();
   bindAgentDockEvents();
+  mountResponsiveToolbars();
   mountWorkspaceBindControl();
+  mountZone1FileActionsAndPicker();
   mountAIAuthAndSettingsDialogs();
 
   const initialTheme = detectIdeThemeMode();
@@ -629,13 +784,10 @@ function initStudioEvents() {
     }
   });
 
-  // Zone 1: Bare Filename Pill toggles inline File Switcher drawer
+  // Zone 1: Bare Filename Pill opens shared File Picker
   document.getElementById('active-file-pill')?.addEventListener('click', (e) => {
     e.stopPropagation();
-    toggleFileBrowserPopover();
-  });
-  document.getElementById('btn-close-file-drawer')?.addEventListener('click', () => {
-    closeFileBrowserPopover();
+    toggleFileBrowserPopover(true);
   });
 
   // Zone 1: 4-Mode Custom-SVG Icon Palette (Reader | Editor | Reviewer | Raw)
@@ -733,87 +885,6 @@ function initStudioEvents() {
   document.getElementById('btn-empty-new-file')?.addEventListener('click', (e) => {
     e.stopPropagation();
     startNewFile();
-  });
-
-  document.getElementById('fb-btn-create-confirm')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const inputEl = document.getElementById('fb-new-file-input');
-    createNewDocument(inputEl?.value || '', fileBrowserState.currentDir);
-  });
-
-  document.getElementById('fb-btn-create-cancel')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    toggleNewFileBar(false);
-  });
-
-  const fbNewInput = document.getElementById('fb-new-file-input');
-  fbNewInput?.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      e.stopPropagation();
-      createNewDocument(fbNewInput.value, fileBrowserState.currentDir);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      toggleNewFileBar(false);
-    }
-  });
-
-  document.getElementById('fb-btn-up')?.addEventListener('click', () => {
-    if (fileBrowserState.parentDir) {
-      loadFileBrowserDirectory(fileBrowserState.parentDir);
-    }
-  });
-
-  document.getElementById('fb-root-workspace')?.addEventListener('click', () => {
-    if (fileBrowserState.workspaceDir) {
-      loadFileBrowserDirectory(fileBrowserState.workspaceDir);
-    }
-  });
-
-  document.getElementById('fb-root-home')?.addEventListener('click', () => {
-    const home = fileBrowserState.homeDir || state.homeDir;
-    if (home) {
-      loadFileBrowserDirectory(home);
-    }
-  });
-
-  const fbInput = document.getElementById('fb-filter-input');
-  fbInput?.addEventListener('input', (e) => {
-    fileBrowserState.filterText = e.target.value;
-    fileBrowserState.selectedIndex = 0;
-    renderFileBrowserPopover();
-  });
-
-  fbInput?.addEventListener('keydown', async (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    const entries = getFilteredFileBrowserEntries();
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (entries.length > 0) {
-        fileBrowserState.selectedIndex = (fileBrowserState.selectedIndex + 1) % entries.length;
-        renderFileBrowserPopover();
-      }
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (entries.length > 0) {
-        fileBrowserState.selectedIndex = (fileBrowserState.selectedIndex - 1 + entries.length) % entries.length;
-        renderFileBrowserPopover();
-      }
-    } else if (e.key === 'Backspace' && !fbInput.value && fileBrowserState.parentDir) {
-      e.preventDefault();
-      await loadFileBrowserDirectory(fileBrowserState.parentDir);
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      if (entries[fileBrowserState.selectedIndex]) {
-        await activateFileBrowserEntry(entries[fileBrowserState.selectedIndex]);
-      }
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      closeFileBrowserPopover();
-    }
   });
 
   // Zone 2: Editorial Lenses & SEO Drawer Toggle
@@ -1017,6 +1088,9 @@ function initStudioEvents() {
         syncDocumentToDisk('user', 'Saved');
       }
     } else if (e.key === 'Escape') {
+      if (sharedModalStack.size() > 0) {
+        return;
+      }
       if (authSetupController?.getSnapshot().authSetupOpen) {
         closeAISetupView();
         return;

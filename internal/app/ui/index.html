@@ -24,7 +24,7 @@
 <body>
   <div class="studio-shell" data-studio-mode="editor">
     <!-- Zone 1: Compact 40px Top Bar (single row, never wraps or clips) -->
-    <header class="zone-top" aria-label="Speedgrapher header">
+    <header class="zone-top kit-zone-header" aria-label="Speedgrapher header">
       <div class="zone-top-left">
         <span id="app-logo-mark" class="app-logo-tile" aria-hidden="true">
           <svg class="brand-logo-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="24" height="24" fill="none" aria-hidden="true">
@@ -80,10 +80,11 @@
           </svg>
         </span>
         <span class="app-wordmark">Speedgrapher</span>
-        <button id="active-file-pill" class="bare-file-pill" type="button" aria-expanded="false" aria-controls="file-browser-drawer" data-tip="Switch or open Markdown file" data-kbd="⌘O" data-axis="bottom">
+        <button id="active-file-pill" class="bare-file-pill" type="button" data-kit-tooltip="Switch or open Markdown file" data-kit-tooltip-kbd="⌘O" data-kit-tooltip-placement="bottom">
           <span id="sync-dot" class="status-dot" data-state="idle" aria-hidden="true"></span>
           <span id="active-file-label">Untitled</span>
         </button>
+        <div id="zone1-file-actions-slot" class="zone1-file-actions-slot"></div>
       </div>
 
       <div class="zone-top-right" role="toolbar" focusgroup="toolbar wrap" aria-label="Workspace modes and settings">
@@ -225,60 +226,10 @@
       </div>
     </div>
 
-    <!-- Top-Right Toast Stack (top: 48px; right: 12px; never overlaps Zone 4) -->
-    <div id="toast-stack" class="toast-stack" aria-live="polite">
-      <div id="error-banner" class="studio-toast studio-toast-error hidden" role="alert" hidden>
-        <span class="toast-icon" aria-hidden="true">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none"/></svg>
-        </span>
-        <div class="toast-body">
-          <strong class="toast-title">Error</strong>
-          <pre id="error-banner-detail" class="toast-detail"></pre>
-        </div>
-        <button id="btn-dismiss-error" class="studio-icon-btn" type="button" aria-label="Dismiss error" data-tip="Dismiss" data-axis="bottom">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
-        </button>
-      </div>
-      <div id="studio-toast" class="studio-toast studio-toast-info hidden" hidden></div>
-    </div>
     <p id="toolbar-live-status" class="visually-hidden" role="status" aria-live="polite"></p>
 
     <!-- Zone 3: Unoccluded Main Stage (with collapsible inline drawers, zero floating popups) -->
     <div class="zone-stage">
-      <!-- Inline Collapsible Drawer 1: File Switcher / New / Save As -->
-      <section id="file-browser-drawer" class="inline-drawer hidden" hidden aria-label="Open or save Markdown file">
-        <div class="inline-drawer-head">
-          <div class="fb-roots-bar" role="group" aria-label="Directory roots">
-            <button id="fb-root-workspace" class="fb-root-pill" type="button">Workspace</button>
-            <button id="fb-root-home" class="fb-root-pill" type="button">Home</button>
-          </div>
-          <div class="inline-drawer-actions">
-            <button id="btn-new-file" class="m3-btn m3-btn-tonal" type="button" data-tip="New draft" data-kbd="⌘N" data-axis="bottom">New</button>
-            <button id="btn-save-as-file" class="m3-btn m3-btn-outlined" type="button" disabled data-tip="Save copy as" data-kbd="⇧⌘S" data-axis="bottom">Save As</button>
-            <button id="btn-close-file" class="m3-btn m3-btn-outlined hidden" hidden type="button" data-tip="Close active file" data-axis="bottom">Close file</button>
-            <button id="btn-close-file-drawer" class="studio-icon-btn" type="button" aria-label="Close file switcher" data-tip="Close" data-kbd="Esc" data-axis="bottom">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
-            </button>
-          </div>
-        </div>
-        <div id="fb-new-file-bar" class="fb-new-file-bar hidden" hidden>
-          <input id="fb-new-file-input" class="fb-new-file-input" type="text" placeholder="filename.md" autocomplete="off" spellcheck="false" />
-          <button id="fb-btn-create-confirm" class="m3-btn m3-btn-primary" type="button">Save</button>
-          <button id="fb-btn-create-cancel" class="m3-btn m3-btn-outlined" type="button">Cancel</button>
-        </div>
-        <div class="fb-nav-row">
-          <button id="fb-btn-up" class="fb-up-btn" type="button" aria-label="Parent folder" data-tip="Parent folder" data-axis="bottom">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
-            <span>Up</span>
-          </button>
-          <div id="fb-current-dir" class="fb-current-dir"></div>
-        </div>
-        <div class="fb-input-row">
-          <input id="fb-filter-input" class="fb-filter-input" type="text" placeholder="Filter files in this folder…" autocomplete="off" spellcheck="false" />
-        </div>
-        <div id="fb-entry-list" class="fb-entry-list" role="listbox" aria-label="Directory contents"></div>
-      </section>
-
       <!-- Inline Collapsible Drawer 2: SEO & GEO Audit -->
       <section id="seo-inline-drawer" class="inline-drawer hidden" hidden aria-label="SEO and GEO audit">
         <div class="inline-drawer-head">

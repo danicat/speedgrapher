@@ -24,6 +24,12 @@ import {
   ensureAIAuth,
   openConfigureAISupport,
 } from '@danicat/mcp-app-kit-ui/auth-setup';
+import { isScratchWorkspacePath } from '@danicat/mcp-app-kit-ui/bind';
+import { createModelSelector } from '@danicat/mcp-app-kit-ui/model-picker';
+import {
+  createToolbarLayoutSetting,
+  isToolbarLayout,
+} from '@danicat/mcp-app-kit-ui/toolbar';
 import { applyTheme as applyKitTheme } from '@danicat/mcp-app-kit-ui/theme';
 import {
   state,
@@ -919,6 +925,9 @@ export function toggleSeoPopover() {
 let authSetupController = null;
 let aiAuthDialog = null;
 let settingsDialogHandle = null;
+let onToolbarLayoutChangeCb = null;
+let modelSelectorHandle = null;
+let toolbarLayoutSettingHandle = null;
 
 export function setAuthSetupController(controller) {
   authSetupController = controller;
@@ -930,6 +939,10 @@ export function setAIAuthDialog(dialog) {
 
 export function setSettingsDialog(dialog) {
   settingsDialogHandle = dialog;
+}
+
+export function setOnToolbarLayoutChange(cb) {
+  onToolbarLayoutChangeCb = cb;
 }
 
 export async function ensureAppAIAuth(reason = 'Configure App AI credentials to run this feature.') {
@@ -1021,6 +1034,7 @@ function normalizeTwoTierPrefs(raw) {
   if (typeof raw.docType === 'string' && raw.docType) out.docType = raw.docType;
   if (Array.isArray(raw.activeLenses)) out.activeLenses = [...raw.activeLenses];
   if (typeof raw.includeLineRanges === 'boolean') out.includeLineRanges = raw.includeLineRanges;
+  if (isToolbarLayout(raw.toolbarLayout)) out.toolbarLayout = raw.toolbarLayout;
   if (typeof raw.model === 'string') out.model = raw.model;
   else if (typeof raw.modelOverride === 'string') out.model = raw.modelOverride;
   if (typeof raw.thinkingLevel === 'string' && raw.thinkingLevel) out.thinkingLevel = raw.thinkingLevel.toUpperCase();
@@ -1066,6 +1080,10 @@ export function applyTwoTierSettingsFromPayload(res) {
   if (typeof eff.includeLineRanges === 'boolean') {
     state.includeLineRanges = eff.includeLineRanges;
   }
+  if (isToolbarLayout(eff.toolbarLayout)) {
+    state.toolbarLayout = eff.toolbarLayout;
+    onToolbarLayoutChangeCb?.(eff.toolbarLayout);
+  }
   if (eff.valeScope === 'local' || eff.valeScope === 'global') {
     state.valeRulesData.scope = eff.valeScope;
     state.workspaceConfig.valeScope = eff.valeScope;
@@ -1091,7 +1109,7 @@ export async function refreshSettingsState() {
     if (stateRes?.workspaceConfig) {
       state.workspaceConfig = { ...state.workspaceConfig, ...stateRes.workspaceConfig };
     }
-    if (stateRes?.workspaceDir && !state.workspacePath) {
+    if (stateRes?.workspaceDir && !isScratchWorkspacePath(stateRes.workspaceDir) && !state.workspacePath) {
       state.workspacePath = stateRes.workspaceDir;
       state.needsWorkspace = false;
     }
@@ -1192,6 +1210,10 @@ function applyEffectiveSettingSideEffects(key, val) {
   } else if (key === 'includeLineRanges') {
     state.includeLineRanges = Boolean(val);
     renderAgentDock();
+  } else if (key === 'toolbarLayout') {
+    const nextLayout = isToolbarLayout(val) ? val : 'wrap';
+    state.toolbarLayout = nextLayout;
+    onToolbarLayoutChangeCb?.(nextLayout);
   } else if (key === 'valeScope' && (val === 'local' || val === 'global')) {
     state.valeRulesData.scope = val;
     state.workspaceConfig.valeScope = val;
@@ -1319,6 +1341,15 @@ export function renderSettingsPopover() {
   // Preserve open state of Vale disclosure across re-renders
   const prevDetailsOpen = Boolean(body.querySelector('#settings-vale-disclosure')?.open);
 
+  if (modelSelectorHandle) {
+    modelSelectorHandle.destroy();
+    modelSelectorHandle = null;
+  }
+  if (toolbarLayoutSettingHandle) {
+    toolbarLayoutSettingHandle.destroy();
+    toolbarLayoutSettingHandle = null;
+  }
+
   body.innerHTML = '';
 
   const makeRow = (label, key, controlEl) => {
@@ -1377,6 +1408,27 @@ export function renderSettingsPopover() {
       )
     )
   );
+
+  // 1b. Tool bar layout (Wrap | Scroll, two-tier Appearance setting)
+  toolbarLayoutSettingHandle = createToolbarLayoutSetting({
+    label: 'Tool bar layout',
+    defaultLayout: 'wrap',
+    scope,
+    snapshot: {
+      globalLayout: isToolbarLayout(snap.global?.toolbarLayout) ? snap.global.toolbarLayout : undefined,
+      workspaceLayout: isToolbarLayout(snap.workspace?.toolbarLayout) ? snap.workspace.toolbarLayout : undefined,
+      workspaceBound: isWsBound,
+      workspaceOverridden: isWorkspaceOverridden(snap, 'toolbarLayout'),
+      defaultLayout: 'wrap',
+    },
+    onChange: (layout, activeScope) => {
+      saveTwoTierSetting(activeScope, { toolbarLayout: layout });
+    },
+    onResetWorkspaceOverride: () => {
+      resetTwoTierSettingKey('toolbarLayout');
+    },
+  });
+  section.appendChild(toolbarLayoutSettingHandle.element);
 
   // 2. Default Mode
   section.appendChild(
@@ -1456,27 +1508,46 @@ export function renderSettingsPopover() {
   lineCheckWrap.appendChild(lineChk);
   section.appendChild(makeRow('Include Line Ranges in Host AI', 'includeLineRanges', lineCheckWrap));
 
-  // 6. App AI Model
-  const modelInput = document.createElement('input');
-  modelInput.type = 'text';
-  modelInput.className = 'text-input sg-settings-input';
-  modelInput.value = valModel;
-  modelInput.placeholder = `Default (${s.defaultModel || 'gemini-4-hydrogen'})`;
-  modelInput.spellcheck = false;
-  modelInput.autocomplete = 'off';
-  modelInput.setAttribute('aria-label', 'App AI Model');
-  const commitModel = () => {
-    saveTwoTierSetting(scope, { model: modelInput.value.trim() });
-  };
-  modelInput.addEventListener('change', commitModel);
-  modelInput.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      commitModel();
-    }
+  // 6. Shared App AI Model Picker (quick presets + open custom model ID + Save + zero-fallback Test)
+  const defaultModelId = s.defaultModel || 'gemini-4-hydrogen';
+  modelSelectorHandle = createModelSelector({
+    title: 'App AI Model',
+    defaultModel: defaultModelId,
+    description: 'Choose a preset or enter any Gemini / Vertex AI model ID. Test probes the exact model without fallback.',
+    presets: [
+      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', description: 'Fast default model for rewrites and fixes' },
+      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', description: 'Pro-tier reasoning for deeper edits' },
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', description: 'Fast Gemini 2.5 text model' },
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', description: 'High-capability Gemini 2.5 model' },
+    ],
+    scope,
+    snapshot: {
+      globalModel: typeof snap.global?.model === 'string' ? snap.global.model : '',
+      workspaceModel: typeof snap.workspace?.model === 'string' ? snap.workspace.model : '',
+      workspaceBound: isWsBound,
+      workspaceOverridden: isWorkspaceOverridden(snap, 'model'),
+      defaultModel: defaultModelId,
+    },
+    onSave: async (modelId, activeScope) => {
+      await saveTwoTierSetting(activeScope, { model: modelId });
+    },
+    onTest: async (modelId) => {
+      const res = await callMcpTool(
+        'app_test_model',
+        { model: modelId, workspace: state.workspacePath || '' },
+        { timeoutMs: 25_000 }
+      );
+      return {
+        ok: res?.ok !== false,
+        message: res?.message || `Verified ${modelId}`,
+        latencyMs: typeof res?.latencyMs === 'number' ? res.latencyMs : undefined,
+      };
+    },
+    onResetWorkspaceOverride: async () => {
+      await resetTwoTierSettingKey('model');
+    },
   });
-  section.appendChild(makeRow('App AI Model', 'model', modelInput));
+  section.appendChild(modelSelectorHandle.element);
 
   // 7. Thinking Level
   section.appendChild(

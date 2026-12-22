@@ -47,7 +47,27 @@ func createFakeVale(t *testing.T) string {
 	return fakeVale
 }
 
+func isolateCLITestEnv(t *testing.T) {
+	t.Helper()
+	fakeHome := t.TempDir()
+	dataDir := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("PLUGIN_DATA", dataDir)
+	t.Setenv("SPEEDGRAPHER_DATA_DIR", dataDir)
+	t.Setenv("CLOUDSDK_CONFIG", filepath.Join(fakeHome, ".config", "gcloud"))
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(fakeHome, "missing-adc.json"))
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GCP_PROJECT", "")
+	t.Setenv("GOOGLE_CLOUD_LOCATION", "")
+	t.Setenv("GOOGLE_GENAI_USE_VERTEXAI", "")
+	t.Setenv("GOOGLE_GENAI_USE_ENTERPRISE", "")
+}
+
 func TestRun_SuccessCases(t *testing.T) {
+	isolateCLITestEnv(t)
 	origVale := valeBinOverride
 	valeBinOverride = createFakeVale(t)
 	defer func() { valeBinOverride = origVale }()
@@ -91,6 +111,7 @@ func TestRun_SuccessCases(t *testing.T) {
 }
 
 func TestRun_Audit(t *testing.T) {
+	isolateCLITestEnv(t)
 	if repoRoot, err := filepath.Abs(filepath.Join("..", "..")); err == nil {
 		t.Setenv("SPEEDGRAPHER_PLUGIN_ROOT", repoRoot)
 	}
@@ -323,6 +344,7 @@ func TestBuildInfoFallback(t *testing.T) {
 }
 
 func TestRun_MCPWithCancelledContext(t *testing.T) {
+	isolateCLITestEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -359,6 +381,7 @@ func TestCMD01_BuildBlockHealthTelemetry_NilSlopRes(t *testing.T) {
 }
 
 func TestCMD02_RunMCPServer_CustomTransport(t *testing.T) {
+	isolateCLITestEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

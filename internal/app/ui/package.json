@@ -1,15 +1,16 @@
 {
   "name": "speedgrapher-mcp-app",
-  "version": "0.18.3",
+  "version": "0.19.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "smoke": "node -e \"import('@danicat/mcp-app-kit-ui/smoke').then(async ({ runSmokeChecks }) => { const r = await runSmokeChecks('./dist/index.html', { requireSettingsDialog: true }); console.log(JSON.stringify({ ok: r.ok, byteSize: r.audit.byteSize, issues: r.audit.issues, browser: r.browser }, null, 2)); if (!r.ok || !r.audit.ok) process.exit(1); })\""
+    "test": "node --test src/modules/wire.test.mjs",
+    "qa:smoke": "node ./smoke.mjs"
   },
   "dependencies": {
-    "@danicat/mcp-app-kit-ui": "https://github.com/danicat/mcp-app-kit/releases/download/v0.2.2/mcp-app-kit-ui-0.2.2.tgz",
+    "@danicat/mcp-app-kit-ui": "https://github.com/danicat/mcp-app-kit/releases/download/v0.3.2/mcp-app-kit-ui-0.3.2.tgz",
     "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@tiptap/core": "^3.35.1",
     "@tiptap/extension-link": "^3.35.1",
@@ -21,7 +22,7 @@
     "@tiptap/starter-kit": "^3.35.1"
   },
   "devDependencies": {
-    "playwright-core": "^1.65.1",
+    "playwright-core": "^1.53.1",
     "vite": "^6.2.0",
     "vite-plugin-singlefile": "^2.2.0"
   }

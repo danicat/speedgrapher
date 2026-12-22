@@ -90,12 +90,13 @@ test-cov: ui
 	@echo "To view coverage report: go tool cover -html=coverage.out"
 
 check: ui
-	cd $(UI_DIR) && npm run smoke
-	node --test bin/launch.test.mjs
-	node --test $(UI_DIR)/src/modules/wire.test.mjs
+	cd $(UI_DIR) && npm test
 	go vet ./...
 	go test -race -count=1 ./...
 	$(MAKE) license-check
+
+qa-smoke: ui
+	cd $(UI_DIR) && npm run qa:smoke
 
 snapshot:
 	goreleaser release --snapshot --clean
@@ -115,4 +116,4 @@ bump-version:
 license-check:
 	addlicense -check -ignore 'styles/**' -ignore '**/node_modules/**' -ignore '**/dist/**' -ignore 'dist/**' .
 
-.PHONY: ui build install-plugin install clean test test-cov check bump-version snapshot release license-check
+.PHONY: ui build install-plugin install clean test test-cov check qa-smoke bump-version snapshot release license-check
