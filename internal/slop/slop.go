@@ -26,7 +26,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/danicat/speedgrapher/internal/tools/fog"
+	"github.com/danicat/speedgrapher/internal/fog"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

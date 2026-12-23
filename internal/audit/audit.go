@@ -25,10 +25,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/danicat/speedgrapher/internal/tools/fog"
-	"github.com/danicat/speedgrapher/internal/tools/seo"
-	"github.com/danicat/speedgrapher/internal/tools/slop"
-	"github.com/danicat/speedgrapher/internal/tools/vale"
+	"github.com/danicat/speedgrapher/internal/fog"
+	"github.com/danicat/speedgrapher/internal/seo"
+	"github.com/danicat/speedgrapher/internal/slop"
+	"github.com/danicat/speedgrapher/internal/vale"
 	"golang.org/x/sync/errgroup"
 )
 

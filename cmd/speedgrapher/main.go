@@ -30,10 +30,10 @@ import (
 	"github.com/danicat/mcp-app-kit/stdio"
 	"github.com/danicat/speedgrapher/internal/app"
 	"github.com/danicat/speedgrapher/internal/audit"
-	"github.com/danicat/speedgrapher/internal/tools/fog"
-	"github.com/danicat/speedgrapher/internal/tools/seo"
-	"github.com/danicat/speedgrapher/internal/tools/slop"
-	"github.com/danicat/speedgrapher/internal/tools/vale"
+	"github.com/danicat/speedgrapher/internal/fog"
+	"github.com/danicat/speedgrapher/internal/seo"
+	"github.com/danicat/speedgrapher/internal/slop"
+	"github.com/danicat/speedgrapher/internal/vale"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

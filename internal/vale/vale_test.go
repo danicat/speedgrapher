@@ -786,7 +786,7 @@ func TestValeP1Fixes(t *testing.T) {
 }
 
 func TestBundledValeIniDisablesPassiveByDefault(t *testing.T) {
-	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatalf("failed to resolve repo root: %v", err)
 	}

@@ -40,7 +40,7 @@ import (
 	"github.com/danicat/mcp-app-kit/settings"
 	"github.com/danicat/mcp-app-kit/stdio"
 	"github.com/danicat/speedgrapher/internal/audit"
-	"github.com/danicat/speedgrapher/internal/tools/vale"
+	"github.com/danicat/speedgrapher/internal/vale"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
