@@ -87,3 +87,82 @@ func TestAntigravityWorktreePathsAllowedByDefault(t *testing.T) {
 		t.Fatalf("expected listing worktree directory to be allowed: %v", err)
 	}
 }
+
+func TestSecurityPathBoundaries(t *testing.T) {
+	tmpHome := t.TempDir()
+	setTestHomeDir(t, tmpHome)
+	t.Setenv(EnvAllowedRoots, "")
+
+	t.Run("matchesPathPrefixBoundary enforces segment boundary", func(t *testing.T) {
+		if !matchesPathPrefixBoundary("/etc", "/etc") {
+			t.Error("expected exact prefix match /etc to match")
+		}
+		if !matchesPathPrefixBoundary("/etc/passwd", "/etc") {
+			t.Error("expected child path /etc/passwd to match")
+		}
+		if matchesPathPrefixBoundary("/etcetera/notes.md", "/etc") {
+			t.Error("expected sibling prefix /etcetera/notes.md NOT to match /etc")
+		}
+	})
+
+	t.Run("isBlockedSystemPath blocks sensitive paths and allows macOS var/folders temp", func(t *testing.T) {
+		blocked := []string{
+			"/etc/passwd",
+			"/dev/null",
+			"/var/log/system.log",
+			filepath.Join(tmpHome, ".ssh", "id_rsa"),
+			filepath.Join(tmpHome, ".aws", "credentials"),
+			`C:\Windows\System32\cmd.exe`,
+		}
+		for _, p := range blocked {
+			if !isBlockedSystemPath(p) {
+				t.Errorf("expected %q to be blocked", p)
+			}
+		}
+		if isBlockedSystemPath("/var/folders/ab/cd/T/draft.md") {
+			t.Error("expected /var/folders temp path to be exempt from /var block")
+		}
+		if isBlockedSystemPath("") || isBlockedSystemPath(".") {
+			t.Error("expected empty/dot path to return false")
+		}
+	})
+
+	t.Run("isBareHomePath and validateWorkspaceDir reject bare HOME and system paths", func(t *testing.T) {
+		if !isBareHomePath(tmpHome) {
+			t.Errorf("expected bare HOME %q to be detected", tmpHome)
+		}
+		if isBareHomePath(filepath.Join(tmpHome, "repo")) {
+			t.Error("expected child repo under HOME not to be bare HOME")
+		}
+		if _, err := validateWorkspaceDir(""); err == nil {
+			t.Error("expected empty workspace dir to fail")
+		}
+		if _, err := validateWorkspaceDir(tmpHome); err == nil {
+			t.Error("expected bare HOME workspace dir to be rejected")
+		}
+		if _, err := validateWorkspaceDir("/etc"); err == nil {
+			t.Error("expected /etc workspace dir to be rejected")
+		}
+	})
+
+	t.Run("resolveWithModeGuard blocks workspace escape and writes to PluginRoot", func(t *testing.T) {
+		wsDir := filepath.Join(tmpHome, "workspace")
+		outsideDir := filepath.Join(tmpHome, "outside")
+		pluginDir := filepath.Join(tmpHome, "plugin-root")
+		for _, d := range []string{wsDir, outsideDir, pluginDir} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		g, err := newPathGuardWithPluginRoot([]string{wsDir, outsideDir}, pluginDir)
+		if err != nil {
+			t.Fatalf("newPathGuardWithPluginRoot: %v", err)
+		}
+		if _, err := resolveWithModeGuard(g, wsDir, filepath.Join(outsideDir, "secret.md"), false); err == nil {
+			t.Error("expected path outside bound workspace to be rejected")
+		}
+		if _, err := resolveWithModeGuard(g, pluginDir, pluginDir, true); err == nil {
+			t.Error("expected write targeting PluginRoot to be rejected")
+		}
+	})
+}

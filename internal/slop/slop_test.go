@@ -517,3 +517,41 @@ func TestSlopFixes_P1(t *testing.T) {
 		}
 	})
 }
+
+func TestCalculate_SentenceRhythmBandsAndParagraphTints(t *testing.T) {
+	// Sentence 1: 9 words (< 10 -> short)
+	// Sentence 2: 10 words (10..24 -> medium)
+	// Sentence 3: 25 words (>= 25 -> long)
+	text := "One two three four five six seven eight nine.\n\n" +
+		"One two three four five six seven eight nine ten.\n\n" +
+		"One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive.\n\n" +
+		"We utilize one tool here.\n\n" +
+		"We delve into the multifaceted tapestry and utilize every robust paradigm to leverage synergy."
+
+	res := Calculate(text)
+	if len(res.SentenceRhythm) < 3 {
+		t.Fatalf("expected >= 3 sentence rhythm items, got %d", len(res.SentenceRhythm))
+	}
+	if res.SentenceRhythm[0].WordCount != 9 || res.SentenceRhythm[0].Band != "short" {
+		t.Errorf("sentence 0: got (%d, %q), want (9, short)", res.SentenceRhythm[0].WordCount, res.SentenceRhythm[0].Band)
+	}
+	if res.SentenceRhythm[1].WordCount != 10 || res.SentenceRhythm[1].Band != "medium" {
+		t.Errorf("sentence 1: got (%d, %q), want (10, medium)", res.SentenceRhythm[1].WordCount, res.SentenceRhythm[1].Band)
+	}
+	if res.SentenceRhythm[2].WordCount != 25 || res.SentenceRhythm[2].Band != "long" {
+		t.Errorf("sentence 2: got (%d, %q), want (25, long)", res.SentenceRhythm[2].WordCount, res.SentenceRhythm[2].Band)
+	}
+
+	if len(res.Paragraphs) != 5 {
+		t.Fatalf("expected 5 paragraphs, got %d", len(res.Paragraphs))
+	}
+	if res.Paragraphs[0].HeatmapTint != "green" {
+		t.Errorf("clean paragraph 0 tint = %q, want green", res.Paragraphs[0].HeatmapTint)
+	}
+	if res.Paragraphs[3].LexicalCount != 1 || res.Paragraphs[3].HeatmapTint != "amber" {
+		t.Errorf("1-lexical paragraph 3 = (lex=%d, tint=%q), want (1, amber)", res.Paragraphs[3].LexicalCount, res.Paragraphs[3].HeatmapTint)
+	}
+	if res.Paragraphs[4].LexicalCount < 3 || res.Paragraphs[4].HeatmapTint != "red" || res.Paragraphs[4].SlopScore <= 0 {
+		t.Errorf("heavy-slop paragraph 4 = %+v, want red tint with >=3 lexical hits", res.Paragraphs[4])
+	}
+}

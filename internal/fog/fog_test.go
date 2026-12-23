@@ -503,3 +503,50 @@ That filter runs in one pass.
 		}
 	})
 }
+
+func TestFog_ParagraphExemptionsTintsAndLinkSpanOffsets(t *testing.T) {
+	md := "# Unnecessarily Complicated Configuration Heading\n\n" +
+		"Complicated configuration architecture.\n\n" +
+		"Read [the guide](https://example.com/docs) for complicated configuration details across distributed microservices infrastructure implementation.\n"
+
+	res, err := Analyze(FogParams{Text: md})
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	if len(res.Paragraphs) != 3 {
+		t.Fatalf("expected 3 blocks, got %d: %+v", len(res.Paragraphs), res.Paragraphs)
+	}
+	// Block 0: heading -> exempt (FogIndex == 0, green)
+	if res.Paragraphs[0].FogIndex != 0 || res.Paragraphs[0].HeatmapTint != "green" {
+		t.Errorf("heading block should be fog-exempt: %+v", res.Paragraphs[0])
+	}
+	// Block 1: short paragraph (< 8 words) -> exempt (FogIndex == 0, green)
+	if res.Paragraphs[1].TotalWords >= 8 || res.Paragraphs[1].FogIndex != 0 || res.Paragraphs[1].HeatmapTint != "green" {
+		t.Errorf("short paragraph (<8 words) should be fog-exempt: %+v", res.Paragraphs[1])
+	}
+	// Block 2: dense 8+ word paragraph -> high FogIndex, red tint, accurate ASL & pctComplex
+	p2 := res.Paragraphs[2]
+	if p2.FogIndex < 18.0 || p2.HeatmapTint != "red" {
+		t.Errorf("dense paragraph expected FogIndex >= 18 and red tint, got %+v", p2)
+	}
+	if p2.AverageSentenceLength <= 0 || p2.PercentageComplexWords <= 0 {
+		t.Errorf("expected positive ASL and PercentageComplexWords, got %+v", p2)
+	}
+
+	// Verify exact byte-column span of "complicated" AFTER the Markdown link on line 5
+	line5 := "Read [the guide](https://example.com/docs) for complicated configuration details across distributed microservices infrastructure implementation."
+	wantStart := len("Read [the guide](https://example.com/docs) for ") + 1
+	wantEnd := wantStart + len("complicated")
+	found := false
+	for _, f := range res.Findings {
+		if f.Line == 5 && f.Match == "complicated" {
+			found = true
+			if f.Span != [2]int{wantStart, wantEnd} {
+				t.Errorf("span after markdown link = %v, want [%d %d] (line=%q)", f.Span, wantStart, wantEnd, line5)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("expected 'complicated' finding on line 5, got %+v", res.Findings)
+	}
+}
