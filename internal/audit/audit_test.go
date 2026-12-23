@@ -35,7 +35,7 @@ func createFakeVale(t *testing.T, output string, exitCode int) string {
 	bin := filepath.Join(tmpDir, "fake-vale")
 	if runtime.GOOS == "windows" {
 		bin += ".bat"
-		script := "@echo " + output + "\r\nexit /b " + string(rune('0'+exitCode)) + "\r\n"
+		script := "@echo off\r\necho " + output + "\r\nexit /b " + string(rune('0'+exitCode)) + "\r\n"
 		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 			t.Fatalf("write fake vale: %v", err)
 		}
