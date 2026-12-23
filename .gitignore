@@ -1,7 +1,7 @@
 bin/speedgrapher*
 bin/.speedgrapher*
 /speedgrapher
-dist/
+/dist/
 coverage.out
 node_modules/
 .gemini/tmp/

@@ -25,8 +25,10 @@ permissions:
 
 jobs:
   release:
-    uses: danicat/mcp-app-kit/.github/workflows/release-go.yml@v0.3.2
+    uses: danicat/mcp-app-kit/.github/workflows/release-go.yml@20899330d2f39bc2bed5fe01f0bbf10779791a11
     with:
       cmd-path: './cmd/speedgrapher'
+      binary-name: 'speedgrapher'
       ui-dir: 'internal/app/ui'
       required-files: 'plugin.json,mcp_config.json,rules/AGENTS.md,skills/editor/SKILL.md,skills/readability/SKILL.md,assets/logo.svg,.vale.ini,bin/launch.mjs'
+      smoke-args: '--version'

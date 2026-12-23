@@ -18,13 +18,27 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - '**/*.md'
+      - 'plugin.json'
+      - '.gitignore'
+      - 'LICENSE'
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'plugin.json'
+      - '.gitignore'
+      - 'LICENSE'
+
+permissions:
+  contents: read
 
 jobs:
   ci:
-    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@v0.3.2
+    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@20899330d2f39bc2bed5fe01f0bbf10779791a11
     with:
       ui-dir: 'internal/app/ui'
+      ui-test-cmd: 'npm test'
       html-bundle-path: 'internal/app/ui/dist/index.html'
       check-launcher: true
-      kit-ref: 'v0.3.2'
+      kit-ref: '20899330d2f39bc2bed5fe01f0bbf10779791a11'

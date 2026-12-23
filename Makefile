@@ -98,12 +98,6 @@ check: ui
 qa-smoke: ui
 	cd $(UI_DIR) && npm run qa:smoke
 
-snapshot:
-	goreleaser release --snapshot --clean
-
-release:
-	goreleaser release --clean
-
 # Usage: make bump-version VERSION=1.0.0
 bump-version:
 	@if [ "$(origin VERSION)" != "command line" ]; then \
@@ -116,4 +110,4 @@ bump-version:
 license-check:
 	addlicense -check -ignore 'styles/**' -ignore '**/node_modules/**' -ignore '**/dist/**' -ignore 'dist/**' .
 
-.PHONY: ui build install-plugin install clean test test-cov check qa-smoke bump-version snapshot release license-check
+.PHONY: ui build install-plugin install clean test test-cov check qa-smoke bump-version license-check
