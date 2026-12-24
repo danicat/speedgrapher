@@ -287,21 +287,51 @@ func (c *AIClient) loadSkillGuide(rawSkill string, workspaceDir string) (string,
 }
 
 func loadUserSkill(skillName, workspaceDir string) string {
-	var paths []string
+	skillName = strings.TrimSpace(skillName)
+	if skillName == "" || strings.ContainsAny(skillName, `/\`) || strings.Contains(skillName, "..") || strings.ContainsRune(skillName, '\x00') {
+		return ""
+	}
+	type skillCandidate struct {
+		root string
+		path string
+	}
+	var candidates []skillCandidate
 	if ws := strings.TrimSpace(workspaceDir); ws != "" {
-		paths = append(paths,
-			filepath.Join(ws, ".gemini", "skills", skillName, "SKILL.md"),
-			filepath.Join(ws, ".agents", "skills", skillName, "SKILL.md"),
-		)
+		if canonWS, err := validateWorkspaceDir(ws); err == nil {
+			candidates = append(candidates,
+				skillCandidate{root: canonWS, path: filepath.Join(canonWS, ".gemini", "skills", skillName, "SKILL.md")},
+				skillCandidate{root: canonWS, path: filepath.Join(canonWS, ".agents", "skills", skillName, "SKILL.md")},
+			)
+		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		paths = append(paths,
-			filepath.Join(home, ".gemini", "config", "skills", skillName, "SKILL.md"),
-			filepath.Join(home, ".gemini", "antigravity", "skills", skillName, "SKILL.md"),
+		canonHome := filepath.Clean(home)
+		if ch, cErr := filepath.EvalSymlinks(canonHome); cErr == nil {
+			canonHome = filepath.Clean(ch)
+		}
+		candidates = append(candidates,
+			skillCandidate{root: canonHome, path: filepath.Join(canonHome, ".gemini", "config", "skills", skillName, "SKILL.md")},
+			skillCandidate{root: canonHome, path: filepath.Join(canonHome, ".gemini", "antigravity", "skills", skillName, "SKILL.md")},
 		)
 	}
-	for _, p := range paths {
-		if data, err := os.ReadFile(p); err == nil {
+	for _, cand := range candidates {
+		canonFile, err := filepath.EvalSymlinks(cand.path)
+		if err != nil {
+			continue
+		}
+		canonFile = filepath.Clean(canonFile)
+		if isBlockedSystemPath(canonFile) {
+			continue
+		}
+		rel, relErr := filepath.Rel(cand.root, canonFile)
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			continue
+		}
+		st, statErr := os.Stat(canonFile)
+		if statErr != nil || !st.Mode().IsRegular() || st.Size() > MaxDocBytes {
+			continue
+		}
+		if data, readErr := os.ReadFile(canonFile); readErr == nil {
 			if trimmed := strings.TrimSpace(string(data)); trimmed != "" {
 				return trimmed
 			}

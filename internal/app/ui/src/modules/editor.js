@@ -50,6 +50,8 @@ import {
   isRemoteHttpUrl,
   loadLocalImageUrl,
   parseFrontmatterData,
+  parseMarkdownImageAt,
+  parseMarkdownLinkAt,
 } from './renderer.js';
 import { ICONS } from './icons.js';
 
@@ -618,8 +620,9 @@ function mergeTextMarks(nodes) {
 function parseInlineMarkdownToPM(text, activeMarks = []) {
   if (!text) return [];
   const tokenRe =
-    /(`+[^`\n]+`+|`{2,})|(!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+"([^"]*)")?\s*\))|(<img\b[^>]*>)|(\{\{[<%]\s*figure\s+[\s\S]*?[>%]\}\})|(\[((?:`+[^`\n]*`+|!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"]*")?\)|[^\[\]\n])+)\]\(\s*(\{\{[<%]\s*(?:ref|relref)\s+[\s\S]*?[>%]\}\}|<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+"([^"]*)")?\s*\))|(\$\$([^$\n]+)\$\$)|((?<!\$)\$(?!\$)([^$\n]+?)\$(?!\d))|(\*\*\*(?!\s)((?:(?!\*\*\*)[^\n])*?\S)\*\*\*)|(\*\*(?!\s)((?:(?!\*\*)[^\n])*?\S)\*\*)|(__(?!\s)((?:(?!__)[^\n])*?\S)__)|((?<!\*)\*(?![*\s])((?:(?!\*)[^\n])*?[^\s*])\*(?!\*))|((?<![_\w])_(?![_\s])((?:(?!_)[^\n])*?[^\s_])_(?![_\w]))|(~~(?!\s)((?:(?!~~)[^\n])*?\S)~~)|(<!--[\s\S]*?-->)/gi;
+    /(`+[^`\n]+`+|`{2,})|(!\[)|(<img\b[^>]*>)|(\{\{[<%]\s*figure\s+[\s\S]*?[>%]\}\})|(\[)|(\$\$([^$\n]+)\$\$)|((?<!\$)\$(?!\$)([^$\n]+?)\$(?!\d))|(\*\*\*(?!\s)((?:(?!\*\*\*)[^\n])*?\S)\*\*\*)|(\*\*(?!\s)((?:(?!\*\*)[^\n])*?\S)\*\*)|(__(?!\s)((?:(?!__)[^\n])*?\S)__)|((?<!\*)\*(?![*\s])((?:(?!\*)[^\n])*?[^\s*])\*(?!\*))|((?<![_\w])_(?![_\s])((?:(?!_)[^\n])*?[^\s_])_(?![_\w]))|(~~(?!\s)((?:(?!~~)[^\n])*?\S)~~)|(<!--[\s\S]*?-->)/gi;
 
+  const limits = { noCloseBracketAfter: Infinity, noCloseParenAfter: Infinity };
   const nodes = [];
   let lastIndex = 0;
   let m;
@@ -643,12 +646,19 @@ function parseInlineMarkdownToPM(text, activeMarks = []) {
       if (body) {
         pushText(body, [...activeMarks, { type: 'code' }]);
       }
+      lastIndex = m.index + full.length;
     } else if (m[2]) {
-      const alt = m[3] || '';
-      const src = (m[4] || m[5] || '').trim();
-      const title = m[6] || '';
-      nodes.push({ type: 'inlineImage', attrs: { src, alt, title } });
-    } else if (m[7]) {
+      const parsedImg = parseMarkdownImageAt(text, m.index, limits);
+      if (parsedImg) {
+        const src = String(parsedImg.rawSrc || '').trim().replace(/^<(.+)>$/, '$1').trim();
+        nodes.push({ type: 'inlineImage', attrs: { src, alt: parsedImg.alt || '', title: parsedImg.title || '' } });
+        tokenRe.lastIndex = parsedImg.endIndex;
+        lastIndex = parsedImg.endIndex;
+      } else {
+        pushText(full, activeMarks);
+        lastIndex = m.index + full.length;
+      }
+    } else if (m[3]) {
       const srcM = full.match(/\bsrc=["']([^"']+)["']/i);
       const altM = full.match(/\balt=["']([^"']*)["']/i);
       const titleM = full.match(/\btitle=["']([^"']*)["']/i);
@@ -660,7 +670,8 @@ function parseInlineMarkdownToPM(text, activeMarks = []) {
           title: titleM ? titleM[1] : '',
         },
       });
-    } else if (m[8]) {
+      lastIndex = m.index + full.length;
+    } else if (m[4]) {
       const fig = parseHugoFigureShortcode(full);
       if (fig) {
         nodes.push({
@@ -670,44 +681,61 @@ function parseInlineMarkdownToPM(text, activeMarks = []) {
       } else {
         pushText(full, activeMarks);
       }
-    } else if (m[9]) {
-      const label = m[10];
-      const rawUrl = String(m[11] || '').trim();
-      const url = rawUrl.replace(/^<(.+)>$/, '$1').trim();
-      const title = m[12] || null;
-      const hugoRef = parseHugoRefShortcode(url);
-      const linkMark = {
-        type: 'link',
-        attrs: {
-          href: hugoRef ? '#' : url,
-          hugoRef: hugoRef ? url : null,
-          title,
-        },
-      };
-      nodes.push(...parseInlineMarkdownToPM(label, [...activeMarks, linkMark]));
-    } else if (m[13]) {
-      nodes.push({ type: 'inlineMath', attrs: { formula: m[14].trim(), display: true } });
-    } else if (m[15]) {
-      nodes.push({ type: 'inlineMath', attrs: { formula: m[16].trim(), display: false } });
-    } else if (m[17]) {
-      nodes.push(...parseInlineMarkdownToPM(m[18], [...activeMarks, { type: 'bold' }, { type: 'italic' }]));
-    } else if (m[19]) {
-      nodes.push(...parseInlineMarkdownToPM(m[20], [...activeMarks, { type: 'bold' }]));
-    } else if (m[21]) {
-      nodes.push(...parseInlineMarkdownToPM(m[22], [...activeMarks, { type: 'bold' }]));
-    } else if (m[23]) {
-      nodes.push(...parseInlineMarkdownToPM(m[24], [...activeMarks, { type: 'italic' }]));
-    } else if (m[25]) {
-      nodes.push(...parseInlineMarkdownToPM(m[26], [...activeMarks, { type: 'italic' }]));
-    } else if (m[27]) {
-      nodes.push(...parseInlineMarkdownToPM(m[28], [...activeMarks, { type: 'strike' }]));
-    } else if (m[29]) {
+      lastIndex = m.index + full.length;
+    } else if (m[5]) {
+      const parsedLink = parseMarkdownLinkAt(text, m.index, limits);
+      if (parsedLink) {
+        const label = parsedLink.label;
+        const rawUrl = String(parsedLink.rawUrl || '').trim();
+        const url = rawUrl.replace(/^<(.+)>$/, '$1').trim();
+        const title = parsedLink.title || null;
+        const hugoRef = parseHugoRefShortcode(url);
+        const linkMark = {
+          type: 'link',
+          attrs: {
+            href: hugoRef ? '#' : url,
+            hugoRef: hugoRef ? url : null,
+            title,
+          },
+        };
+        nodes.push(...parseInlineMarkdownToPM(label, [...activeMarks, linkMark]));
+        tokenRe.lastIndex = parsedLink.endIndex;
+        lastIndex = parsedLink.endIndex;
+      } else {
+        pushText(full, activeMarks);
+        lastIndex = m.index + full.length;
+      }
+    } else if (m[6]) {
+      nodes.push({ type: 'inlineMath', attrs: { formula: m[7].trim(), display: true } });
+      lastIndex = m.index + full.length;
+    } else if (m[8]) {
+      nodes.push({ type: 'inlineMath', attrs: { formula: m[9].trim(), display: false } });
+      lastIndex = m.index + full.length;
+    } else if (m[10]) {
+      nodes.push(...parseInlineMarkdownToPM(m[11], [...activeMarks, { type: 'bold' }, { type: 'italic' }]));
+      lastIndex = m.index + full.length;
+    } else if (m[12]) {
+      nodes.push(...parseInlineMarkdownToPM(m[13], [...activeMarks, { type: 'bold' }]));
+      lastIndex = m.index + full.length;
+    } else if (m[14]) {
+      nodes.push(...parseInlineMarkdownToPM(m[15], [...activeMarks, { type: 'bold' }]));
+      lastIndex = m.index + full.length;
+    } else if (m[16]) {
+      nodes.push(...parseInlineMarkdownToPM(m[17], [...activeMarks, { type: 'italic' }]));
+      lastIndex = m.index + full.length;
+    } else if (m[18]) {
+      nodes.push(...parseInlineMarkdownToPM(m[19], [...activeMarks, { type: 'italic' }]));
+      lastIndex = m.index + full.length;
+    } else if (m[20]) {
+      nodes.push(...parseInlineMarkdownToPM(m[21], [...activeMarks, { type: 'strike' }]));
+      lastIndex = m.index + full.length;
+    } else if (m[22]) {
       // Inline HTML comments stay hidden in WYSIWYG mode
+      lastIndex = m.index + full.length;
     } else {
       pushText(full, activeMarks);
+      lastIndex = m.index + full.length;
     }
-
-    lastIndex = m.index + full.length;
   }
 
   if (lastIndex < text.length) {

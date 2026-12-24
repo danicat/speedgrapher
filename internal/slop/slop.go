@@ -26,6 +26,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/danicat/mcp-app-kit/pathguard"
 	"github.com/danicat/speedgrapher/internal/fog"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -874,25 +875,61 @@ func resolveContent(cfg Config, text, path string) (string, error) {
 	if text != "" {
 		return text, nil
 	}
-	if path == "" {
+	trimmedPath := strings.TrimSpace(path)
+	if trimmedPath == "" {
 		return "", fmt.Errorf("either text or path must be provided")
 	}
+	if strings.ContainsRune(trimmedPath, '\x00') {
+		return "", fmt.Errorf("invalid path %q: null byte detected", path)
+	}
 
-	targetPath := path
-	if !filepath.IsAbs(targetPath) {
-		if cfg.WorkspaceDir != "" {
-			targetPath = filepath.Join(cfg.WorkspaceDir, targetPath)
-		} else {
-			absPath, err := filepath.Abs(targetPath)
+	g, err := pathguard.New(pathguard.Config{
+		DenyPatterns: append(pathguard.DefaultDenyPatterns(), "/dev"),
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to initialize path guard: %w", err)
+	}
+
+	var safePath string
+	ws := strings.TrimSpace(cfg.WorkspaceDir)
+	if ws != "" {
+		canonWS, err := g.ResolveRoot(ws)
+		if err != nil {
+			return "", fmt.Errorf("workspace directory validation failed for %q: %w", ws, err)
+		}
+		candidate := trimmedPath
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(canonWS, candidate)
+		}
+		candidate = filepath.Clean(candidate)
+		canonTarget, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve file %s: %w", path, err)
+		}
+		rel, err := filepath.Rel(canonWS, canonTarget)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return "", fmt.Errorf("access denied: path %q is outside workspace %q", path, canonWS)
+		}
+		safePath, err = g.ResolveModeRead(canonWS, "", rel)
+		if err != nil {
+			return "", fmt.Errorf("access denied for %q: %w", path, err)
+		}
+	} else {
+		candidate := trimmedPath
+		if !filepath.IsAbs(candidate) && candidate != "~" && !strings.HasPrefix(candidate, "~/") && !strings.HasPrefix(candidate, `~\`) {
+			absPath, err := filepath.Abs(candidate)
 			if err != nil {
 				return "", fmt.Errorf("failed to resolve path %s: %w", path, err)
 			}
-			targetPath = absPath
+			candidate = absPath
+		}
+		safePath, err = g.ResolveModeRead("", "", candidate)
+		if err != nil {
+			return "", fmt.Errorf("access denied for %q: %w", path, err)
 		}
 	}
-	targetPath = filepath.Clean(targetPath)
 
-	data, err := os.ReadFile(targetPath)
+	data, err := os.ReadFile(safePath)
 	if err != nil {
 		return "", fmt.Errorf("failed to read file %s: %w", path, err)
 	}

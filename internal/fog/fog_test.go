@@ -216,6 +216,9 @@ func TestHandleFog(t *testing.T) {
 			t.Fatalf("failed to write temp file: %v", err)
 		}
 
+		// Confine unbound mode to tempDir as the simulated $HOME across Unix and Windows.
+		t.Setenv("HOME", tempDir)
+		t.Setenv("USERPROFILE", tempDir)
 		// Chdir into tempDir so the relative path never crosses Windows drive letters (C: vs D:).
 		t.Chdir(tempDir)
 		relPath := filepath.Join("docs", "rel_test.txt")
@@ -275,6 +278,8 @@ func TestHandleFog(t *testing.T) {
 
 	t.Run("Empty file", func(t *testing.T) {
 		tempDir := t.TempDir()
+		t.Setenv("HOME", tempDir)
+		t.Setenv("USERPROFILE", tempDir)
 		filePath := filepath.Join(tempDir, "empty.txt")
 		if err := os.WriteFile(filePath, []byte(""), 0644); err != nil {
 			t.Fatalf("failed to write temp file: %v", err)
@@ -305,6 +310,8 @@ func TestHandleFog(t *testing.T) {
 
 	t.Run("File with no sentences", func(t *testing.T) {
 		tempDir := t.TempDir()
+		t.Setenv("HOME", tempDir)
+		t.Setenv("USERPROFILE", tempDir)
 		filePath := filepath.Join(tempDir, "no_sentences.txt")
 		if err := os.WriteFile(filePath, []byte("just some words without punctuation"), 0644); err != nil {
 			t.Fatalf("failed to write temp file: %v", err)
@@ -318,6 +325,52 @@ func TestHandleFog(t *testing.T) {
 		}
 		if res == nil || res.TotalWords != 5 || res.FogIndex <= 0 {
 			t.Errorf("expected valid FogResult for text without punctuation, got %+v", res)
+		}
+	})
+
+	t.Run("Path traversal and symlink escape rejected (CWE-22)", func(t *testing.T) {
+		baseDir := t.TempDir()
+		wsDir := filepath.Join(baseDir, "workspace")
+		outsideDir := filepath.Join(baseDir, "outside")
+		if err := os.MkdirAll(wsDir, 0o755); err != nil {
+			t.Fatalf("mkdir wsDir: %v", err)
+		}
+		if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+			t.Fatalf("mkdir outsideDir: %v", err)
+		}
+		secretFile := filepath.Join(outsideDir, "secret.md")
+		if err := os.WriteFile(secretFile, []byte("Secret content outside workspace."), 0o644); err != nil {
+			t.Fatalf("write secretFile: %v", err)
+		}
+		linkPath := filepath.Join(wsDir, "escape.md")
+		if err := os.Symlink(secretFile, linkPath); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+
+		boundCfg := Config{WorkspaceDir: wsDir}
+		for _, tc := range []struct {
+			name string
+			cfg  Config
+			path string
+		}{
+			{"relative dotdot traversal", boundCfg, filepath.Join("..", "outside", "secret.md")},
+			{"absolute path outside workspace", boundCfg, secretFile},
+			{"symlink escaping workspace", boundCfg, "escape.md"},
+			{"unbound path outside HOME", Config{}, secretFile},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.cfg.WorkspaceDir == "" {
+					fakeHome := filepath.Join(baseDir, "home")
+					if err := os.MkdirAll(fakeHome, 0o755); err != nil {
+						t.Fatalf("mkdir fakeHome: %v", err)
+					}
+					t.Setenv("HOME", fakeHome)
+					t.Setenv("USERPROFILE", fakeHome)
+				}
+				if _, _, err := handleFog(tc.cfg, FogParams{Path: tc.path}); err == nil {
+					t.Fatalf("expected error for %s (%q), got nil", tc.name, tc.path)
+				}
+			})
 		}
 	})
 }

@@ -205,11 +205,163 @@ function renderInlineImageHtml(rawSrc, alt = '', title = '') {
   return `<span class="md-inline-image-wrap"><img class="md-inline-image" src="${escapeHtml(resolvedUrl)}" data-raw-src="${escapeHtml(cleanSrc)}"${pendingAttr} alt="${escapeHtml(alt)}" title="${escapeHtml(title)}" loading="lazy" /><span class="md-image-error hidden" hidden>${ICONS.warning(13)}<span>Image not found:</span> <code>${escapeHtml(cleanSrc)}</code></span></span>`;
 }
 
+// Linear-time destination parser for Markdown links and images: supports Hugo ref/relref
+// shortcodes (links only), <angle-bracket> URLs, balanced single-level parentheses in URLs,
+// and optional double-quoted titles without catastrophic regex backtracking (CWE-1333).
+function parseMarkdownDestination(text, destStart, allowHugoRef, limits) {
+  const len = text.length;
+  if (destStart >= limits.noCloseParenAfter) return null;
+
+  let pos = destStart;
+  while (pos < len && (text[pos] === ' ' || text[pos] === '\t')) pos++;
+  if (pos >= len) return null;
+
+  let rawUrl = '';
+  if (allowHugoRef && (text.startsWith('{{<', pos) || text.startsWith('{{%', pos))) {
+    const closeToken = text[pos + 2] === '<' ? '>}}' : '%}}';
+    const closeIdx = text.indexOf(closeToken, pos + 3);
+    if (closeIdx < 0) return null;
+    const inner = text.slice(pos + 3, closeIdx).trim();
+    if (!/^(?:ref|relref)\b/i.test(inner)) return null;
+    rawUrl = text.slice(pos, closeIdx + closeToken.length);
+    pos = closeIdx + closeToken.length;
+  } else if (text[pos] === '<') {
+    let endAngle = pos + 1;
+    while (endAngle < len && text[endAngle] !== '>' && text[endAngle] !== '\n') {
+      endAngle++;
+    }
+    if (endAngle >= len || text[endAngle] !== '>' || endAngle === pos + 1) return null;
+    rawUrl = text.slice(pos, endAngle + 1);
+    pos = endAngle + 1;
+  } else {
+    const urlStart = pos;
+    while (pos < len) {
+      const ch = text[pos];
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ')') {
+        break;
+      }
+      if (ch === '(') {
+        let p = pos + 1;
+        while (p < len) {
+          const pch = text[p];
+          if (pch === ')' || pch === '(' || pch === ' ' || pch === '\t' || pch === '\n' || pch === '\r') {
+            break;
+          }
+          p++;
+        }
+        if (p >= len) {
+          limits.noCloseParenAfter = Math.min(limits.noCloseParenAfter, destStart);
+          return null;
+        }
+        if (text[p] !== ')') return null;
+        pos = p + 1;
+        continue;
+      }
+      pos++;
+    }
+    if (pos === urlStart) return null;
+    rawUrl = text.slice(urlStart, pos);
+  }
+
+  let hadSpace = false;
+  while (pos < len && (text[pos] === ' ' || text[pos] === '\t')) {
+    hadSpace = true;
+    pos++;
+  }
+
+  let title = '';
+  if (hadSpace && pos < len && text[pos] === '"') {
+    const titleStart = pos + 1;
+    let endQuote = titleStart;
+    while (endQuote < len && text[endQuote] !== '"' && text[endQuote] !== '\n') {
+      endQuote++;
+    }
+    if (endQuote >= len || text[endQuote] !== '"') return null;
+    title = text.slice(titleStart, endQuote);
+    pos = endQuote + 1;
+    while (pos < len && (text[pos] === ' ' || text[pos] === '\t')) pos++;
+  }
+
+  if (pos >= len) {
+    limits.noCloseParenAfter = Math.min(limits.noCloseParenAfter, destStart);
+    return null;
+  }
+  if (text[pos] !== ')') return null;
+
+  return { rawUrl, title, endIndex: pos + 1 };
+}
+
+export function parseMarkdownImageAt(text, startIdx, limits = { noCloseBracketAfter: Infinity, noCloseParenAfter: Infinity }) {
+  const len = text.length;
+  if (startIdx >= limits.noCloseBracketAfter) return null;
+  if (text[startIdx] !== '!' || text[startIdx + 1] !== '[') return null;
+
+  let i = startIdx + 2;
+  while (i < len && text[i] !== ']' && text[i] !== '\n') {
+    i++;
+  }
+  if (i >= len) {
+    limits.noCloseBracketAfter = Math.min(limits.noCloseBracketAfter, startIdx);
+    return null;
+  }
+  if (text[i] !== ']' || text[i + 1] !== '(') return null;
+
+  const alt = text.slice(startIdx + 2, i);
+  const dest = parseMarkdownDestination(text, i + 2, false, limits);
+  if (!dest) return null;
+
+  return { alt, rawSrc: dest.rawUrl, title: dest.title, endIndex: dest.endIndex };
+}
+
+export function parseMarkdownLinkAt(text, startIdx, limits = { noCloseBracketAfter: Infinity, noCloseParenAfter: Infinity }) {
+  const len = text.length;
+  if (startIdx >= limits.noCloseBracketAfter) return null;
+  if (text[startIdx] !== '[') return null;
+
+  const labelStart = startIdx + 1;
+  let i = labelStart;
+  while (i < len) {
+    const ch = text[i];
+    if (ch === '\n' || ch === '[') return null;
+    if (ch === '`') {
+      let ticks = 1;
+      while (i + ticks < len && text[i + ticks] === '`') ticks++;
+      const closeFence = '`'.repeat(ticks);
+      const newlineIdx = text.indexOf('\n', i + ticks);
+      const closeIdx = text.indexOf(closeFence, i + ticks);
+      if (closeIdx >= 0 && (newlineIdx < 0 || closeIdx < newlineIdx)) {
+        i = closeIdx + ticks;
+      } else {
+        i += ticks;
+      }
+      continue;
+    }
+    if (ch === '!' && text[i + 1] === '[') {
+      const nestedImg = parseMarkdownImageAt(text, i, limits);
+      if (!nestedImg) return null;
+      i = nestedImg.endIndex;
+      continue;
+    }
+    if (ch === ']') {
+      if (i === labelStart || text[i + 1] !== '(') return null;
+      const label = text.slice(labelStart, i);
+      const dest = parseMarkdownDestination(text, i + 2, true, limits);
+      if (!dest) return null;
+      return { label, rawUrl: dest.rawUrl, title: dest.title, endIndex: dest.endIndex };
+    }
+    i++;
+  }
+
+  limits.noCloseBracketAfter = Math.min(limits.noCloseBracketAfter, startIdx);
+  return null;
+}
+
 export function renderInlineMarkdownTokens(segmentText, segmentAbsOffset = 0, wordSpans = []) {
   if (!segmentText) return '';
   const tokenRe =
-    /(`+[^`\n]+`+|`{2,})|(!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+"([^"]*)")?\s*\))|(<img\b[^>]*>)|(\{\{[<%]\s*figure\s+[\s\S]*?[>%]\}\})|(\[((?:`+[^`\n]*`+|!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"]*")?\)|[^\[\]\n])+)\]\(\s*(\{\{[<%]\s*(?:ref|relref)\s+[\s\S]*?[>%]\}\}|<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+"([^"]*)")?\s*\))|(\$\$([^$\n]+)\$\$)|((?<!\$)\$(?!\$)([^$\n]+?)\$(?!\d))|(\*\*\*(?!\s)((?:(?!\*\*\*)[^\n])*?\S)\*\*\*)|(\*\*(?!\s)((?:(?!\*\*)[^\n])*?\S)\*\*)|(__(?!\s)((?:(?!__)[^\n])*?\S)__)|((?<!\*)\*(?![*\s])((?:(?!\*)[^\n])*?[^\s*])\*(?!\*))|((?<![_\w])_(?![_\s])((?:(?!_)[^\n])*?[^\s_])_(?![_\w]))|(~~(?!\s)((?:(?!~~)[^\n])*?\S)~~)|(<!--[\s\S]*?-->)/gi;
+    /(`+[^`\n]+`+|`{2,})|(!\[)|(<img\b[^>]*>)|(\{\{[<%]\s*figure\s+[\s\S]*?[>%]\}\})|(\[)|(\$\$([^$\n]+)\$\$)|((?<!\$)\$(?!\$)([^$\n]+?)\$(?!\d))|(\*\*\*(?!\s)((?:(?!\*\*\*)[^\n])*?\S)\*\*\*)|(\*\*(?!\s)((?:(?!\*\*)[^\n])*?\S)\*\*)|(__(?!\s)((?:(?!__)[^\n])*?\S)__)|((?<!\*)\*(?![*\s])((?:(?!\*)[^\n])*?[^\s*])\*(?!\*))|((?<![_\w])_(?![_\s])((?:(?!_)[^\n])*?[^\s_])_(?![_\w]))|(~~(?!\s)((?:(?!~~)[^\n])*?\S)~~)|(<!--[\s\S]*?-->)/gi;
 
+  const limits = { noCloseBracketAfter: Infinity, noCloseParenAfter: Infinity };
   let out = '';
   let lastIndex = 0;
   let m;
@@ -227,65 +379,89 @@ export function renderInlineMarkdownTokens(segmentText, segmentAbsOffset = 0, wo
       const ticks = full.match(/^`+/)[0].length;
       const codeBody = full.length > ticks * 2 ? full.slice(ticks, full.length - ticks) : '';
       out += `<code class="inline-code">${escapeHtml(codeBody)}</code>`;
+      lastIndex = m.index + full.length;
     } else if (m[2]) {
-      const alt = m[3] || '';
-      const rawSrc = (m[4] || m[5] || '').trim();
-      const title = m[6] || '';
-      out += renderInlineImageHtml(rawSrc, alt, title);
-    } else if (m[7]) {
+      const parsedImg = parseMarkdownImageAt(segmentText, m.index, limits);
+      if (parsedImg) {
+        out += renderInlineImageHtml(parsedImg.rawSrc, parsedImg.alt, parsedImg.title);
+        tokenRe.lastIndex = parsedImg.endIndex;
+        lastIndex = parsedImg.endIndex;
+      } else {
+        out += renderPlainWithWordSpans(full, tokStart, wordSpans);
+        lastIndex = m.index + full.length;
+      }
+    } else if (m[3]) {
       const srcMatch = full.match(/\bsrc=["']([^"']+)["']/i);
       const altMatch = full.match(/\balt=["']([^"']*)["']/i);
       const titleMatch = full.match(/\btitle=["']([^"']*)["']/i);
       out += renderInlineImageHtml(srcMatch ? srcMatch[1] : '', altMatch ? altMatch[1] : '', titleMatch ? titleMatch[1] : '');
-    } else if (m[8]) {
+      lastIndex = m.index + full.length;
+    } else if (m[4]) {
       const fig = parseHugoFigureShortcode(full);
       if (fig) {
         out += renderInlineImageHtml(fig.src, fig.alt || fig.caption, fig.title || fig.caption);
       } else {
         out += renderPlainWithWordSpans(full, tokStart, wordSpans);
       }
-    } else if (m[9]) {
-      const label = m[10];
-      const rawUrl = String(m[11] || '').trim();
-      const url = rawUrl.replace(/^<(.+)>$/, '$1').trim();
-      const title = m[12] || '';
-      const labelHtml = renderInlineMarkdownTokens(label, tokStart + 1, wordSpans);
-      const hugoRef = parseHugoRefShortcode(url);
-      if (hugoRef) {
-        const refTitle = title || `Hugo ${hugoRef.kind}: ${hugoRef.target}${hugoRef.lang ? ` (${hugoRef.lang})` : ''}`;
-        out += `<a class="inline-link local-doc-link hugo-ref-link" href="#" data-local-href="${escapeAttr(url)}" data-hugo-ref="${escapeAttr(hugoRef.target)}" title="${escapeAttr(refTitle)}">${labelHtml}</a>`;
-      } else if (/^\s*(javascript|data|vbscript):/i.test(url)) {
-        out += labelHtml;
-      } else if (/^(https?:\/\/|mailto:)/i.test(url)) {
-        const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
-        out += `<a class="inline-link" href="${escapeHtml(url)}"${titleAttr} target="_blank" rel="noopener noreferrer">${labelHtml}</a>`;
+      lastIndex = m.index + full.length;
+    } else if (m[5]) {
+      const parsedLink = parseMarkdownLinkAt(segmentText, m.index, limits);
+      if (parsedLink) {
+        const label = parsedLink.label;
+        const rawUrl = String(parsedLink.rawUrl || '').trim();
+        const url = rawUrl.replace(/^<(.+)>$/, '$1').trim();
+        const title = parsedLink.title || '';
+        const labelHtml = renderInlineMarkdownTokens(label, tokStart + 1, wordSpans);
+        const hugoRef = parseHugoRefShortcode(url);
+        if (hugoRef) {
+          const refTitle = title || `Hugo ${hugoRef.kind}: ${hugoRef.target}${hugoRef.lang ? ` (${hugoRef.lang})` : ''}`;
+          out += `<a class="inline-link local-doc-link hugo-ref-link" href="#" data-local-href="${escapeAttr(url)}" data-hugo-ref="${escapeAttr(hugoRef.target)}" title="${escapeAttr(refTitle)}">${labelHtml}</a>`;
+        } else if (/^\s*(javascript|data|vbscript):/i.test(url)) {
+          out += labelHtml;
+        } else if (/^(https?:\/\/|mailto:)/i.test(url)) {
+          const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
+          out += `<a class="inline-link" href="${escapeHtml(url)}"${titleAttr} target="_blank" rel="noopener noreferrer">${labelHtml}</a>`;
+        } else {
+          const titleAttr = title ? ` title="${escapeAttr(title)}"` : ` title="${escapeAttr(url)}"`;
+          out += `<a class="inline-link local-doc-link" href="#" data-local-href="${escapeAttr(url)}"${titleAttr}>${labelHtml}</a>`;
+        }
+        tokenRe.lastIndex = parsedLink.endIndex;
+        lastIndex = parsedLink.endIndex;
       } else {
-        const titleAttr = title ? ` title="${escapeAttr(title)}"` : ` title="${escapeAttr(url)}"`;
-        out += `<a class="inline-link local-doc-link" href="#" data-local-href="${escapeAttr(url)}"${titleAttr}>${labelHtml}</a>`;
+        out += renderPlainWithWordSpans(full, tokStart, wordSpans);
+        lastIndex = m.index + full.length;
       }
-    } else if (m[13]) {
-      out += renderLatexMathToHtml(m[14], false);
-    } else if (m[15]) {
-      out += renderLatexMathToHtml(m[16], false);
-    } else if (m[17]) {
-      out += `<strong><em>${renderInlineMarkdownTokens(m[18], tokStart + 3, wordSpans)}</em></strong>`;
-    } else if (m[19]) {
-      out += `<strong>${renderInlineMarkdownTokens(m[20], tokStart + 2, wordSpans)}</strong>`;
-    } else if (m[21]) {
-      out += `<strong>${renderInlineMarkdownTokens(m[22], tokStart + 2, wordSpans)}</strong>`;
-    } else if (m[23]) {
-      out += `<em>${renderInlineMarkdownTokens(m[24], tokStart + 1, wordSpans)}</em>`;
-    } else if (m[25]) {
-      out += `<em>${renderInlineMarkdownTokens(m[26], tokStart + 1, wordSpans)}</em>`;
-    } else if (m[27]) {
-      out += `<del>${renderInlineMarkdownTokens(m[28], tokStart + 2, wordSpans)}</del>`;
-    } else if (m[29]) {
+    } else if (m[6]) {
+      out += renderLatexMathToHtml(m[7], false);
+      lastIndex = m.index + full.length;
+    } else if (m[8]) {
+      out += renderLatexMathToHtml(m[9], false);
+      lastIndex = m.index + full.length;
+    } else if (m[10]) {
+      out += `<strong><em>${renderInlineMarkdownTokens(m[11], tokStart + 3, wordSpans)}</em></strong>`;
+      lastIndex = m.index + full.length;
+    } else if (m[12]) {
+      out += `<strong>${renderInlineMarkdownTokens(m[13], tokStart + 2, wordSpans)}</strong>`;
+      lastIndex = m.index + full.length;
+    } else if (m[14]) {
+      out += `<strong>${renderInlineMarkdownTokens(m[15], tokStart + 2, wordSpans)}</strong>`;
+      lastIndex = m.index + full.length;
+    } else if (m[16]) {
+      out += `<em>${renderInlineMarkdownTokens(m[17], tokStart + 1, wordSpans)}</em>`;
+      lastIndex = m.index + full.length;
+    } else if (m[18]) {
+      out += `<em>${renderInlineMarkdownTokens(m[19], tokStart + 1, wordSpans)}</em>`;
+      lastIndex = m.index + full.length;
+    } else if (m[20]) {
+      out += `<del>${renderInlineMarkdownTokens(m[21], tokStart + 2, wordSpans)}</del>`;
+      lastIndex = m.index + full.length;
+    } else if (m[22]) {
       // Hide inline HTML comments in rendered view
+      lastIndex = m.index + full.length;
     } else {
       out += renderPlainWithWordSpans(full, tokStart, wordSpans);
+      lastIndex = m.index + full.length;
     }
-
-    lastIndex = m.index + full.length;
   }
 
   if (lastIndex < segmentText.length) {
@@ -898,7 +1074,7 @@ export function renderBlockWithAmbientSpans(block) {
           if (itemsHtml.length > 0) {
             itemsHtml[itemsHtml.length - 1] = itemsHtml[itemsHtml.length - 1].replace(
               /<\/li>$/,
-              ` ${renderedBody}</li>`
+              () => ` ${renderedBody}</li>`
             );
           } else {
             itemsHtml.push(`<li class="md-list-item">${renderedBody}</li>`);

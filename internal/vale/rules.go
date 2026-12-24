@@ -26,6 +26,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/danicat/mcp-app-kit/pathguard"
 	"gopkg.in/yaml.v3"
 )
 
@@ -115,6 +116,99 @@ var builtinValeRules = []ValeRuleInfo{
 	},
 }
 
+// resolveSymlinksWithAncestor resolves symlinks for targetPath, falling back to resolving
+// symlinks on the deepest existing ancestor directory for not-yet-created paths.
+func resolveSymlinksWithAncestor(targetPath string) (string, error) {
+	cleaned := filepath.Clean(strings.TrimSpace(targetPath))
+	if cleaned == "" {
+		return "", fmt.Errorf("empty path")
+	}
+	absPath, err := filepath.Abs(cleaned)
+	if err != nil {
+		return "", err
+	}
+	if canon, err := filepath.EvalSymlinks(absPath); err == nil {
+		return filepath.Clean(canon), nil
+	}
+
+	var missing []string
+	curr := absPath
+	for {
+		parent := filepath.Dir(curr)
+		if parent == curr {
+			return absPath, nil
+		}
+		missing = append(missing, filepath.Base(curr))
+		curr = parent
+		if canonParent, err := filepath.EvalSymlinks(curr); err == nil {
+			parts := make([]string, 0, len(missing)+1)
+			parts = append(parts, filepath.Clean(canonParent))
+			for i := len(missing) - 1; i >= 0; i-- {
+				parts = append(parts, missing[i])
+			}
+			return filepath.Join(parts...), nil
+		}
+	}
+}
+
+// confineValePath validates and confines input.Path inside the bound workspace (or $HOME when
+// unbound), resolving symlinks and rejecting path-traversal escapes before reading or writing
+// any Vale rule or configuration files.
+func confineValePath(rawPath, workspaceDir string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("invalid path: null byte detected")
+	}
+
+	g, err := pathguard.New(pathguard.Config{
+		DenyPatterns: append(pathguard.DefaultDenyPatterns(), "/dev"),
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to initialize path guard: %w", err)
+	}
+
+	ws := strings.TrimSpace(workspaceDir)
+	if ws != "" {
+		canonWS, err := g.ResolveRoot(ws)
+		if err != nil {
+			return "", fmt.Errorf("workspace directory validation failed for %q: %w", ws, err)
+		}
+		target := trimmed
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(canonWS, target)
+		}
+		canonTarget, err := resolveSymlinksWithAncestor(target)
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve path %q: %w", rawPath, err)
+		}
+		rel, err := filepath.Rel(canonWS, canonTarget)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return "", fmt.Errorf("access denied: path %q is outside workspace %q", rawPath, canonWS)
+		}
+		if rel == "." {
+			return canonWS, nil
+		}
+		return g.ResolveModeRead(canonWS, "", rel)
+	}
+
+	target := trimmed
+	if !filepath.IsAbs(target) && target != "~" && !strings.HasPrefix(target, "~/") && !strings.HasPrefix(target, `~\`) {
+		absTarget, err := filepath.Abs(target)
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve path %q: %w", rawPath, err)
+		}
+		target = absTarget
+	}
+	canonTarget, err := resolveSymlinksWithAncestor(target)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve path %q: %w", rawPath, err)
+	}
+	return g.ResolveModeRead("", "", canonTarget)
+}
+
 // ManageRules executes a Vale rule or vocabulary management action ("list", "set_rule", "reset_rule", "add_vocab", "remove_vocab").
 func ManageRules(input ValeRuleActionParams, cfg ...Config) (*ValeConfigState, error) {
 	var c Config
@@ -123,14 +217,10 @@ func ManageRules(input ValeRuleActionParams, cfg ...Config) (*ValeConfigState, e
 	}
 
 	var searchDir string
-	if input.Path != "" {
-		target := input.Path
-		if !filepath.IsAbs(target) && c.WorkspaceDir != "" {
-			target = filepath.Join(c.WorkspaceDir, target)
-		}
-		absTarget, err := filepath.Abs(filepath.Clean(target))
+	if strings.TrimSpace(input.Path) != "" {
+		absTarget, err := confineValePath(input.Path, c.WorkspaceDir)
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve path %q: %w", input.Path, err)
+			return nil, err
 		}
 		if info, statErr := os.Stat(absTarget); statErr == nil && info.IsDir() {
 			searchDir = absTarget
@@ -311,16 +401,44 @@ func writableValeGlobalDataDir() string {
 	return ""
 }
 
+// resolveConfinedStylesPath resolves StylesPath from a .vale.ini file and guarantees it stays
+// confined inside the .vale.ini's parent directory (preventing CWE-22 StylesPath traversal).
+func resolveConfinedStylesPath(iniPath, stylesRel string) (string, error) {
+	trimmed := strings.TrimSpace(stylesRel)
+	if trimmed == "" {
+		return "", fmt.Errorf("empty StylesPath in %s", iniPath)
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("invalid StylesPath in %s: null byte detected", iniPath)
+	}
+	iniDir, err := resolveSymlinksWithAncestor(filepath.Dir(iniPath))
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve directory for %s: %w", iniPath, err)
+	}
+	candidate := trimmed
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(iniDir, candidate)
+	}
+	canonStyles, err := resolveSymlinksWithAncestor(candidate)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve StylesPath %q in %s: %w", stylesRel, iniPath, err)
+	}
+	rel, err := filepath.Rel(iniDir, canonStyles)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("access denied: StylesPath %q in %s escapes config directory %q", stylesRel, iniPath, iniDir)
+	}
+	return canonStyles, nil
+}
+
 func initializeProjectValeConfig(projectDir, globalIni string) (string, error) {
 	globalStylesRel, _, _, err := parseValeIni(globalIni)
 	if err != nil {
 		return "", err
 	}
-	globalStylesPath := globalStylesRel
-	if !filepath.IsAbs(globalStylesPath) {
-		globalStylesPath = filepath.Join(filepath.Dir(globalIni), globalStylesPath)
+	globalStylesPath, err := resolveConfinedStylesPath(globalIni, globalStylesRel)
+	if err != nil {
+		return "", err
 	}
-	globalStylesPath = filepath.Clean(globalStylesPath)
 
 	localStylesDir := filepath.Join(projectDir, "styles")
 	if err := os.MkdirAll(localStylesDir, 0755); err != nil {
@@ -410,12 +528,10 @@ func loadValeConfigState(iniPath string) (*ValeConfigState, error) {
 		return nil, err
 	}
 
-	iniDir := filepath.Dir(iniPath)
-	stylesPath := stylesRel
-	if !filepath.IsAbs(stylesPath) {
-		stylesPath = filepath.Join(iniDir, stylesPath)
+	stylesPath, err := resolveConfinedStylesPath(iniPath, stylesRel)
+	if err != nil {
+		return nil, err
 	}
-	stylesPath = filepath.Clean(stylesPath)
 
 	vocabPath := filepath.Join(stylesPath, "config", "vocabularies", vocabName, "accept.txt")
 	vocabTerms := []string{}
@@ -645,17 +761,14 @@ func buildMergedValeConfig(globalIni, localIni string) (mergedIniPath string, cl
 		return "", nil, err
 	}
 
-	gStylesPath := gStylesRel
-	if !filepath.IsAbs(gStylesPath) {
-		gStylesPath = filepath.Join(filepath.Dir(globalIni), gStylesPath)
+	gStylesPath, err := resolveConfinedStylesPath(globalIni, gStylesRel)
+	if err != nil {
+		return "", nil, err
 	}
-	gStylesPath = filepath.Clean(gStylesPath)
-
-	lStylesPath := lStylesRel
-	if !filepath.IsAbs(lStylesPath) {
-		lStylesPath = filepath.Join(filepath.Dir(localIni), lStylesPath)
+	lStylesPath, err := resolveConfinedStylesPath(localIni, lStylesRel)
+	if err != nil {
+		return "", nil, err
 	}
-	lStylesPath = filepath.Clean(lStylesPath)
 
 	tmpDir, err := os.MkdirTemp("", "speedgrapher-vale-*")
 	if err != nil {

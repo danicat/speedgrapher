@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/danicat/mcp-app-kit/pathguard"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -358,33 +359,83 @@ func Handler(ctx context.Context, req *mcp.CallToolRequest, input ValeParams, cf
 	return valeHandler(ctx, req, input, c)
 }
 
+// confineValeInputPath validates and confines input.Path for valeHandler inside WorkspaceDir
+// (or an Antigravity linked worktree under ~/.gemini/antigravity/worktrees) when bound, or
+// inside $HOME when unbound, rejecting path traversal and symlink escapes (CWE-22).
+func confineValeInputPath(rawPath, workspaceDir string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", fmt.Errorf("empty path")
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("invalid path %q: null byte detected", rawPath)
+	}
+
+	g, err := pathguard.New(pathguard.Config{
+		DenyPatterns: append(pathguard.DefaultDenyPatterns(), "/dev"),
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to initialize path guard: %w", err)
+	}
+
+	ws := strings.TrimSpace(workspaceDir)
+	if ws != "" {
+		canonWS, err := g.ResolveRoot(ws)
+		if err != nil {
+			return "", fmt.Errorf("workspace directory validation failed for %q: %w", ws, err)
+		}
+		candidate := trimmed
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(canonWS, candidate)
+		}
+		canonTarget, err := resolveSymlinksWithAncestor(candidate)
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve file %q: %w", rawPath, err)
+		}
+		rel, err := filepath.Rel(canonWS, canonTarget)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			if rel == "." {
+				return canonWS, nil
+			}
+			return g.ResolveModeRead(canonWS, "", rel)
+		}
+		// Permit files inside linked Antigravity worktrees under $HOME/.gemini/antigravity/worktrees.
+		if home, hErr := userHomeDirFunc(); hErr == nil && home != "" {
+			wtRoot := filepath.Join(home, ".gemini", "antigravity", "worktrees")
+			if canonWT, wtErr := g.ResolveRoot(wtRoot); wtErr == nil {
+				wtRel, wtRelErr := filepath.Rel(canonWT, canonTarget)
+				if wtRelErr == nil && wtRel != ".." && !strings.HasPrefix(wtRel, ".."+string(filepath.Separator)) && !filepath.IsAbs(wtRel) {
+					return g.ResolveModeRead(canonWT, "", wtRel)
+				}
+			}
+		}
+		return "", fmt.Errorf("access denied: path %q is outside workspace %q", rawPath, canonWS)
+	}
+
+	candidate := trimmed
+	if !filepath.IsAbs(candidate) && candidate != "~" && !strings.HasPrefix(candidate, "~/") && !strings.HasPrefix(candidate, `~\`) {
+		absPath, err := filepath.Abs(candidate)
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve file path %q: %w", rawPath, err)
+		}
+		candidate = absPath
+	}
+	canonTarget, err := resolveSymlinksWithAncestor(candidate)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve file %q: %w", rawPath, err)
+	}
+	return g.ResolveModeRead("", "", canonTarget)
+}
+
 func valeHandler(ctx context.Context, _ *mcp.CallToolRequest, input ValeParams, cfg Config) (*mcp.CallToolResult, *ValeResult, error) {
 	text := input.Text
 	var targetFileDir string
 
 	if input.Path != "" {
-		filePath := input.Path
-		if !filepath.IsAbs(filePath) {
-			if cfg.WorkspaceDir != "" {
-				absWorkspace, err := filepath.Abs(cfg.WorkspaceDir)
-				if err != nil {
-					return nil, nil, fmt.Errorf("failed to resolve workspace directory: %w", err)
-				}
-				filePath = filepath.Join(absWorkspace, filePath)
-			} else {
-				absPath, err := filepath.Abs(filePath)
-				if err != nil {
-					return nil, nil, fmt.Errorf("failed to resolve file path: %w", err)
-				}
-				filePath = absPath
-			}
-		}
-		filePath = filepath.Clean(filePath)
-		absFilePath, err := filepath.Abs(filePath)
+		filePath, err := confineValeInputPath(input.Path, cfg.WorkspaceDir)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to get absolute file path: %w", err)
+			return nil, nil, err
 		}
-		filePath = absFilePath
 		targetFileDir = filepath.Dir(filePath)
 
 		if text == "" {

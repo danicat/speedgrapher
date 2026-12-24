@@ -518,12 +518,15 @@ func fileURIToPath(rawURI string) (string, error) {
 	if u.Scheme != "file" {
 		return "", fmt.Errorf("expected file:// URI, got %q", rawURI)
 	}
-	p := u.Path
-	if u.Host != "" && u.Host != "localhost" {
-		p = "//" + u.Host + p
+	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		return "", fmt.Errorf("remote file:// host %q is not allowed (local files only)", u.Host)
 	}
+	p := u.Path
 	if p == "" {
 		return "", fmt.Errorf("empty path in file URI %q", rawURI)
+	}
+	if strings.HasPrefix(p, "//") || strings.HasPrefix(p, `\\`) {
+		return "", fmt.Errorf("UNC network path in file URI %q is not allowed", rawURI)
 	}
 	return filepath.Clean(filepath.FromSlash(p)), nil
 }
@@ -536,6 +539,9 @@ func normalizeTargetPath(rawPath, baseDocPath, workspaceDir string) (string, err
 	}
 	if strings.ContainsRune(trimmed, '\x00') {
 		return "", fmt.Errorf("invalid file path: null byte detected")
+	}
+	if strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, "//") {
+		return "", fmt.Errorf("UNC network paths are not allowed: %q", trimmed)
 	}
 	hugoLang := ""
 	if refTarget, refLang, ok := extractHugoRefTarget(trimmed); ok {
@@ -561,6 +567,9 @@ func normalizeTargetPath(rawPath, baseDocPath, workspaceDir string) (string, err
 	}
 	if strings.ContainsRune(trimmed, '\x00') {
 		return "", fmt.Errorf("invalid file path: null byte detected")
+	}
+	if strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, "//") {
+		return "", fmt.Errorf("UNC network paths are not allowed: %q", trimmed)
 	}
 
 	home, _ := os.UserHomeDir()
@@ -1094,10 +1103,41 @@ func readLocalImageBytesWithGuard(rawSrc, rawDocPath, rawWsPath, pluginRoot stri
 		}
 	}
 	if strings.TrimSpace(rawWsPath) != "" {
-		wsPath, err = normalizeTargetPath(rawWsPath, "", "")
+		wsPath, err = validateWorkspaceDir(rawWsPath)
 		if err != nil {
 			return "", nil, "", fmt.Errorf("invalid workspace path: %w", err)
 		}
+	}
+
+	g, err := newPathGuardWithPluginRoot(nil, pluginRoot)
+	if err != nil {
+		return "", nil, "", fmt.Errorf("failed to initialize path guard: %w", err)
+	}
+
+	// confineCandidate resolves symlinks and enforces strict workspace/$HOME and allowed-roots
+	// containment BEFORE any file stat or read occurs, preventing traversal and symlink escapes.
+	confineCandidate := func(cand string) (string, error) {
+		if isBlockedSystemPath(cand) {
+			return "", fmt.Errorf("access to protected system path is blocked: %s", cand)
+		}
+		resolved, resErr := resolveSymlinksWithAncestor(cand)
+		if resErr != nil {
+			return "", resErr
+		}
+		if isBlockedSystemPath(resolved) {
+			return "", fmt.Errorf("access to protected system path is blocked: %s", resolved)
+		}
+		canon, guardErr := resolveWithModeGuard(g, wsPath, resolved, false)
+		if guardErr != nil {
+			return "", guardErr
+		}
+		if isBlockedSystemPath(canon) {
+			return "", fmt.Errorf("access to protected system path is blocked: %s", canon)
+		}
+		if err := checkAllowedRoots(canon); err != nil {
+			return "", err
+		}
+		return canon, nil
 	}
 
 	var docDir string
@@ -1130,8 +1170,8 @@ func readLocalImageBytesWithGuard(rawSrc, rawDocPath, rawWsPath, pluginRoot stri
 			candidates = append(candidates, filepath.Join(wsPath, relFromRoot))
 		}
 		for _, cand := range candidates {
-			if isRegularFile(cand) {
-				resolvedPath = cand
+			if canon, cErr := confineCandidate(cand); cErr == nil && isRegularFile(canon) {
+				resolvedPath = canon
 				break
 			}
 		}
@@ -1156,8 +1196,8 @@ func readLocalImageBytesWithGuard(rawSrc, rawDocPath, rawWsPath, pluginRoot stri
 			return "", nil, "", fmt.Errorf("relative image path %q requires docPath or workspacePath context", rawSrc)
 		}
 		for _, cand := range candidates {
-			if isRegularFile(cand) {
-				resolvedPath = cand
+			if canon, cErr := confineCandidate(cand); cErr == nil && isRegularFile(canon) {
+				resolvedPath = canon
 				break
 			}
 		}
@@ -1166,28 +1206,24 @@ func readLocalImageBytesWithGuard(rawSrc, rawDocPath, rawWsPath, pluginRoot stri
 		}
 	}
 
-	if isBlockedSystemPath(resolvedPath) {
-		return "", nil, "", fmt.Errorf("access to protected system path is blocked: %s", resolvedPath)
+	canonical, err := confineCandidate(resolvedPath)
+	if err != nil {
+		return "", nil, "", err
 	}
 
-	st, err := os.Stat(resolvedPath)
+	// Re-verify symlink target on the existing file right before opening to eliminate TOCTOU.
+	finalPath, err := filepath.EvalSymlinks(canonical)
+	if err != nil {
+		return "", nil, "", fmt.Errorf("image file not found on disk: %s", canonical)
+	}
+	canonical, err = confineCandidate(finalPath)
+	if err != nil {
+		return "", nil, "", err
+	}
+
+	st, err := os.Stat(canonical)
 	if err != nil || !st.Mode().IsRegular() {
-		return "", nil, "", fmt.Errorf("image file not found on disk: %s", resolvedPath)
-	}
-
-	g, err := newPathGuardWithPluginRoot(nil, pluginRoot)
-	if err != nil {
-		return "", nil, "", fmt.Errorf("failed to initialize path guard: %w", err)
-	}
-	canonical, err := resolveWithModeGuard(g, wsPath, resolvedPath, false)
-	if err != nil {
-		return "", nil, "", err
-	}
-	if isBlockedSystemPath(canonical) {
-		return "", nil, "", fmt.Errorf("access to protected system path is blocked: %s", canonical)
-	}
-	if err := checkAllowedRoots(canonical); err != nil {
-		return "", nil, "", err
+		return "", nil, "", fmt.Errorf("image file not found on disk: %s", canonical)
 	}
 
 	ext := strings.ToLower(filepath.Ext(canonical))

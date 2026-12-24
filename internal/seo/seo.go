@@ -27,11 +27,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/danicat/mcp-app-kit/pathguard"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"gopkg.in/yaml.v3"
 )
@@ -544,6 +546,10 @@ func validateIP(ip net.IP, allowLoopback bool) error {
 	if ip == nil {
 		return fmt.Errorf("invalid IP address")
 	}
+	// Normalize IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1) so all IPv4 checks apply.
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+	}
 	if ip.IsUnspecified() {
 		return fmt.Errorf("unspecified IP address %s is not allowed", ip)
 	}
@@ -553,8 +559,8 @@ func validateIP(ip net.IP, allowLoopback bool) error {
 		}
 		return nil
 	}
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return fmt.Errorf("link-local IP address %s is not allowed", ip)
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
+		return fmt.Errorf("link-local or multicast IP address %s is not allowed", ip)
 	}
 	if ip.IsPrivate() {
 		return fmt.Errorf("private IP address %s is not allowed", ip)
@@ -563,6 +569,72 @@ func validateIP(ip net.IP, allowLoopback bool) error {
 		return fmt.Errorf("carrier-grade NAT IP address %s is not allowed", ip)
 	}
 	return nil
+}
+
+// safeDialControl validates the resolved numeric IP address right before the OS connect()
+// syscall, preventing DNS rebinding (TOCTOU) attacks against internal/metadata endpoints.
+func safeDialControl(allowLoopback bool) func(network, address string, c syscall.RawConn) error {
+	return func(network, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return fmt.Errorf("invalid dial address %q: %w", address, err)
+		}
+		ip := net.ParseIP(host)
+		if ip == nil {
+			return fmt.Errorf("refusing to dial non-numeric host %q", host)
+		}
+		if err := validateIP(ip, allowLoopback); err != nil {
+			return fmt.Errorf("blocked connection to %s: %w", address, err)
+		}
+		return nil
+	}
+}
+
+func newSafeHTTPTransport(allowLoopback bool, resolver *net.Resolver) *http.Transport {
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	dialer := &net.Dialer{
+		Timeout: 10 * time.Second,
+		Control: safeDialControl(allowLoopback),
+	}
+	return &http.Transport{
+		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			host, port, splitErr := net.SplitHostPort(addr)
+			if splitErr != nil {
+				return nil, splitErr
+			}
+			var ips []net.IP
+			if literalIP := net.ParseIP(host); literalIP != nil {
+				ips = []net.IP{literalIP}
+			} else {
+				var lookupErr error
+				ips, lookupErr = resolver.LookupIP(dialCtx, "ip", host)
+				if lookupErr != nil {
+					return nil, lookupErr
+				}
+				if len(ips) == 0 {
+					return nil, fmt.Errorf("no IP addresses found for host %q", host)
+				}
+			}
+			for _, ip := range ips {
+				if ipErr := validateIP(ip, allowLoopback); ipErr != nil {
+					return nil, fmt.Errorf("blocked connection to %s (%s): %w", host, ip, ipErr)
+				}
+			}
+			// Dial the validated numeric IP(s) directly so DNS is never re-queried after validation,
+			// while dialer.Control enforces the IP check again at syscall connect() time.
+			var lastErr error
+			for _, ip := range ips {
+				conn, dialErr := dialer.DialContext(dialCtx, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
+		},
+	}
 }
 
 func validateURL(ctx context.Context, rawURL string, allowLoopback bool) (*url.URL, error) {
@@ -604,6 +676,75 @@ func validateURL(ctx context.Context, rawURL string, allowLoopback bool) (*url.U
 	return u, nil
 }
 
+// confineSEOPath validates and confines a file path strictly inside workspaceDir (or $HOME
+// when workspaceDir is empty), resolving symlinks and rejecting path-traversal escapes.
+func confineSEOPath(rawPath, workspaceDir string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", fmt.Errorf("empty path")
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("invalid path %q: null byte detected", rawPath)
+	}
+
+	g, err := pathguard.New(pathguard.Config{
+		DenyPatterns: append(pathguard.DefaultDenyPatterns(), "/dev"),
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to initialize path guard: %w", err)
+	}
+
+	ws := strings.TrimSpace(workspaceDir)
+	if ws != "" {
+		canonWS, err := g.ResolveRoot(ws)
+		if err != nil {
+			return "", fmt.Errorf("workspace directory validation failed for %q: %w", ws, err)
+		}
+		candidate := trimmed
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(canonWS, candidate)
+		}
+		candidate = filepath.Clean(candidate)
+		canonTarget, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			// Resolve deepest existing ancestor (handles macOS /var -> /private/var) so we never
+			// leak file-existence information for paths outside the workspace.
+			ancPath := candidate
+			if canonParent, pErr := filepath.EvalSymlinks(filepath.Dir(candidate)); pErr == nil {
+				ancPath = filepath.Join(canonParent, filepath.Base(candidate))
+			}
+			relLex, lexErr := filepath.Rel(canonWS, ancPath)
+			if lexErr != nil || relLex == ".." || strings.HasPrefix(relLex, ".."+string(filepath.Separator)) || filepath.IsAbs(relLex) {
+				return "", fmt.Errorf("access denied: path %q is outside workspace %q", rawPath, canonWS)
+			}
+			return "", fmt.Errorf("failed to read file %s: %w", rawPath, err)
+		}
+		rel, err := filepath.Rel(canonWS, canonTarget)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return "", fmt.Errorf("access denied: path %q is outside workspace %q", rawPath, canonWS)
+		}
+		safePath, err := g.ResolveModeRead(canonWS, "", rel)
+		if err != nil {
+			return "", fmt.Errorf("access denied for %q: %w", rawPath, err)
+		}
+		return safePath, nil
+	}
+
+	candidate := trimmed
+	if !filepath.IsAbs(candidate) && candidate != "~" && !strings.HasPrefix(candidate, "~/") && !strings.HasPrefix(candidate, `~\`) {
+		absPath, err := filepath.Abs(candidate)
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve path %s: %w", rawPath, err)
+		}
+		candidate = absPath
+	}
+	safePath, err := g.ResolveModeRead("", "", candidate)
+	if err != nil {
+		return "", fmt.Errorf("access denied for %q: %w", rawPath, err)
+	}
+	return safePath, nil
+}
+
 func seoHandler(ctx context.Context, _ *mcp.CallToolRequest, input SEOParams, cfg ...Config) (*mcp.CallToolResult, *SEOResult, error) {
 	c := resolveConfig(cfg...)
 	var doc *goquery.Document
@@ -633,25 +774,7 @@ func seoHandler(ctx context.Context, _ *mcp.CallToolRequest, input SEOParams, cf
 		if reqErr != nil {
 			return nil, nil, fmt.Errorf("failed to create HTTP request: %w", reqErr)
 		}
-		transport := &http.Transport{
-			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-				host, port, splitErr := net.SplitHostPort(addr)
-				if splitErr != nil {
-					return nil, splitErr
-				}
-				ips, lookupErr := net.DefaultResolver.LookupIP(dialCtx, "ip", host)
-				if lookupErr != nil {
-					return nil, lookupErr
-				}
-				for _, ip := range ips {
-					if ipErr := validateIP(ip, c.AllowLoopback); ipErr != nil {
-						return nil, fmt.Errorf("blocked connection to %s (%s): %w", host, ip, ipErr)
-					}
-				}
-				d := net.Dialer{Timeout: 10 * time.Second}
-				return d.DialContext(dialCtx, network, net.JoinHostPort(host, port))
-			},
-		}
+		transport := newSafeHTTPTransport(c.AllowLoopback, net.DefaultResolver)
 		client := &http.Client{
 			Transport: transport,
 			Timeout:   15 * time.Second,
@@ -689,6 +812,11 @@ func seoHandler(ctx context.Context, _ *mcp.CallToolRequest, input SEOParams, cf
 		}
 		doc, err = goquery.NewDocumentFromReader(strings.NewReader(htmlContent))
 	} else if resolvedFilePath != "" {
+		safeFilePath, pathErr := confineSEOPath(input.Path, c.WorkspaceDir)
+		if pathErr != nil {
+			return nil, nil, pathErr
+		}
+		resolvedFilePath = safeFilePath
 		data, readErr := os.ReadFile(resolvedFilePath)
 		if readErr != nil {
 			return nil, nil, fmt.Errorf("failed to read file %s: %w", resolvedFilePath, readErr)

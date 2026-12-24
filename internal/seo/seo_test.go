@@ -273,7 +273,7 @@ func TestSEOHandler_PathInput_RelativeHTML(t *testing.T) {
 func TestSEOHandler_PathInput_NonExistentFile(t *testing.T) {
 	tempDir := t.TempDir()
 	nonExistentPath := filepath.Join(tempDir, "does_not_exist.html")
-	_, _, err := seoHandler(context.Background(), nil, SEOParams{Path: nonExistentPath})
+	_, _, err := seoHandler(context.Background(), nil, SEOParams{Path: nonExistentPath}, Config{WorkspaceDir: tempDir})
 	if err == nil {
 		t.Fatal("Expected error for non-existent file path, got nil")
 	}
@@ -799,4 +799,108 @@ description: %q
 			}
 		}
 	})
+}
+
+func TestSafeDialControlBlocksPrivateAndMetadataIPs(t *testing.T) {
+	ctrl := safeDialControl(false)
+
+	blocked := []string{
+		"127.0.0.1:80",
+		"[::1]:80",
+		"169.254.169.254:80",
+		"10.0.0.1:443",
+		"172.16.0.1:443",
+		"192.168.1.1:443",
+		"100.64.0.1:443",
+		"0.0.0.0:80",
+		"[::ffff:127.0.0.1]:80",
+		"[::ffff:169.254.169.254]:80",
+		"[fe80::1]:80",
+		"[fc00::1]:80",
+		"224.0.0.1:80",
+	}
+	for _, addr := range blocked {
+		if err := ctrl("tcp4", addr, nil); err == nil {
+			t.Errorf("safeDialControl(false) unexpectedly allowed %s", addr)
+		}
+	}
+
+	if err := ctrl("tcp4", "93.184.216.34:443", nil); err != nil {
+		t.Errorf("safeDialControl(false) rejected public IP: %v", err)
+	}
+
+	allowLoopbackCtrl := safeDialControl(true)
+	if err := allowLoopbackCtrl("tcp4", "127.0.0.1:8080", nil); err != nil {
+		t.Errorf("safeDialControl(true) rejected loopback IP: %v", err)
+	}
+	if err := allowLoopbackCtrl("tcp4", "169.254.169.254:80", nil); err == nil {
+		t.Errorf("safeDialControl(true) unexpectedly allowed metadata IP")
+	}
+}
+
+func TestSafeTransportBlocksDialTimeDNSRebindingAndRedirects(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect-meta" {
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("<html><head><title>Internal</title></head><body><h1>Secret</h1></body></html>"))
+	}))
+	defer srv.Close()
+
+	// 1. Direct loopback fetch is blocked when AllowLoopback is false.
+	if _, _, err := seoHandler(context.Background(), nil, SEOParams{URL: srv.URL}, Config{AllowLoopback: false}); err == nil {
+		t.Fatalf("seoHandler unexpectedly fetched loopback server %s with AllowLoopback=false", srv.URL)
+	}
+
+	// 2. DialContext + Control blocks loopback at dial time (simulating DNS rebinding after pre-check).
+	tr := newSafeHTTPTransport(false, nil)
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	if conn, err := tr.DialContext(context.Background(), "tcp", addr); err == nil {
+		_ = conn.Close()
+		t.Fatalf("newSafeHTTPTransport(false).DialContext unexpectedly connected to loopback %s", addr)
+	}
+
+	// 3. Redirect from allowed loopback test server to cloud metadata IP is blocked.
+	if _, _, err := seoHandler(context.Background(), nil, SEOParams{URL: srv.URL + "/redirect-meta"}, Config{AllowLoopback: true}); err == nil {
+		t.Fatalf("seoHandler unexpectedly followed redirect to cloud metadata IP")
+	}
+}
+
+func TestSEOHandlerPathTraversalRejected(t *testing.T) {
+	baseDir := t.TempDir()
+	wsDir := filepath.Join(baseDir, "workspace")
+	outsideDir := filepath.Join(baseDir, "outside")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir wsDir: %v", err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatalf("mkdir outsideDir: %v", err)
+	}
+	secretFile := filepath.Join(outsideDir, "secret.md")
+	if err := os.WriteFile(secretFile, []byte("# Secret\n\nOutside workspace."), 0o644); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+	linkPath := filepath.Join(wsDir, "escape.md")
+	symlinkSupported := os.Symlink(secretFile, linkPath) == nil
+
+	cfg := Config{WorkspaceDir: wsDir}
+	for _, tc := range []struct {
+		name   string
+		path   string
+		needed bool
+	}{
+		{"relative dotdot traversal", filepath.Join("..", "outside", "secret.md"), true},
+		{"absolute path outside workspace", secretFile, true},
+		{"symlink escaping workspace", "escape.md", symlinkSupported},
+	} {
+		if !tc.needed {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := seoHandler(context.Background(), nil, SEOParams{Path: tc.path}, cfg); err == nil {
+				t.Fatalf("seoHandler unexpectedly read %s (%q)", tc.name, tc.path)
+			}
+		})
+	}
 }

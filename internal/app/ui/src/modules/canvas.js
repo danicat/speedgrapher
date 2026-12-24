@@ -52,6 +52,8 @@ import {
   renderBlockWithAmbientSpans,
   autoResizeBlockTextarea,
   hydrateDeferredImages,
+  parseMarkdownImageAt,
+  parseMarkdownLinkAt,
 } from './renderer.js';
 import {
   bindLensSpanHoverEvents,
@@ -363,8 +365,22 @@ export function renderCanvas(options = {}) {
     state.highlightedBlockId = state.activeBlockId || (state.blocks[0]?.id ?? null);
   }
 
+function isOnlyHtmlComments(str) {
+  const s = String(str || '').trim();
+  if (!s) return false;
+  let pos = 0;
+  while (pos < s.length) {
+    if (!s.startsWith('<!--', pos)) return false;
+    const end = s.indexOf('-->', pos + 4);
+    if (end < 0) return false;
+    pos = end + 3;
+    while (pos < s.length && /\s/.test(s[pos])) pos++;
+  }
+  return true;
+}
+
   state.blocks.forEach((block, blockIdx) => {
-    if (isReader && /^(?:<!--[\s\S]*?-->\s*)+$/.test(block.raw.trim())) {
+    if (isReader && isOnlyHtmlComments(block.raw)) {
       return;
     }
     const isEditing = isEditor && state.activeBlockId === block.id;
@@ -848,6 +864,8 @@ function mapVisibleOffsetToRawOffset(raw, blockType, targetVisibleOffset) {
   const len = raw.length;
   let atLineStart = true;
 
+  const limits = { noCloseBracketAfter: Infinity, noCloseParenAfter: Infinity };
+
   while (i < len) {
     if (atLineStart) {
       atLineStart = false;
@@ -869,30 +887,33 @@ function mapVisibleOffsetToRawOffset(raw, blockType, targetVisibleOffset) {
       continue;
     }
 
-    const rest = raw.slice(i);
-
-    const imgMatch = rest.match(/^!\[([^\]]*)\]\((\s*\{\{[\s\S]*?\}\}\s*|(?:[^()\s]|\([^()\s]*\))+)(?:\s+"([^"]*)")?\)/);
-    if (imgMatch) {
-      i += imgMatch[0].length;
-      continue;
-    }
-
-    const linkMatch = rest.match(/^\[((?:`+[^`\n]*`+|[^\[\]\n])+)\]\((\s*\{\{[\s\S]*?\}\}\s*|(?:[^()\s]|\([^()\s]*\))+)(?:\s+"([^"]*)")?\)/);
-    if (linkMatch) {
-      const fullLen = linkMatch[0].length;
-      const label = linkMatch[1];
-      i++;
-      for (let k = 0; k < label.length; k++) {
-        if (visCount >= targetVisibleOffset) return i;
-        if (label[k] !== '`') {
-          visCount++;
-        }
-        i++;
+    if (raw[i] === '!' && raw[i + 1] === '[') {
+      const parsedImg = parseMarkdownImageAt(raw, i, limits);
+      if (parsedImg) {
+        i = parsedImg.endIndex;
+        continue;
       }
-      if (visCount >= targetVisibleOffset) return i;
-      i += fullLen - 1 - label.length;
-      continue;
     }
+
+    if (raw[i] === '[') {
+      const parsedLink = parseMarkdownLinkAt(raw, i, limits);
+      if (parsedLink) {
+        const label = parsedLink.label;
+        i++;
+        for (let k = 0; k < label.length; k++) {
+          if (visCount >= targetVisibleOffset) return i;
+          if (label[k] !== '`') {
+            visCount++;
+          }
+          i++;
+        }
+        if (visCount >= targetVisibleOffset) return i;
+        i = parsedLink.endIndex;
+        continue;
+      }
+    }
+
+    const rest = raw.slice(i);
 
     const codeMatch = rest.match(/^(`+)([^`\n]+)\1/);
     if (codeMatch) {

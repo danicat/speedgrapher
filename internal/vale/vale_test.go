@@ -756,9 +756,14 @@ func TestMaskHugoShortcodesForVale(t *testing.T) {
 }
 
 func TestValeP1Fixes(t *testing.T) {
-	t.Run("VALE-01 Absolute path outside WorkspaceDir is allowed", func(t *testing.T) {
+	t.Run("VALE-01 Absolute path in linked worktree is allowed", func(t *testing.T) {
 		wsDir := t.TempDir()
-		worktreeDir := filepath.Join(t.TempDir(), ".gemini", "antigravity", "worktrees", "proj", "branch")
+		homeBase := t.TempDir()
+		origHome := userHomeDirFunc
+		defer func() { userHomeDirFunc = origHome }()
+		userHomeDirFunc = func() (string, error) { return homeBase, nil }
+
+		worktreeDir := filepath.Join(homeBase, ".gemini", "antigravity", "worktrees", "proj", "branch")
 		if err := os.MkdirAll(worktreeDir, 0o755); err != nil {
 			t.Fatalf("failed to create worktree dir: %v", err)
 		}
@@ -822,5 +827,126 @@ func TestBundledValeIniDisablesPassiveByDefault(t *testing.T) {
 		if !found {
 			t.Errorf("expected rule %s to be present in bundled Vale catalog", id)
 		}
+	}
+}
+
+func TestManageRulesPathTraversalRejected(t *testing.T) {
+	baseDir := t.TempDir()
+	wsDir := filepath.Join(baseDir, "workspace")
+	outsideDir := filepath.Join(baseDir, "outside")
+	fakeHome := filepath.Join(baseDir, "home")
+	for _, d := range []string{wsDir, outsideDir, fakeHome, filepath.Join(wsDir, "styles"), filepath.Join(outsideDir, "styles")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	iniContent := "StylesPath = styles\nMinAlertLevel = suggestion\nVocab = Speedgrapher\n\n[*.md]\nBasedOnStyles = Vale\n"
+	if err := os.WriteFile(filepath.Join(wsDir, ".vale.ini"), []byte(iniContent), 0o644); err != nil {
+		t.Fatalf("write ws .vale.ini: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideDir, ".vale.ini"), []byte(iniContent), 0o644); err != nil {
+		t.Fatalf("write outside .vale.ini: %v", err)
+	}
+	linkPath := filepath.Join(wsDir, "escape-link")
+	symlinkSupported := os.Symlink(outsideDir, linkPath) == nil
+
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	for _, tc := range []struct {
+		name   string
+		cfg    Config
+		path   string
+		needed bool
+	}{
+		{"bound dotdot traversal", Config{WorkspaceDir: wsDir}, filepath.Join("..", "outside"), true},
+		{"bound absolute outside path", Config{WorkspaceDir: wsDir}, outsideDir, true},
+		{"bound symlink escape", Config{WorkspaceDir: wsDir}, "escape-link", symlinkSupported},
+		{"unbound path outside HOME", Config{}, outsideDir, true},
+	} {
+		if !tc.needed {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ManageRules(ValeRuleActionParams{Action: "list", Path: tc.path}, tc.cfg); err == nil {
+				t.Fatalf("ManageRules(list) unexpectedly allowed %s (%q)", tc.name, tc.path)
+			}
+			if _, err := ManageRules(ValeRuleActionParams{Action: "add_vocab", Scope: "local", Path: tc.path, Term: "EvilTerm"}, tc.cfg); err == nil {
+				t.Fatalf("ManageRules(add_vocab) unexpectedly allowed %s (%q)", tc.name, tc.path)
+			}
+		})
+	}
+}
+
+func TestStylesPathTraversalRejected(t *testing.T) {
+	baseDir := t.TempDir()
+	wsDir := filepath.Join(baseDir, "workspace")
+	outsideDir := filepath.Join(baseDir, "outside-styles")
+	for _, d := range []string{wsDir, outsideDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	evilIni := filepath.Join(wsDir, ".vale.ini")
+	if err := os.WriteFile(evilIni, []byte("StylesPath = ../outside-styles\nMinAlertLevel = suggestion\nVocab = Speedgrapher\n"), 0o644); err != nil {
+		t.Fatalf("write evil .vale.ini: %v", err)
+	}
+	if _, err := loadValeConfigState(evilIni); err == nil {
+		t.Fatalf("loadValeConfigState unexpectedly allowed StylesPath escaping .vale.ini directory")
+	}
+	if _, err := resolveConfinedStylesPath(evilIni, outsideDir); err == nil {
+		t.Fatalf("resolveConfinedStylesPath unexpectedly allowed absolute StylesPath outside config directory")
+	}
+}
+
+func TestValeHandlerPathTraversalRejected(t *testing.T) {
+	baseDir := t.TempDir()
+	wsDir := filepath.Join(baseDir, "workspace")
+	outsideDir := filepath.Join(baseDir, "outside")
+	fakeHome := filepath.Join(baseDir, "home")
+	for _, d := range []string{wsDir, outsideDir, fakeHome, filepath.Join(wsDir, "styles")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".vale.ini"), []byte("StylesPath = styles\nMinAlertLevel = suggestion\n"), 0o644); err != nil {
+		t.Fatalf("write .vale.ini: %v", err)
+	}
+	secretFile := filepath.Join(outsideDir, "secret.md")
+	if err := os.WriteFile(secretFile, []byte("Secret content outside workspace.\n"), 0o644); err != nil {
+		t.Fatalf("write secret.md: %v", err)
+	}
+	linkPath := filepath.Join(wsDir, "escape.md")
+	symlinkSupported := os.Symlink(secretFile, linkPath) == nil
+
+	origHome := userHomeDirFunc
+	defer func() { userHomeDirFunc = origHome }()
+	userHomeDirFunc = func() (string, error) { return fakeHome, nil }
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	fakeVale := createFakeValeBinary(t)
+	boundCfg := Config{WorkspaceDir: wsDir, ValeBinPath: fakeVale}
+	unboundCfg := Config{ValeBinPath: fakeVale}
+
+	for _, tc := range []struct {
+		name   string
+		cfg    Config
+		path   string
+		needed bool
+	}{
+		{"bound dotdot traversal", boundCfg, filepath.Join("..", "outside", "secret.md"), true},
+		{"bound absolute outside file", boundCfg, secretFile, true},
+		{"bound symlink escape", boundCfg, "escape.md", symlinkSupported},
+		{"unbound outside HOME", unboundCfg, secretFile, true},
+	} {
+		if !tc.needed {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Analyze(context.Background(), ValeParams{Path: tc.path}, tc.cfg); err == nil {
+				t.Fatalf("vale Analyze unexpectedly allowed %s (%q)", tc.name, tc.path)
+			}
+		})
 	}
 }
