@@ -1121,8 +1121,8 @@ export async function refreshSettingsState() {
       };
     }
     applyTwoTierSettingsFromPayload(stateRes);
-  } catch (err) {
-    showError(err.message);
+  } catch {
+    showError('Could not load Settings right now. Close and reopen Settings to retry.');
   }
   renderSettingsPopover();
   updateHeaderTelemetry();
@@ -1202,7 +1202,6 @@ function applyEffectiveSettingSideEffects(key, val) {
   } else if (key === 'docType' && val) {
     state.docType = val;
     renderSeoAndGeoPopover();
-    syncDocumentToDisk('user', `Set SEO profile to ${val}`);
   } else if (key === 'activeLenses' && Array.isArray(val)) {
     state.activeLenses = new Set(val);
     updateHeaderTelemetry();
@@ -1255,8 +1254,8 @@ export async function saveTwoTierSetting(scope, patch = {}) {
     }
     renderSettingsPopover();
     flashSettingsSaved(targetScope);
-  } catch (err) {
-    showError(err.message);
+  } catch {
+    showError('Could not save that setting. Check disk permissions and try again.');
   }
 }
 
@@ -1277,8 +1276,8 @@ export async function resetTwoTierSettingKey(key) {
     }
     renderSettingsPopover();
     flashSettingsSaved('workspace');
-  } catch (err) {
-    showError(err.message);
+  } catch {
+    showError('Could not reset that workspace setting. Try again or reset all workspace overrides.');
   }
 }
 
@@ -1310,8 +1309,8 @@ export async function resetAllWorkspaceSettings() {
     }
     renderSettingsPopover();
     flashSettingsSaved('workspace');
-  } catch (err) {
-    showError(err.message);
+  } catch {
+    showError('Could not reset workspace settings. Check disk permissions and try again.');
   }
 }
 

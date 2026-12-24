@@ -516,8 +516,8 @@
       </main>
     </div>
 
-    <!-- Zone 4: Unified Bottom Agent Dock (EXCLUSIVE to Main Coding Agent) -->
-    <section id="agent-dock" class="zone-dock hidden" hidden aria-label="Main coding agent dock">
+    <!-- Zone 4: Unified Bottom Agent Dock (Host AI) -->
+    <section id="agent-dock" class="zone-dock hidden" hidden aria-label="Host AI dock">
       <!-- (a) Conditional 24px Attached-State Banner -->
       <div id="dock-attached-banner" class="attached-banner hidden" hidden>
         <div class="attached-banner-left">
@@ -530,18 +530,18 @@
       </div>
 
       <!-- (b) M3 Input Chip Context Tray -->
-      <div id="dock-context-tray" class="context-tray" role="toolbar" aria-label="Staged context for coding agent"></div>
+      <div id="dock-context-tray" class="context-tray" role="toolbar" aria-label="Staged context for Host AI"></div>
 
       <!-- (c) Auto-Growing IME-Safe Composer + Strict 2-Action Split -->
       <div class="dock-composer-row">
         <div class="dock-input-wrap">
-          <textarea id="dock-composer-input" class="dock-composer-input" rows="1" placeholder="Ask agent or add a note…" aria-label="Message or note for main coding agent"></textarea>
+          <textarea id="dock-composer-input" class="dock-composer-input" rows="1" placeholder="Ask Host AI or add a note…" aria-label="Message or note for Host AI"></textarea>
         </div>
         <button id="btn-dock-attach" class="m3-btn m3-btn-tonal dock-action-btn hidden" hidden type="button" data-tip="Attach passively to next chat message" data-kbd="⇧⌘↵" data-axis="top">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 11.2l-8.4 8.4a5.2 5.2 0 0 1-7.4-7.4l8.4-8.4a3.5 3.5 0 0 1 5 5l-8.4 8.4a1.8 1.8 0 0 1-2.5-2.5l7.7-7.7"/></svg>
           <span>Attach</span>
         </button>
-        <button id="btn-dock-send" class="m3-btn m3-btn-primary dock-action-btn hidden" hidden type="button" data-tip="Send immediate turn to coding agent" data-kbd="⌘↵" data-axis="top">
+        <button id="btn-dock-send" class="m3-btn m3-btn-primary dock-action-btn hidden" hidden type="button" data-tip="Send immediate turn to Host AI" data-kbd="⌘↵" data-axis="top">
           <span>Send</span>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>
         </button>

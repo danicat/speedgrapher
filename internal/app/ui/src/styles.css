@@ -217,19 +217,19 @@ html[data-theme-source="user"][data-theme="light"] {
   --ui-accent: #2563eb;
   --ui-on-accent: #ffffff;
   --ui-outline-subtle: #cbd5e1;
-  --ui-outline: #94a3b8;
+  --ui-outline: #64748b;
   --ui-tonal-bg: color-mix(in oklab, #2563eb 14%, #ffffff);
   --ui-tonal-fg: #0f172a;
 }
 
 html[data-theme-source="user"][data-theme="dark"] {
-  --ui-bg: #111318;
-  --ui-surface: #161b22;
-  --ui-surface-container: #0d1117;
-  --ui-surface-high: #21262d;
-  --ui-surface-lowest: color-mix(in oklab, #0d1117 85%, #161b22);
-  --ui-surface-highest: color-mix(in oklab, #161b22 92%, #f0f6fc);
-  --ui-surface-subtle: #0d1117;
+  --ui-bg: #181a20;
+  --ui-surface: #1e222b;
+  --ui-surface-container: #20242e;
+  --ui-surface-high: #282c36;
+  --ui-surface-lowest: color-mix(in oklab, #181a20 85%, #1e222b);
+  --ui-surface-highest: color-mix(in oklab, #1e222b 92%, #f0f6fc);
+  --ui-surface-subtle: #20242e;
   --ui-tooltip-bg: #f8fafc;
   --ui-tooltip-fg: #0f172a;
   --ui-tooltip-border: #cbd5e1;
@@ -241,13 +241,13 @@ html[data-theme-source="user"][data-theme="dark"] {
   --ui-fg: #f0f6fc;
   --ui-fg-secondary: #e6edf3;
   --ui-fg-muted: #9ca3af;
-  --ui-border: #30363d;
-  --ui-border-subtle: #27303f;
+  --ui-border: #383f4c;
+  --ui-border-subtle: #2d3340;
   --ui-accent: #58a6ff;
-  --ui-on-accent: #0d1117;
-  --ui-outline-subtle: #30363d;
-  --ui-outline: #484f58;
-  --ui-tonal-bg: color-mix(in oklab, #58a6ff 16%, #161b22);
+  --ui-on-accent: #181a20;
+  --ui-outline-subtle: #383f4c;
+  --ui-outline: #6e7681;
+  --ui-tonal-bg: color-mix(in oklab, #58a6ff 16%, #1e222b);
   --ui-tonal-fg: #f0f6fc;
 }
 

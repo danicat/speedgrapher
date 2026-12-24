@@ -392,7 +392,7 @@ export async function launchVariantTournamentForBlock(blockId) {
   const getLiveBlock = () => state.blocks.find((b) => b.id === resolvedId);
   const initialBlock = getLiveBlock();
   if (!initialBlock || !initialBlock.raw || !initialBlock.raw.trim()) {
-    showError('Click inside a non-empty paragraph or heading block first to run a 3-Angle Variant Tournament.');
+    showError('Click inside a non-empty paragraph or heading first to generate 3 Angles.');
     return;
   }
   if (initialBlock.busy) return;
@@ -466,10 +466,10 @@ export async function launchVariantTournamentForBlock(blockId) {
       liveBlock.busy = false;
       liveBlock.busyLabel = '';
     }
-    setSyncStatus('idle', 'Tournament Error');
+    setSyncStatus('idle', '3 Angles error');
     renderCanvas();
     if (!err?.isCanceled) {
-      showError(`Variant Tournament failed:\n${err.message}`);
+      showError('Could not generate 3 Angles right now. Check your App AI settings and try again.');
     }
   } finally {
     clearBlockAbortController(resolvedId);
@@ -720,7 +720,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
     const getLiveBlock = () => state.blocks.find((b) => b.id === targetBlockId);
     const initialBlock = getLiveBlock();
     if (!initialBlock) {
-      showError(`Target block ${targetBlockId} not found.`);
+      showError('That paragraph changed before the rewrite could start. Click the paragraph again and retry.');
       return;
     }
 
@@ -919,10 +919,10 @@ export async function sendContextToMainChat(block, instruction = '', quote = '')
   });
 
   try {
-    setSyncStatus('agent', 'Sent to coding agent');
+    setSyncStatus('agent', 'Sent to Host AI');
     await sendMessageToChat(prompt);
-  } catch (err) {
-    showError(`Failed to send to coding agent: ${err.message}`);
+  } catch {
+    showError('Could not send your message to Host AI. Check the host connection and try again.');
   }
 }
 

@@ -1348,17 +1348,17 @@ export function createTournamentCard(block) {
 
   header.querySelector('[data-action="accept-composite"]').addEventListener('click', (e) => {
     e.stopPropagation();
-    recordHistorySnapshot(`Before Variant Tournament on ${block.id}`);
+    recordHistorySnapshot('Before 3 Angles update');
     const chosen = (tourney.compositeRaw || '').trim();
     if (chosen) block.raw = chosen;
     block.diff = null;
     block.tournament = null;
     state.spans = state.spans.filter((s) => s.blockId !== block.id);
     recomputeBlockLineNumbers();
-    recordHistorySnapshot(`Accepted Variant Tournament on ${block.id}`);
+    recordHistorySnapshot('Accepted 3 Angles update');
     updateHeaderTelemetry();
     renderCanvas({ forceReload: true });
-    syncDocumentToDisk('fix', `Accepted Variant Tournament on ${block.id}`, { immediate: true, forceRender: true });
+    syncDocumentToDisk('fix', 'Accepted 3 Angles update', { immediate: true, forceRender: true });
   });
 
   header.querySelector('[data-action="cancel-tourney"]').addEventListener('click', (e) => {
@@ -1384,7 +1384,7 @@ export function applySpanInstantReplacement(span) {
 
   const block = state.blocks.find((b) => b.id === span.blockId);
   if (!block) {
-    showError(`Cannot apply fix (${span.rule}): target block ${span.blockId} not found in memory.`);
+    showError('Could not apply that fix because the paragraph changed. Re-run the audit or edit the text directly.');
     return;
   }
 
@@ -1405,7 +1405,7 @@ export function applySpanInstantReplacement(span) {
       const relocated = locateAlertSpanInBlock(block, null, expectedMatch, null);
       if (!relocated) {
         showError(
-          `Cannot apply fix (${span.rule}): "${expectedMatch}" is no longer at the expected position in this block.`
+          `Could not apply that fix because "${expectedMatch}" already changed. Re-run the audit or edit the text directly.`
         );
         return;
       }

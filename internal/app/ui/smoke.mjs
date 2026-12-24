@@ -252,6 +252,65 @@ if (detected.kind === 'playwright' && detected.executablePath) {
     await page.waitForTimeout(150);
     assert.equal(await page.locator('#canvas-empty').isVisible(), false, 'Clearing Untitled must never bounce back to empty state');
     typingVerified = true;
+
+    // 4. Verify WCAG 2.2 AA contrast under explicit user Light & Dark overrides (data-theme-source="user")
+    const contrastReport = await page.evaluate(() => {
+      const parseRgb = (cssColor) => {
+        const probe = document.createElement('div');
+        probe.style.color = cssColor;
+        document.body.appendChild(probe);
+        const rgb = getComputedStyle(probe).color;
+        probe.remove();
+        const m = rgb.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+        if (!m) throw new Error(`Cannot parse color: ${cssColor} -> ${rgb}`);
+        return [Number(m[1]), Number(m[2]), Number(m[3])];
+      };
+      const relLum = ([r, g, b]) => {
+        const c = [r, g, b].map((v) => {
+          const s = v / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+      };
+      const ratio = (c1, c2) => {
+        const l1 = relLum(parseRgb(c1));
+        const l2 = relLum(parseRgb(c2));
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const results = {};
+      for (const mode of ['light', 'dark']) {
+        document.documentElement.setAttribute('data-theme', mode);
+        document.documentElement.setAttribute('data-theme-source', 'user');
+        const cs = getComputedStyle(document.documentElement);
+        const bg = cs.getPropertyValue('--ui-bg').trim();
+        const surface = cs.getPropertyValue('--ui-surface').trim();
+        const container = cs.getPropertyValue('--ui-surface-container').trim();
+        const text = cs.getPropertyValue('--ui-text').trim();
+        const muted = cs.getPropertyValue('--ui-fg-muted').trim();
+        const outline = cs.getPropertyValue('--ui-outline').trim();
+        results[mode] = {
+          bg,
+          surface,
+          container,
+          outline,
+          textOnBg: Number(ratio(text, bg).toFixed(2)),
+          mutedOnSurface: Number(ratio(muted, surface).toFixed(2)),
+          outlineOnBg: Number(ratio(outline, bg).toFixed(2)),
+          outlineOnSurface: Number(ratio(outline, surface).toFixed(2)),
+          outlineOnContainer: Number(ratio(outline, container).toFixed(2)),
+        };
+      }
+      return results;
+    });
+    for (const mode of ['light', 'dark']) {
+      const r = contrastReport[mode];
+      assert.ok(r.textOnBg >= 4.5, `${mode} user override textOnBg ${r.textOnBg} < 4.5`);
+      assert.ok(r.mutedOnSurface >= 4.5, `${mode} user override mutedOnSurface ${r.mutedOnSurface} < 4.5`);
+      assert.ok(r.outlineOnBg >= 3.0, `${mode} user override outlineOnBg ${r.outlineOnBg} < 3.0`);
+      assert.ok(r.outlineOnSurface >= 3.0, `${mode} user override outlineOnSurface ${r.outlineOnSurface} < 3.0`);
+      assert.ok(r.outlineOnContainer >= 3.0, `${mode} user override outlineOnContainer ${r.outlineOnContainer} < 3.0`);
+    }
+    console.log('User-override WCAG 2.2 AA contrast:', JSON.stringify(contrastReport));
   } finally {
     await browser.close();
     srv.close();
