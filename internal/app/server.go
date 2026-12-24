@@ -332,9 +332,32 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) error {
 		Name:  "open_speedgrapher",
 		Title: "Speedgrapher",
 		Description: "Opens the Speedgrapher side-panel Markdown editor with Gunning Fog readability, AI slop detection, Vale grammar linting, SEO/GEO audit, and inline review comments. " +
-			"Pass the active workspace directory (and optional Markdown file path or bind_token), or call with empty {} to open in unbound Connect Workspace mode.",
+			"Pass the active workspace directory (and optional Markdown file path, mode, lenses, or bind_token), or call with empty {} to open in unbound mode.",
 		Meta: openMeta,
 	}, rt.handleOpenSpeedgrapher)
+
+	modelOnlyMeta := mcp.Meta{"ui": map[string]any{"visibility": []string{"model"}}}
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "speedgrapher_audit",
+		Title:       "Speedgrapher Unified Audit",
+		Description: "Runs all four Speedgrapher analyzers (Fog, Slop, Vale, SEO/GEO) in parallel and returns per-block heatmap health scores and summary pill metrics.",
+		Meta:        modelOnlyMeta,
+	}, rt.handleSpeedgrapherAudit)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "speedgrapher_vale_rules",
+		Title:       "Speedgrapher Vale Rules & Vocabulary",
+		Description: "Lists or updates Vale grammar rules and custom vocabulary terms across global or workspace-local scope (actions: list, set_rule, reset_rule, add_vocab, remove_vocab).",
+		Meta:        modelOnlyMeta,
+	}, rt.handleSpeedgrapherValeRules)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "speedgrapher_review",
+		Title:       "Speedgrapher Review Notes",
+		Description: "Lists, adds, resolves, or deletes inline <!-- review(...) --> margin notes in a Markdown file (actions: list, add, resolve, delete).",
+		Meta:        modelOnlyMeta,
+	}, rt.handleSpeedgrapherReview)
 
 	auth.RegisterAuthTools(server, rt.authStore)
 
@@ -458,9 +481,10 @@ type OpenParams struct {
 	Workspace string `json:"workspace,omitempty" jsonschema:"Optional active workspace or linked Git worktree root directory."`
 	BindToken string `json:"bind_token,omitempty" jsonschema:"Optional single-use bind token from a [Speedgrapher · Connect Workspace] request."`
 	BindError string `json:"bind_error,omitempty" jsonschema:"Optional plain-English rejection reason when replying to a [Speedgrapher · Connect Workspace] request with no active workspace available."`
-	Mode      string `json:"mode,omitempty" jsonschema:"Optional initial studio mode: 'reader', 'editor', 'reviewer', or 'raw'."`
-	DocType   string `json:"doc_type,omitempty" jsonschema:"Optional SEO profile override: 'auto', 'doc', or 'page'."`
-	Keyword   string `json:"keyword,omitempty" jsonschema:"Optional target SEO keyword."`
+	Mode      string   `json:"mode,omitempty" jsonschema:"Optional initial studio mode: 'reader', 'editor', 'reviewer', or 'raw'."`
+	DocType   string   `json:"doc_type,omitempty" jsonschema:"Optional SEO profile override: 'auto', 'doc', or 'page'."`
+	Keyword   string   `json:"keyword,omitempty" jsonschema:"Optional target SEO keyword."`
+	Lenses    []string `json:"lenses,omitempty" jsonschema:"Optional active editorial lenses to display: subset of 'heatmap', 'slop', 'vale', 'fog'."`
 }
 
 // OpenResult is the compact structured result returned by open_speedgrapher.
@@ -473,6 +497,7 @@ type OpenResult struct {
 	Mode           string        `json:"mode,omitempty"`
 	DocType        string        `json:"docType,omitempty"`
 	Keyword        string        `json:"keyword,omitempty"`
+	Lenses         []string      `json:"lenses,omitempty"`
 }
 
 func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolRequest, in OpenParams) (*mcp.CallToolResult, OpenResult, error) {
@@ -487,6 +512,10 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 	mode := firstNonEmpty(strings.ToLower(strings.TrimSpace(in.Mode)), uiState.StudioMode, "reader")
 	docType := firstNonEmpty(strings.ToLower(strings.TrimSpace(in.DocType)), uiState.DocType, "auto")
 	keyword := firstNonEmpty(strings.TrimSpace(in.Keyword), uiState.Keyword)
+	lenses, lensErr := normalizeLenses(in.Lenses)
+	if lensErr != nil {
+		return nil, OpenResult{}, lensErr
+	}
 
 	// Explicit bind rejection: fail the pending bind token immediately so the side pane unlocks.
 	if tok, bindErr := strings.TrimSpace(in.BindToken), strings.TrimSpace(in.BindError); tok != "" && bindErr != "" {
@@ -508,6 +537,12 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 
 	// Unbound cold start ({}): return unbound state without falling back to LastWorkspace or $HOME.
 	if requestedWorkspace == "" && requestedPath == "" {
+		if in.Lenses != nil {
+			uiState.ActiveLenses = lenses
+			if saveErr := rt.store.SaveUIState(uiState); saveErr != nil {
+				rt.logger.Warnf("failed to persist active lenses in open_speedgrapher: %v", saveErr)
+			}
+		}
 		out := OpenResult{
 			NeedsWorkspace: true,
 			Path:           "",
@@ -515,6 +550,7 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 			Mode:           mode,
 			DocType:        docType,
 			Keyword:        keyword,
+			Lenses:         lenses,
 		}
 		return mcpui.TextResult("Speedgrapher opened without an active workspace. Click Connect Workspace in the panel or call open_speedgrapher with a workspace directory or Markdown file path."), out, nil
 	}
@@ -580,8 +616,13 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 		}
 	}
 
-	if in.Mode != "" {
-		uiState.StudioMode = mode
+	if in.Mode != "" || in.Lenses != nil {
+		if in.Mode != "" {
+			uiState.StudioMode = mode
+		}
+		if in.Lenses != nil {
+			uiState.ActiveLenses = lenses
+		}
 		if saveErr := rt.store.SaveUIState(uiState); saveErr != nil {
 			rt.logger.Warnf("failed to persist UI preferences in open_speedgrapher: %v", saveErr)
 		}
@@ -595,6 +636,7 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 		Mode:           mode,
 		DocType:        docType,
 		Keyword:        keyword,
+		Lenses:         lenses,
 	}
 
 	summary := fmt.Sprintf("Opened Speedgrapher side pane for workspace %s. Choose or create a Markdown file in the panel.", workspaceDir)
@@ -1539,6 +1581,13 @@ func (rt *runtimeApp) handleAppAuditText(ctx context.Context, req *mcp.CallToolR
 	}
 
 	auditText := in.Text
+	if canonicalPath != "" && auditText == "" {
+		fileBytes, rErr := os.ReadFile(canonicalPath)
+		if rErr != nil {
+			return nil, AuditTextResult{}, fmt.Errorf("failed to read %q: %w", canonicalPath, rErr)
+		}
+		auditText = string(fileBytes)
+	}
 	if canonicalPath == "" && auditText == "" {
 		auditText = "\n"
 	}

@@ -599,6 +599,15 @@ async function applyToolPayload(payload, options = {}) {
   if (targetMode && !options.skipModeApply) {
     setStudioMode(targetMode, { skipPersist: true });
   }
+  if (Array.isArray(payload.lenses)) {
+    const valid = new Set(['heatmap', 'slop', 'vale', 'fog']);
+    const nextLenses = payload.lenses
+      .map((l) => String(l || '').trim().toLowerCase())
+      .filter((l) => valid.has(l));
+    state.activeLenses = new Set(nextLenses);
+    updateHeaderTelemetry();
+    renderCanvas();
+  }
 
   if (wasUnbound && incomingWs) {
     await loadInitialAppState();
