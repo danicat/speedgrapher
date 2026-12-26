@@ -152,7 +152,11 @@ export function renderAgentDock() {
 
   const reviewCount = getTotalReviewComments();
   const sel = getEffectiveSelection();
-  const fileName = state.filePath ? pathBasename(state.filePath) : 'Unsaved draft';
+  const fileName = state.filePath
+    ? pathBasename(state.filePath)
+    : state.hostFileUri
+      ? state.hostFileName || 'document.md'
+      : 'Unsaved draft';
 
   // Auto-enable Review Notes chip when review count transitions from 0 -> N
   if (reviewCount > 0 && state.dockLastReviewCount === 0) {

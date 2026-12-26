@@ -16,6 +16,7 @@ import { setSyncStatus, state } from './state.js';
 
 export const DEFAULT_API_TIMEOUT_MS = 20_000;
 export const AI_API_TIMEOUT_MS = 35_000;
+export const MAX_HOST_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB ceiling for antigravity-file:// resources
 const MAX_CONCURRENT_TOOL_CALLS = 3; // Stay strictly under the host's 4-call concurrency cap.
 
 let mcpApp = null;
@@ -434,4 +435,100 @@ export async function readServerImageBlobUrl(rawSrc, docPath = '', workspaceDir 
     throw new Error('Empty image payload');
   }
   return res.dataUrl;
+}
+
+export function isAntigravityFileUri(uri) {
+  return typeof uri === 'string' && /^antigravity-file:\/\/[^\s\0]+/i.test(uri.trim());
+}
+
+export function decodeBase64ToBytes(base64Str) {
+  const cleaned = String(base64Str || '').replace(/\s+/g, '');
+  if (!cleaned) return new Uint8Array(0);
+  const binStr = atob(cleaned);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function decodeHostResourceMarkdown(contents, maxBytes = MAX_HOST_FILE_BYTES) {
+  const list = Array.isArray(contents) ? contents : [];
+  const item = list[0];
+  if (!item || typeof item !== 'object') {
+    throw new Error('Could not read this Markdown file from Antigravity. Close and reopen the file to try again.');
+  }
+  if (typeof item.blob === 'string') {
+    let bytes;
+    try {
+      bytes = decodeBase64ToBytes(item.blob);
+    } catch {
+      throw new Error('Could not decode this Markdown file from Antigravity. The resource payload was not valid base64.');
+    }
+    if (bytes.byteLength > maxBytes) {
+      const sizeMb = (bytes.byteLength / (1024 * 1024)).toFixed(1);
+      throw new Error(`This file is ${sizeMb} MB, which exceeds Speedgrapher's 10 MB Markdown viewer limit.`);
+    }
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  }
+  if (typeof item.text === 'string') {
+    const byteLen = new TextEncoder().encode(item.text).byteLength;
+    if (byteLen > maxBytes) {
+      const sizeMb = (byteLen / (1024 * 1024)).toFixed(1);
+      throw new Error(`This file is ${sizeMb} MB, which exceeds Speedgrapher's 10 MB Markdown viewer limit.`);
+    }
+    return item.text;
+  }
+  throw new Error('Antigravity returned an empty Markdown resource. Close and reopen the file to try again.');
+}
+
+export async function readHostFileResource(uri) {
+  if (!mcpApp) {
+    throw new Error('MCP App client is not connected.');
+  }
+  const cleanUri = String(uri || '').trim();
+  if (!isAntigravityFileUri(cleanUri)) {
+    throw new Error('Only opaque antigravity-file:// resources can be opened in the Markdown viewer.');
+  }
+  let res;
+  try {
+    if (typeof mcpApp.readServerResource === 'function') {
+      res = await mcpApp.readServerResource({ uri: cleanUri });
+    } else {
+      res = await mcpApp.request(
+        { method: 'resources/read', params: { uri: cleanUri } },
+        passthroughSchema
+      );
+    }
+  } catch (err) {
+    throw new Error(`Could not read this Markdown file from Antigravity: ${err?.message || 'Unknown error'}`);
+  }
+  return decodeHostResourceMarkdown(res?.contents, MAX_HOST_FILE_BYTES);
+}
+
+export async function writeHostFileResource(uri, text) {
+  if (!mcpApp) {
+    throw new Error('MCP App client is not connected.');
+  }
+  const cleanUri = String(uri || '').trim();
+  if (!isAntigravityFileUri(cleanUri)) {
+    throw new Error('Only opaque antigravity-file:// resources can be saved through the host viewer.');
+  }
+  const content = String(text ?? '');
+  const byteLen = new TextEncoder().encode(content).byteLength;
+  if (byteLen > MAX_HOST_FILE_BYTES) {
+    const sizeMb = (byteLen / (1024 * 1024)).toFixed(1);
+    throw new Error(`Cannot save: this document is ${sizeMb} MB, which exceeds the 10 MB limit.`);
+  }
+  const res = await mcpApp.request(
+    {
+      method: 'com.google.antigravity/resources/write',
+      params: { uri: cleanUri, text: content },
+    },
+    passthroughSchema
+  );
+  if (res?.isError) {
+    throw new Error('Antigravity declined saving changes to this file.');
+  }
+  return res;
 }

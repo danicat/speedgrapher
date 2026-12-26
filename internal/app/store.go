@@ -138,16 +138,17 @@ func defaultUIState() UIState {
 
 func defaultSettingsMap() map[string]any {
 	return map[string]any{
-		"themeMode":         "",
-		"studioMode":        "editor",
-		"toolbarLayout":     "wrap",
-		"docType":           "auto",
-		"keyword":           "",
-		"activeLenses":      []any{"heatmap", "slop", "vale"},
-		"includeLineRanges": true,
-		"modelOverride":     "",
-		"thinkingLevel":     "",
-		"valeScope":         "local",
+		"themeMode":          "",
+		"studioMode":         "editor",
+		"toolbarLayout":      "wrap",
+		"docType":            "auto",
+		"keyword":            "",
+		"activeLenses":       []any{"heatmap", "slop", "vale"},
+		"includeLineRanges":  true,
+		"modelOverride":      "",
+		"thinkingLevel":      "",
+		"valeScope":          "local",
+		"markdownFileViewer": false,
 	}
 }
 

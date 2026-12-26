@@ -65,6 +65,7 @@ import {
 import {
   setMcpAppInstance,
   callMcpTool,
+  isAntigravityFileUri,
   sendMessageToChat,
   requestHostDisplayMode,
 } from './modules/api.js';
@@ -141,6 +142,7 @@ import {
   navigateBackDocument,
   navigateForwardDocument,
   openDocument,
+  openHostFileResource,
   scheduleDebouncedSync,
   syncDocumentToDisk,
   pollDiskNow,
@@ -268,6 +270,15 @@ function handleHostContextChange(ctx) {
   if (Array.isArray(ctx.availableDisplayModes)) {
     state.availableDisplayModes = ctx.availableDisplayModes;
   }
+  const canHostResourceWrite = Boolean(ctx['com.google.antigravity/resources']?.write);
+  if (canHostResourceWrite !== state.hostContextResourceWrite) {
+    state.hostContextResourceWrite = canHostResourceWrite;
+    if (state.hostFileUri) {
+      state.hostFileWritable = canHostResourceWrite;
+      updateFilePickerLabel();
+      setStudioMode(state.hostFileWritable ? state.studioMode : 'reader', { skipPersist: true });
+    }
+  }
   syncDisplayModeButton();
 
   const detectedHostTheme =
@@ -286,6 +297,13 @@ function handleHostContextChange(ctx) {
 
 function renderToolInputLoading(payload) {
   if (!payload || typeof payload !== 'object') return;
+  if (payload.file && typeof payload.file === 'object' && typeof payload.file.resourceUri === 'string') {
+    const fileName = String(payload.file.name || '').trim() || 'document.md';
+    setSyncStatus('syncing', `Opening ${fileName}…`);
+    const labelEl = document.getElementById('active-file-label');
+    if (labelEl) labelEl.textContent = fileName;
+    return;
+  }
   const targetPath = String(payload.path || payload.file || '').trim();
   const baseName = targetPath ? targetPath.split(/[\\/]/).pop() : '';
   setSyncStatus('syncing', baseName ? `Opening ${baseName}…` : 'Opening…');
@@ -390,7 +408,13 @@ function mountZone1FileActionsAndPicker() {
       onOpen: () => toggleFileBrowserPopover(true),
       onSave: () => {
         flushPendingHistorySnapshot('Saved');
-        if (!state.filePath) {
+        if (state.hostFileUri) {
+          if (!state.hostFileWritable) {
+            showStudioToast('This file is read-only.');
+            return;
+          }
+          syncDocumentToDisk('user', 'Saved');
+        } else if (!state.filePath) {
           openSaveDraftPrompt();
         } else {
           syncDocumentToDisk('user', 'Saved');
@@ -613,7 +637,19 @@ async function applyToolPayload(payload, options = {}) {
     await loadInitialAppState();
   }
 
-  const targetPath = String(payload.path || payload.file || '').trim();
+  if (
+    payload.file &&
+    typeof payload.file === 'object' &&
+    typeof payload.file.resourceUri === 'string' &&
+    isAntigravityFileUri(payload.file.resourceUri)
+  ) {
+    await openHostFileResource(payload.file, {
+      targetMode: targetMode || 'reader',
+    });
+    return;
+  }
+
+  const targetPath = String(payload.path || (typeof payload.file === 'string' ? payload.file : '') || '').trim();
   if (targetPath && targetPath !== state.filePath) {
     await openDocument(targetPath, {
       targetMode: targetMode || undefined,
@@ -846,8 +882,15 @@ function initStudioEvents() {
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
+        e.stopPropagation();
         flushPendingHistorySnapshot('Saved Raw Markdown');
-        if (!state.filePath) {
+        if (state.hostFileUri) {
+          if (!state.hostFileWritable) {
+            showStudioToast('This file is read-only.');
+            return;
+          }
+          syncDocumentToDisk('user', 'Saved Raw Markdown');
+        } else if (!state.filePath) {
           openSaveDraftPrompt();
         } else {
           syncDocumentToDisk('user', 'Saved Raw Markdown');
@@ -867,7 +910,13 @@ function initStudioEvents() {
   document.getElementById('btn-save-file')?.addEventListener('click', (e) => {
     e.stopPropagation();
     flushPendingHistorySnapshot('Saved');
-    if (!state.filePath) {
+    if (state.hostFileUri) {
+      if (!state.hostFileWritable) {
+        showStudioToast('This file is read-only.');
+        return;
+      }
+      syncDocumentToDisk('user', 'Saved');
+    } else if (!state.filePath) {
       openSaveDraftPrompt();
     } else {
       syncDocumentToDisk('user', 'Saved');
@@ -1091,7 +1140,13 @@ function initStudioEvents() {
     } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
       flushPendingHistorySnapshot('Saved');
-      if (!state.filePath) {
+      if (state.hostFileUri) {
+        if (!state.hostFileWritable) {
+          showStudioToast('This file is read-only.');
+          return;
+        }
+        syncDocumentToDisk('user', 'Saved');
+      } else if (!state.filePath) {
         openSaveDraftPrompt();
       } else {
         syncDocumentToDisk('user', 'Saved');
@@ -1210,6 +1265,12 @@ async function bootstrap() {
   }
 
   applyCapabilitiesSafe(app);
+  if (typeof app.getHostContext === 'function') {
+    const initialCtx = app.getHostContext();
+    if (initialCtx) {
+      handleHostContextChange(initialCtx);
+    }
+  }
 
   await loadInitialAppState();
 }

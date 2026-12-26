@@ -52,6 +52,8 @@ const (
 	AppResourceMIME = mcpui.AppResourceMIME
 	// ImageResourceURITemplate is the MCP ResourceTemplate serving local Markdown images as binary blobs.
 	ImageResourceURITemplate = "speedgrapher://image{?path,doc,ws}"
+	// ViewMarkdownFileToolName is the opt-in file-viewer entrypoint tool name.
+	ViewMarkdownFileToolName = "view_markdown_file"
 
 	maxInlineDataURLCap = 512 * 1024 // 512 KiB threshold for inline dataUrl fallback
 )
@@ -72,18 +74,21 @@ type Config struct {
 }
 
 type runtimeApp struct {
-	cfg         Config
-	store       *Store
-	settings    *settings.Store
-	scratch     *scratch.Store
-	drafts      *drafts.Store
-	authStore   *auth.Store
-	provider    *gemini.Provider
-	logger      *Logger
-	ai          *AIClient
-	bind        *bind.Store[boundWorkspace]
-	fileLocksMu sync.Mutex
-	fileLocks   map[string]*sync.Mutex
+	server           *mcp.Server
+	cfg              Config
+	store            *Store
+	settings         *settings.Store
+	scratch          *scratch.Store
+	drafts           *drafts.Store
+	authStore        *auth.Store
+	provider         *gemini.Provider
+	logger           *Logger
+	ai               *AIClient
+	bind             *bind.Store[boundWorkspace]
+	fileLocksMu      sync.Mutex
+	fileLocks        map[string]*sync.Mutex
+	viewerMu         sync.Mutex
+	viewerRegistered bool
 }
 
 func (rt *runtimeApp) lockFile(canonicalPath string) func() {
@@ -191,6 +196,7 @@ func Register(server *mcp.Server, cfg Config) error {
 		return err
 	}
 	rt := &runtimeApp{
+		server:    server,
 		cfg:       cfg,
 		store:     store,
 		settings:  settingsStore,
@@ -499,6 +505,153 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) error {
 		Description: "App-only tool: verifies that a specific Gemini model identifier is live and accessible with current credentials.",
 	}, rt.handleAppTestModel)
 
+	if err := rt.syncMarkdownFileViewerFromSettings(""); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// ViewMarkdownFileRef is the opaque host file descriptor passed by Antigravity for type="file" entrypoints.
+type ViewMarkdownFileRef struct {
+	Name        string `json:"name,omitempty" jsonschema:"Display filename of the Markdown file."`
+	ResourceURI string `json:"resourceUri" jsonschema:"Opaque antigravity-file:// resource URI provided by the host."`
+}
+
+// ViewMarkdownFileParams specifies inputs for view_markdown_file.
+type ViewMarkdownFileParams struct {
+	File ViewMarkdownFileRef `json:"file" jsonschema:"Opaque host file reference to open in Speedgrapher."`
+}
+
+// ViewMarkdownFileResult is the compact structured result returned by view_markdown_file.
+type ViewMarkdownFileResult struct {
+	File ViewMarkdownFileRef `json:"file"`
+	Mode string              `json:"mode"`
+}
+
+func validateAntigravityFileURI(raw string) (string, string, error) {
+	uri := strings.TrimSpace(raw)
+	if uri == "" {
+		return "", "", fmt.Errorf("missing required file.resourceUri")
+	}
+	if strings.ContainsRune(uri, '\x00') {
+		return "", "", fmt.Errorf("invalid file.resourceUri: null byte detected")
+	}
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid file.resourceUri %q: %w", uri, err)
+	}
+	if !strings.EqualFold(parsed.Scheme, "antigravity-file") {
+		return "", "", fmt.Errorf("view_markdown_file only accepts opaque antigravity-file:// resource URIs (got scheme %q)", parsed.Scheme)
+	}
+	if strings.TrimSpace(parsed.Host) == "" && strings.TrimSpace(parsed.Path) == "" {
+		return "", "", fmt.Errorf("invalid file.resourceUri %q: missing resource identifier", uri)
+	}
+	fallbackName := "document.md"
+	if p := strings.Trim(parsed.Path, "/"); p != "" {
+		if idx := strings.LastIndex(p, "/"); idx >= 0 {
+			p = p[idx+1:]
+		}
+		if decoded, dErr := url.PathUnescape(p); dErr == nil && strings.TrimSpace(decoded) != "" {
+			fallbackName = strings.TrimSpace(decoded)
+		} else if strings.TrimSpace(p) != "" {
+			fallbackName = strings.TrimSpace(p)
+		}
+	}
+	return uri, fallbackName, nil
+}
+
+func (rt *runtimeApp) handleViewMarkdownFile(_ context.Context, _ *mcp.CallToolRequest, in ViewMarkdownFileParams) (*mcp.CallToolResult, ViewMarkdownFileResult, error) {
+	uri, fallbackName, err := validateAntigravityFileURI(in.File.ResourceURI)
+	if err != nil {
+		return nil, ViewMarkdownFileResult{}, err
+	}
+	name := strings.TrimSpace(in.File.Name)
+	if name == "" {
+		name = fallbackName
+	}
+	out := ViewMarkdownFileResult{
+		File: ViewMarkdownFileRef{
+			Name:        name,
+			ResourceURI: uri,
+		},
+		Mode: "reader",
+	}
+	return mcpui.TextResult(fmt.Sprintf("Opened %s in Speedgrapher Markdown Viewer.", name)), out, nil
+}
+
+func boolSettingFromMap(m map[string]any, key string) bool {
+	if m == nil {
+		return false
+	}
+	v, ok := m[key]
+	if !ok {
+		return false
+	}
+	b, ok := v.(bool)
+	return ok && b
+}
+
+func (rt *runtimeApp) syncMarkdownFileViewerFromSettings(workspaceDir string) error {
+	if rt.settings == nil {
+		return nil
+	}
+	snap, err := rt.settings.Load(workspaceDir)
+	if err != nil {
+		rt.logger.Warnf("failed to load settings for markdownFileViewer sync: %v", err)
+		return nil
+	}
+	return rt.syncMarkdownFileViewerFromSnapshot(snap)
+}
+
+func (rt *runtimeApp) syncMarkdownFileViewerFromSnapshot(snap *settings.Snapshot) error {
+	if snap == nil {
+		return nil
+	}
+	enabled := boolSettingFromMap(snap.Effective, "markdownFileViewer")
+	return rt.syncMarkdownFileViewerTool(enabled)
+}
+
+func (rt *runtimeApp) syncMarkdownFileViewerTool(enabled bool) error {
+	if rt.server == nil {
+		return nil
+	}
+	rt.viewerMu.Lock()
+	defer rt.viewerMu.Unlock()
+
+	if enabled {
+		if rt.viewerRegistered {
+			return nil
+		}
+		viewerMeta, err := mcpui.ToolMeta(mcpui.ToolMetaOptions{
+			ResourceURI: AppResourceURI,
+			Visibility:  []string{"model", "app"},
+			Entrypoints: []mcpui.Entrypoint{
+				{
+					Type:       "file",
+					Title:      "Speedgrapher Markdown Viewer",
+					Extensions: []string{".md", ".markdown"},
+				},
+			},
+		})
+		if err != nil {
+			return err
+		}
+		mcp.AddTool(rt.server, &mcp.Tool{
+			Name:        ViewMarkdownFileToolName,
+			Title:       "Speedgrapher Markdown Viewer",
+			Description: "Opens a Markdown (.md or .markdown) file in Speedgrapher via Antigravity's opaque antigravity-file:// file viewer.",
+			Meta:        viewerMeta,
+		}, rt.handleViewMarkdownFile)
+		rt.viewerRegistered = true
+		return nil
+	}
+
+	if !rt.viewerRegistered {
+		return nil
+	}
+	rt.server.RemoveTools(ViewMarkdownFileToolName)
+	rt.viewerRegistered = false
 	return nil
 }
 
@@ -1084,6 +1237,10 @@ func (rt *runtimeApp) handleAppSaveSettings(_ context.Context, _ *mcp.CallToolRe
 			if err != nil {
 				rt.logger.Warnf("app_save_settings reload settings error: %v", err)
 			}
+		}
+		if err := rt.syncMarkdownFileViewerFromSnapshot(settingsSnap); err != nil {
+			rt.logger.Errorf("app_save_settings markdownFileViewer sync error: %v", err)
+			return nil, SaveAppSettingsResult{}, err
 		}
 	}
 

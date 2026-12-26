@@ -95,7 +95,9 @@ import { ICONS } from './icons.js';
 
 export function setStudioMode(mode, options = {}) {
   const validModes = ['reader', 'editor', 'reviewer', 'raw'];
-  const next = validModes.includes(mode) ? mode : 'reader';
+  const isReadOnlyHostFile = Boolean(state.hostFileUri) && !state.hostFileWritable;
+  const requested = validModes.includes(mode) ? mode : 'reader';
+  const next = isReadOnlyHostFile ? 'reader' : requested;
   const prev = state.studioMode;
 
   if (prev === 'raw' && next !== 'raw') {
@@ -123,6 +125,7 @@ export function setStudioMode(mode, options = {}) {
   const shell = document.querySelector('.studio-shell');
   if (shell) {
     shell.setAttribute('data-studio-mode', next);
+    shell.toggleAttribute('data-host-readonly', isReadOnlyHostFile);
   }
 
   for (const m of validModes) {
@@ -130,6 +133,7 @@ export function setStudioMode(mode, options = {}) {
     if (btn) {
       btn.classList.toggle('active', next === m);
       btn.setAttribute('aria-pressed', next === m ? 'true' : 'false');
+      btn.disabled = isReadOnlyHostFile && m !== 'reader';
     }
   }
 

@@ -1039,6 +1039,7 @@ function normalizeTwoTierPrefs(raw) {
   else if (typeof raw.modelOverride === 'string') out.model = raw.modelOverride;
   if (typeof raw.thinkingLevel === 'string' && raw.thinkingLevel) out.thinkingLevel = raw.thinkingLevel.toUpperCase();
   if (typeof raw.valeScope === 'string' && raw.valeScope) out.valeScope = raw.valeScope;
+  if (typeof raw.markdownFileViewer === 'boolean') out.markdownFileViewer = raw.markdownFileViewer;
   return out;
 }
 
@@ -1333,6 +1334,7 @@ export function renderSettingsPopover() {
     ? getScopedSettingValue(snap, scope, 'activeLenses')
     : ['heatmap', 'slop', 'vale'];
   const valIncludeLines = getScopedSettingValue(snap, scope, 'includeLineRanges') !== false;
+  const valMarkdownFileViewer = Boolean(snap.global?.markdownFileViewer ?? snap.effective?.markdownFileViewer ?? false);
   const valModel = String(getScopedSettingValue(snap, scope, 'model') || '');
   const valThinking = String(getScopedSettingValue(snap, scope, 'thinkingLevel') || 'LOW').toUpperCase();
   const valValeScope = getScopedSettingValue(snap, scope, 'valeScope') === 'global' ? 'global' : 'local';
@@ -1506,6 +1508,25 @@ export function renderSettingsPopover() {
   });
   lineCheckWrap.appendChild(lineChk);
   section.appendChild(makeRow('Include Line Ranges in Host AI', 'includeLineRanges', lineCheckWrap));
+
+  // 5b. Opt-in Antigravity Markdown File Viewer (global MCP entrypoint toggle)
+  const viewerCheckWrap = document.createElement('label');
+  viewerCheckWrap.className = 'sg-settings-checkbox-wrap';
+  const viewerChk = document.createElement('input');
+  viewerChk.id = 'settings-markdown-file-viewer';
+  viewerChk.type = 'checkbox';
+  viewerChk.checked = valMarkdownFileViewer;
+  viewerChk.setAttribute('aria-label', 'Use Speedgrapher as Markdown file viewer in Antigravity');
+  viewerChk.addEventListener('change', () => {
+    saveTwoTierSetting('global', { markdownFileViewer: Boolean(viewerChk.checked) });
+  });
+  viewerCheckWrap.appendChild(viewerChk);
+  const viewerRow = makeRow('Markdown File Viewer (.md)', 'markdownFileViewer', viewerCheckWrap);
+  const viewerHint = document.createElement('div');
+  viewerHint.className = 'sg-settings-hint';
+  viewerHint.textContent = 'Opt in to open .md and .markdown files in Speedgrapher via Antigravity (off by default).';
+  viewerRow.appendChild(viewerHint);
+  section.appendChild(viewerRow);
 
   // 6. Shared App AI Model Picker (quick presets + open custom model ID + Save + zero-fallback Test)
   const defaultModelId = s.defaultModel || 'gemini-4-hydrogen';

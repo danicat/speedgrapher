@@ -29,7 +29,15 @@ import {
   showStudioToast,
   hasMessageCapability,
 } from './state.js';
-import { callMcpTool, openExternalLink, openWorkspaceFileInHost, validateLocalHostOpenPath } from './api.js';
+import {
+  callMcpTool,
+  isAntigravityFileUri,
+  openExternalLink,
+  openWorkspaceFileInHost,
+  readHostFileResource,
+  validateLocalHostOpenPath,
+  writeHostFileResource,
+} from './api.js';
 import { destroyWysiwygEditor, flushWysiwygToBlocks, refreshWysiwygOverlays } from './editor.js';
 import {
   parseDocumentIntoBlocks,
@@ -101,10 +109,15 @@ export function updateFilePickerLabel() {
   const labelEl = document.getElementById('active-file-label');
   const closeBtn = document.getElementById('btn-close-file');
   const hasDoc = Boolean(state.hasOpenDocument);
-  const isUnsavedDraft = hasDoc && !state.filePath;
+  const isHostFile = Boolean(state.hostFileUri);
+  const isHostReadOnly = isHostFile && !state.hostFileWritable;
+  const isUnsavedDraft = hasDoc && !state.filePath && !isHostFile;
 
   if (labelEl) {
-    if (state.filePath) {
+    if (isHostFile) {
+      const displayName = state.hostFileName || 'document.md';
+      labelEl.textContent = isHostReadOnly ? `${displayName} (Read-only)` : displayName;
+    } else if (state.filePath) {
       labelEl.textContent = pathBasename(state.filePath);
     } else if (isUnsavedDraft) {
       labelEl.textContent = 'Untitled';
@@ -117,22 +130,31 @@ export function updateFilePickerLabel() {
     filePill.classList.toggle('is-unsaved-draft', isUnsavedDraft);
     setElementTooltip(
       filePill,
-      state.filePath
-        ? state.filePath
-        : isUnsavedDraft
-          ? 'Untitled (unsaved draft)'
-          : 'Switch or open Markdown file',
+      isHostFile
+        ? isHostReadOnly
+          ? `${state.hostFileName || 'Markdown file'} (Read-only Antigravity file)`
+          : `${state.hostFileName || 'Markdown file'} (Antigravity file)`
+        : state.filePath
+          ? state.filePath
+          : isUnsavedDraft
+            ? 'Untitled (unsaved draft)'
+            : 'Switch or open Markdown file',
       '⌘O',
       'bottom'
     );
   }
 
+  const saveDisabled = !hasDoc || isHostReadOnly;
   if (saveBtn) {
-    saveBtn.disabled = !hasDoc;
+    saveBtn.disabled = saveDisabled;
     saveBtn.classList.toggle('is-unsaved-draft', isUnsavedDraft);
   }
 
-  zone1FileActionsHandle?.setDisabled({ save: !hasDoc });
+  zone1FileActionsHandle?.setDisabled({ save: saveDisabled });
+  const zone1SaveBtn = document.querySelector('#zone1-file-actions-slot .kit-file-actions button:nth-of-type(3)');
+  if (zone1SaveBtn) {
+    zone1SaveBtn.hidden = isHostReadOnly;
+  }
   filePickerDialogHandle?.setWorkspaceBound(
     Boolean(state.workspacePath),
     state.worktree?.repo || (state.workspacePath ? pathBasename(state.workspacePath) : undefined)
@@ -166,6 +188,9 @@ export function startNewFile() {
   clearError();
   state.hasOpenDocument = true;
   state.filePath = '';
+  state.hostFileUri = '';
+  state.hostFileName = '';
+  state.hostFileWritable = false;
   state.activeDraftId = '';
   state.scratchSessionId = '';
   state.scratchResourceUri = '';
@@ -512,6 +537,9 @@ export function closeCurrentDocument() {
   destroyWysiwygEditor();
   state.hasOpenDocument = false;
   state.filePath = '';
+  state.hostFileUri = '';
+  state.hostFileName = '';
+  state.hostFileWritable = false;
   state.scratchSessionId = '';
   state.scratchResourceUri = '';
   state.mtimeMs = 0;
@@ -721,6 +749,9 @@ export function handleMarkdownLinkClick(e, linkEl) {
 function applyOpenedDocumentResponse(res, options = {}) {
   state.hasOpenDocument = true;
   state.filePath = res.path || '';
+  state.hostFileUri = '';
+  state.hostFileName = '';
+  state.hostFileWritable = false;
   state.scratchSessionId = '';
   state.scratchResourceUri = '';
   state.mtimeMs = res.mtimeMs || 0;
@@ -821,9 +852,105 @@ export async function openDocument(targetPath, options = {}) {
   }
 }
 
+export async function openHostFileResource(fileRef, options = {}) {
+  const uri = String(fileRef?.resourceUri || '').trim();
+  const name = String(fileRef?.name || '').trim() || 'document.md';
+  if (!isAntigravityFileUri(uri)) {
+    showError('Could not open this file: expected an opaque antigravity-file:// resource URI.');
+    setSyncStatus('idle', 'Error');
+    return false;
+  }
+  stopLiveDiskPolling();
+  if (runtime.syncDebounceTimer) {
+    clearTimeout(runtime.syncDebounceTimer);
+    runtime.syncDebounceTimer = null;
+  }
+  if (runtime.draftSaveDebounceTimer) {
+    clearTimeout(runtime.draftSaveDebounceTimer);
+    runtime.draftSaveDebounceTimer = null;
+  }
+  try {
+    clearError();
+    setSyncStatus('saving', `Opening ${name}…`);
+    const markdown = await readHostFileResource(uri);
+    const normalized = markdown.replace(/\r\n/g, '\n');
+
+    state.hasOpenDocument = true;
+    state.filePath = '';
+    state.hostFileUri = uri;
+    state.hostFileName = name;
+    state.hostFileWritable = Boolean(state.hostContextResourceWrite);
+    state.activeDraftId = '';
+    state.scratchSessionId = '';
+    state.scratchResourceUri = '';
+    state.mtimeMs = 0;
+    state.fileSize = new TextEncoder().encode(normalized).byteLength;
+    state.lastDiskContent = normalized;
+
+    state.blocks = parseDocumentIntoBlocks(normalized);
+    recomputeBlockLineNumbers();
+    state.activeBlockId = null;
+    state.activeCommentBlockId = null;
+    state.audit = null;
+    state.spans = [];
+    state.metrics = {
+      fog: null,
+      slop: null,
+      vale: null,
+      seo: null,
+      geo: null,
+      words: countWordsInText(normalized),
+      blockHealth: {},
+    };
+
+    resetHistoryForDocument(normalized, `Opened ${name}`);
+    updateFilePickerLabel();
+    updateDocNavButtons();
+
+    const requestedMode = options.targetMode || 'reader';
+    const nextMode = state.hostFileWritable ? requestedMode : 'reader';
+    setStudioMode(nextMode, { skipPersist: true });
+    setSyncStatus('synced', state.hostFileWritable ? 'Loaded' : 'Read-only');
+    updateHeaderTelemetry();
+    renderCanvas({ forceReload: true, preserveSelection: false });
+
+    const canvasScroll = document.getElementById('canvas-scroll');
+    if (canvasScroll) canvasScroll.scrollTop = 0;
+
+    // Run in-memory audit only (never touches host disk with antigravity-file:// URI).
+    try {
+      const auditRes = await callMcpTool('app_audit_text', {
+        text: normalized,
+        docType: state.docType,
+        keyword: state.keyword,
+        workspace: state.workspacePath || '',
+      });
+      if (state.hostFileUri === uri && auditRes) {
+        state.audit = auditRes.audit;
+        state.metrics = auditRes.metrics || state.metrics;
+        recomputeBlockLineNumbers();
+        state.spans = buildAmbientSpansFromAudit(auditRes.audit);
+        updateHeaderTelemetry();
+        renderCanvas({ forceReload: true, preserveSelection: false });
+      }
+    } catch {
+      // Non-fatal: rendered Markdown stays visible even if offline audit fails.
+    }
+    return true;
+  } catch (err) {
+    setSyncStatus('idle', 'Error');
+    updateFilePickerLabel();
+    showError(err?.message || `Could not read "${name}" from Antigravity.`);
+    return false;
+  }
+}
+
 export function scheduleDebouncedSync(source = 'user', label = 'Edited prose') {
-  setSyncStatus('saving', state.filePath ? 'Unsaved edits…' : 'Auditing draft…');
-  if (!state.filePath && state.hasOpenDocument) {
+  if (state.hostFileUri && !state.hostFileWritable) {
+    return;
+  }
+  setSyncStatus('saving', state.filePath || state.hostFileUri ? 'Unsaved edits…' : 'Auditing draft…');
+  if (!state.filePath && !state.hostFileUri && state.hasOpenDocument) {
     scheduleDebouncedDraftSave();
   }
   if (runtime.syncDebounceTimer) clearTimeout(runtime.syncDebounceTimer);
@@ -834,7 +961,8 @@ export function scheduleDebouncedSync(source = 'user', label = 'Edited prose') {
 }
 
 export async function syncDocumentToDisk(source = 'user', label = 'Edited prose', options = {}) {
-  if (!state.hasOpenDocument && !state.filePath) return;
+  if (!state.hasOpenDocument && !state.filePath && !state.hostFileUri) return;
+  if (state.hostFileUri && !state.hostFileWritable) return;
   if (runtime.syncDebounceTimer) {
     clearTimeout(runtime.syncDebounceTimer);
     runtime.syncDebounceTimer = null;
@@ -844,13 +972,45 @@ export async function syncDocumentToDisk(source = 'user', label = 'Edited prose'
     return;
   }
   runtime.isSyncing = true;
-  setSyncStatus('saving', state.filePath ? 'Syncing…' : 'Auditing…');
+  setSyncStatus('saving', state.filePath || state.hostFileUri ? 'Syncing…' : 'Auditing…');
   try {
     if (state.studioMode === 'editor') {
       flushWysiwygToBlocks();
     }
     recomputeBlockLineNumbers();
     const markdown = serializeBlocksToMarkdown(state.blocks);
+
+    if (state.hostFileUri) {
+      await writeHostFileResource(state.hostFileUri, markdown);
+      state.lastDiskContent = markdown;
+      state.fileSize = new TextEncoder().encode(markdown).byteLength;
+      try {
+        const res = await callMcpTool('app_audit_text', {
+          text: markdown,
+          docType: state.docType,
+          keyword: state.keyword,
+          workspace: state.workspacePath || '',
+        });
+        if (!runtime.pendingSyncRequest && res) {
+          state.audit = res.audit;
+          state.metrics = res.metrics || state.metrics;
+          recomputeBlockLineNumbers();
+          state.spans = buildAmbientSpansFromAudit(res.audit);
+        }
+      } catch {
+        // Non-fatal: save already succeeded via host resource write.
+      }
+      if (!runtime.pendingSyncRequest) {
+        setSyncStatus('synced', 'Saved & Audited');
+        updateHeaderTelemetry();
+        if (state.studioMode === 'editor') {
+          refreshWysiwygOverlays();
+        } else if (!state.activeBlockId) {
+          renderCanvas();
+        }
+      }
+      return;
+    }
 
     if (!state.filePath) {
       const res = await callMcpTool('app_audit_text', {
@@ -935,6 +1095,7 @@ export async function syncDocumentToDisk(source = 'user', label = 'Edited prose'
 
 export async function pollDiskNow() {
   if (
+    state.hostFileUri ||
     !state.filePath ||
     state.activeBlockId ||
     runtime.isSyncing ||
@@ -1034,14 +1195,14 @@ export async function flushPendingSyncAndStopPolling() {
   if (runtime.draftSaveDebounceTimer) {
     clearTimeout(runtime.draftSaveDebounceTimer);
     runtime.draftSaveDebounceTimer = null;
-    if (!state.filePath && state.hasOpenDocument) {
+    if (!state.filePath && !state.hostFileUri && state.hasOpenDocument) {
       await saveDraftNow().catch(() => {});
     }
   }
   if (runtime.syncDebounceTimer) {
     clearTimeout(runtime.syncDebounceTimer);
     runtime.syncDebounceTimer = null;
-    if (state.filePath && state.blocks.length > 0) {
+    if ((state.filePath || (state.hostFileUri && state.hostFileWritable)) && state.blocks.length > 0) {
       await syncDocumentToDisk('user', 'Flushed on teardown', { immediate: true }).catch(() => {});
     }
   }

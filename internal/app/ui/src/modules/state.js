@@ -26,6 +26,7 @@ export const DEFAULT_TWO_TIER_SETTINGS = {
   model: '',
   thinkingLevel: 'LOW',
   valeScope: 'local',
+  markdownFileViewer: false,
 };
 
 export function createEmptyParagraphBlock(id = 'b-1') {
@@ -63,6 +64,10 @@ export const state = {
   recentFiles: [],
   files: [],
   filePath: '',
+  hostFileUri: '',
+  hostFileName: '',
+  hostFileWritable: false,
+  hostContextResourceWrite: false,
   mtimeMs: 0,
   fileSize: 0,
   lastDiskContent: '',

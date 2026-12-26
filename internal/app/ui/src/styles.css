@@ -4948,6 +4948,7 @@ dialog.settings-dialog::backdrop {
   flex-direction: column;
   gap: 12px;
   padding-top: 4px;
+  padding-bottom: 24px;
 }
 
 .sg-settings-row {
@@ -4968,6 +4969,12 @@ dialog.settings-dialog::backdrop {
   color: var(--ui-fg);
   font-size: 13px;
   font-weight: 500;
+}
+
+.sg-settings-hint {
+  color: var(--ui-fg-secondary);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .sg-settings-input {
@@ -5061,10 +5068,26 @@ dialog.settings-dialog::backdrop {
  * =========================================================================== */
 
 .zone-top.kit-zone-header {
-  height: 40px;
+  height: auto;
   min-height: 40px;
-  padding: 0 8px;
+  flex-wrap: wrap;
+  padding: 4px 8px;
   gap: 6px;
+  row-gap: 4px;
+}
+
+.zone-top.kit-zone-header .zone-top-left {
+  flex: 1 1 auto;
+  min-width: fit-content;
+}
+
+.zone-top.kit-zone-header .zone-top-right {
+  margin-left: auto;
+}
+
+.studio-shell[data-host-readonly] .zone1-file-actions-slot .kit-file-actions button:nth-of-type(3),
+.studio-shell[data-host-readonly] .zone1-file-actions-slot button[aria-label^="Save"] {
+  display: none;
 }
 
 .zone1-file-actions-slot {

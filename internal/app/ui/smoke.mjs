@@ -38,6 +38,7 @@ function makeSettingsSnapshot(workspaceBound) {
     thinkingLevel: '',
     valeScope: 'local',
     toolbarLayout: 'wrap',
+    markdownFileViewer: false,
   };
   return {
     defaults,
@@ -165,10 +166,10 @@ const unboundReport = await runSmokeChecks(HTML_PATH, {
       timeoutMs: 2500,
     },
     {
-      name: 'Two-Tier Settings dialog opens with General, Wrap/Scroll, and App AI Model',
+      name: 'Two-Tier Settings dialog opens with General, Wrap/Scroll, Markdown File Viewer toggle, and App AI Model',
       click: '#btn-settings',
       expectVisible: 'dialog[open]',
-      expectText: 'Tool bar layout',
+      expectText: 'Markdown File Viewer (.md)',
     },
     {
       name: 'Configure App AI opens lazily from Settings on demand',
@@ -252,6 +253,37 @@ if (detected.kind === 'playwright' && detected.executablePath) {
     await page.waitForTimeout(150);
     assert.equal(await page.locator('#canvas-empty').isVisible(), false, 'Clearing Untitled must never bounce back to empty state');
     typingVerified = true;
+
+    // 3b. Verify ZERO Zone 1 header button/icon bounding-box overlaps across narrow & medium widths
+    for (const width of [420, 520, 680]) {
+      await page.setViewportSize({ width, height: 760 });
+      await page.waitForTimeout(80);
+      const collisions = await page.evaluate(() => {
+        const header = document.querySelector('header.zone-top');
+        if (!header) return ['missing header.zone-top'];
+        const items = Array.from(header.querySelectorAll('button')).filter((el) => {
+          const st = getComputedStyle(el);
+          if (el.hidden || st.display === 'none' || st.visibility === 'hidden') return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+        const overlaps = [];
+        for (let i = 0; i < items.length; i++) {
+          const a = items[i].getBoundingClientRect();
+          for (let j = i + 1; j < items.length; j++) {
+            const b = items[j].getBoundingClientRect();
+            const dx = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+            const dy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+            if (dx > 1 && dy > 1) {
+              overlaps.push(`${items[i].id || items[i].getAttribute('aria-label') || 'btn#' + i} overlaps ${items[j].id || items[j].getAttribute('aria-label') || 'btn#' + j} (${dx.toFixed(1)}x${dy.toFixed(1)}px)`);
+            }
+          }
+        }
+        return overlaps;
+      });
+      assert.deepEqual(collisions, [], `Zone 1 header overlap at ${width}px: ${collisions.join('; ')}`);
+    }
+    await page.setViewportSize({ width: 420, height: 760 });
 
     // 4. Verify WCAG 2.2 AA contrast under explicit user Light & Dark overrides (data-theme-source="user")
     const contrastReport = await page.evaluate(() => {
