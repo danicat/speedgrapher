@@ -42,6 +42,7 @@ import {
   parseImageBlockMeta,
   recomputeBlockLineNumbers,
   serializeBlocksToMarkdown,
+  isOnlyHtmlComments,
   isSpanSliceValidForBlock,
   updateUndoRedoButtons,
 } from './markdown.js';
@@ -175,8 +176,10 @@ const SpeedgrapherLink = Link.extend({
   },
 
   renderHTML({ mark, HTMLAttributes }) {
-    const href = mark.attrs.href || '';
+    const rawHref = String(mark.attrs.href || '').trim();
     const hugoRef = mark.attrs.hugoRef || '';
+    const isDangerousScheme = /^\s*(?:javascript|vbscript|data):/i.test(rawHref);
+    const href = isDangerousScheme ? '' : rawHref;
     const classes = ['inline-link'];
     if (hugoRef) {
       classes.push('local-doc-link', 'hugo-ref-link');
@@ -189,7 +192,12 @@ const SpeedgrapherLink = Link.extend({
       mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
         href: safeHref,
         class: classes.join(' '),
-        ...(hugoRef ? {} : { 'data-local-href': !/^(https?:\/\/|mailto:)/i.test(href) ? href : undefined }),
+        ...(hugoRef
+          ? {}
+          : {
+              'data-local-href':
+                href && !/^(https?:\/\/|mailto:)/i.test(href) ? href : undefined,
+            }),
       }),
       0,
     ];
@@ -918,7 +926,7 @@ function blockToPMNode(block) {
     }
   }
 
-  if (/^(?:<!--[\s\S]*?-->\s*)+$/.test(raw.trim()) || /^\{\{[<%]\s*(?!figure\b)[\s\S]*?[>%]\}\}\s*$/i.test(raw.trim())) {
+  if (isOnlyHtmlComments(raw) || /^\{\{[<%]\s*(?!figure\b)[\s\S]*?[>%]\}\}\s*$/i.test(raw.trim())) {
     return { type: 'rawBlock', attrs: { ...idAttr, raw } };
   }
 

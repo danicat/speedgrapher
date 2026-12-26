@@ -305,30 +305,9 @@ func runAudit(ctx context.Context, args []string, stdin io.Reader, stdout io.Wri
 		return fmt.Errorf("audit requires non-empty 'text' or 'path' in JSON input")
 	}
 
-	text := params.Text
-	var absPath string
-	if params.Path != "" {
-		targetPath := params.Path
-		if !filepath.IsAbs(targetPath) {
-			targetPath = filepath.Join(workspaceDir, targetPath)
-		}
-		resolved, absErr := filepath.Abs(filepath.Clean(targetPath))
-		if absErr != nil {
-			return fmt.Errorf("failed to resolve path %s: %w", params.Path, absErr)
-		}
-		absPath = resolved
-		if text == "" {
-			data, readErr := os.ReadFile(absPath)
-			if readErr != nil {
-				return fmt.Errorf("failed to read file %s: %w", absPath, readErr)
-			}
-			text = string(data)
-		}
-	}
-
 	res, err := audit.Run(ctx, audit.Params{
-		Text:    text,
-		Path:    absPath,
+		Text:    params.Text,
+		Path:    params.Path,
 		Keyword: params.Keyword,
 		DocType: params.DocType,
 	}, audit.Config{

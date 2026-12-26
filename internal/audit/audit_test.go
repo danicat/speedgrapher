@@ -284,4 +284,36 @@ func TestRun(t *testing.T) {
 			t.Fatalf("expected wrapped vale failure, got %v", err)
 		}
 	})
+
+	t.Run("path traversal and symlink escape rejected (CWE-22)", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		secretFile := filepath.Join(outsideDir, "secret.md")
+		if err := os.WriteFile(secretFile, []byte("# Secret\n\nOutside.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		linkPath := filepath.Join(wsDir, "escape.md")
+		symlinkSupported := os.Symlink(secretFile, linkPath) == nil
+
+		for _, tc := range []struct {
+			name   string
+			path   string
+			needed bool
+		}{
+			{"dotdot escape", filepath.Join("..", filepath.Base(outsideDir), "secret.md"), true},
+			{"absolute outside path", secretFile, true},
+			{"symlink escape", "escape.md", symlinkSupported},
+		} {
+			if !tc.needed {
+				continue
+			}
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := Run(context.Background(), Params{Path: tc.path}, Config{
+					WorkspaceDir: wsDir,
+					ValeBinPath:  fakeVale,
+				}); err == nil {
+					t.Fatalf("audit.Run unexpectedly allowed %s (%q)", tc.name, tc.path)
+				}
+			})
+		}
+	})
 }

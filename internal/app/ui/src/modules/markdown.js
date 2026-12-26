@@ -44,6 +44,28 @@ export function parseReviewCommentLine(trimmedLine) {
   };
 }
 
+export function isOnlyHtmlComments(str) {
+  const s = String(str || '').trim();
+  if (!s) return false;
+  let pos = 0;
+  while (pos < s.length) {
+    if (!s.startsWith('<!--', pos)) return false;
+    const end = s.indexOf('-->', pos + 4);
+    if (end < 0) return false;
+    pos = end + 3;
+    while (pos < s.length && /\s/.test(s[pos])) pos++;
+  }
+  return true;
+}
+
+function escapeReviewCommentAttr(val) {
+  return String(val || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/-->/g, '--&gt;')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"');
+}
+
 export function formatReviewCommentHtml(reviewObj) {
   if (
     reviewObj &&
@@ -53,7 +75,10 @@ export function formatReviewCommentHtml(reviewObj) {
     (reviewObj.quote || '') === (reviewObj._origQuote || '') &&
     (reviewObj.ts || '') === (reviewObj._origTs || '')
   ) {
-    return reviewObj._rawLine;
+    const rawLine = reviewObj._rawLine.trim();
+    if (rawLine.startsWith('<!--') && rawLine.endsWith('-->') && rawLine.indexOf('-->') === rawLine.length - 3) {
+      return reviewObj._rawLine;
+    }
   }
   const rawText = (typeof reviewObj === 'string' ? reviewObj : reviewObj?.text || '')
     .replace(/-->/g, '--&gt;')
@@ -70,19 +95,15 @@ export function formatReviewCommentHtml(reviewObj) {
   }
   const attrParts = [];
   if (includeId) {
-    const safeId = String(reviewObj.id).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const safeId = escapeReviewCommentAttr(reviewObj.id);
     attrParts.push(`id="${safeId}"`);
   }
   if (reviewObj.quote) {
-    const safeQuote = String(reviewObj.quote)
-      .replace(/\s+/g, ' ')
-      .trim()
-      .replace(/\\/g, '\\\\')
-      .replace(/"/g, '\\"');
+    const safeQuote = escapeReviewCommentAttr(String(reviewObj.quote).replace(/\s+/g, ' ').trim());
     if (safeQuote) attrParts.push(`quote="${safeQuote}"`);
   }
   if (reviewObj.ts) {
-    const safeTs = String(reviewObj.ts).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const safeTs = escapeReviewCommentAttr(reviewObj.ts);
     attrParts.push(`ts="${safeTs}"`);
   }
   if (attrParts.length === 0) {

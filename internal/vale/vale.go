@@ -205,11 +205,18 @@ func resolveGlobalAndLocalValeConfigs(searchDirs ...string) (globalIni string, l
 		return "", false
 	}
 
+	stopRoot := ""
+	if len(searchDirs) >= 2 && strings.TrimSpace(searchDirs[1]) != "" {
+		stopRoot = resolveValeStopRoot(strings.TrimSpace(searchDirs[1]))
+	} else if homeDir, hErr := userHomeDirFunc(); hErr == nil && homeDir != "" {
+		stopRoot = homeDir
+	}
+
 	for _, dir := range searchDirs {
 		if dir == "" {
 			continue
 		}
-		if found, findErr := findValeConfigUp(dir); findErr == nil {
+		if found, findErr := findValeConfigUp(dir, stopRoot); findErr == nil {
 			localIni = found
 			break
 		}
@@ -221,7 +228,7 @@ func resolveGlobalAndLocalValeConfigs(searchDirs ...string) (globalIni string, l
 
 	if localIni == "" {
 		if cwd, cwdErr := os.Getwd(); cwdErr == nil {
-			if found, findErr := findValeConfigUp(cwd); findErr == nil {
+			if found, findErr := findValeConfigUp(cwd, stopRoot); findErr == nil {
 				localIni = found
 			} else if absCwd, absErr := filepath.Abs(cwd); absErr == nil {
 				_, entry, _ := checkValeDir(absCwd)
@@ -285,12 +292,43 @@ func resolveGlobalAndLocalValeConfigs(searchDirs ...string) (globalIni string, l
 	return globalIni, localIni, nil
 }
 
+// resolveValeStopRoot returns the enclosing Git repository root if dir is a subdirectory
+// of a Git repo, otherwise dir itself, so upward .vale.ini traversal stays bounded to the
+// project root and never escapes to parent/system directories (CWE-426).
+func resolveValeStopRoot(dir string) string {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return dir
+	}
+	curr := absDir
+	for {
+		if _, statErr := os.Stat(filepath.Join(curr, ".git")); statErr == nil {
+			return curr
+		}
+		parent := filepath.Dir(curr)
+		if parent == curr {
+			return absDir
+		}
+		curr = parent
+	}
+}
+
 // findValeConfigUp searches for a valid .vale.ini (with adjacent styles/ directory)
-// starting from startDir and walking up parent directories.
-func findValeConfigUp(startDir string) (string, error) {
+// starting from startDir and walking up parent directories, bounded by stopRoot so it
+// never escapes the active workspace or $HOME boundary (CWE-426).
+func findValeConfigUp(startDir string, stopRoot ...string) (string, error) {
 	absDir, err := filepath.Abs(startDir)
 	if err != nil {
 		return "", fmt.Errorf("could not resolve absolute path for %q: %w", startDir, err)
+	}
+	canonStart, _ := resolveSymlinksWithAncestor(absDir)
+	var canonBound string
+	if len(stopRoot) > 0 && strings.TrimSpace(stopRoot[0]) != "" {
+		if b, bErr := resolveSymlinksWithAncestor(stopRoot[0]); bErr == nil {
+			if rel, rErr := filepath.Rel(b, canonStart); rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+				canonBound = filepath.Clean(b)
+			}
+		}
 	}
 	var checked []string
 	currDir := absDir
@@ -299,6 +337,12 @@ func findValeConfigUp(startDir string) (string, error) {
 			return found, nil
 		} else if entry != "" {
 			checked = append(checked, entry)
+		}
+		if canonBound != "" {
+			canonCurr, _ := resolveSymlinksWithAncestor(currDir)
+			if filepath.Clean(canonCurr) == canonBound {
+				break
+			}
 		}
 		parent := filepath.Dir(currDir)
 		if parent == currDir {

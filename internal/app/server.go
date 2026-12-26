@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -250,7 +251,7 @@ func (rt *runtimeApp) registerResource(server *mcp.Server) error {
 		q := parsed.Query()
 		rawPath := q.Get("path")
 		docPath := q.Get("doc")
-		wsPath, err := optionalWorkspaceDir(q.Get("ws"))
+		wsPath, err := rt.validateOptionalWorkspace(q.Get("ws"))
 		if err != nil {
 			rt.logger.Warnf("image resource rejected for %q: %v", rawPath, err)
 			return nil, err
@@ -282,6 +283,48 @@ func (rt *runtimeApp) registerResource(server *mcp.Server) error {
 		}
 	}
 	return nil
+}
+
+var validModelIDRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
+func (rt *runtimeApp) checkScratchBinding(rawWS string) error {
+	trimmed := strings.TrimSpace(rawWS)
+	if trimmed == "" || rt.scratch == nil {
+		return nil
+	}
+	normWS := trimmed
+	if n, err := normalizeTargetPath(trimmed, "", ""); err == nil && n != "" {
+		normWS = n
+	}
+	return mcpui.ValidateWorkspaceBinding(normWS, rt.scratch.BaseDir())
+}
+
+func (rt *runtimeApp) validateOptionalWorkspace(rawWS string) (string, error) {
+	if err := rt.checkScratchBinding(rawWS); err != nil {
+		return "", err
+	}
+	ws, err := optionalWorkspaceDir(rawWS)
+	if err != nil {
+		return "", err
+	}
+	if err := rt.checkScratchBinding(ws); err != nil {
+		return "", err
+	}
+	return ws, nil
+}
+
+func (rt *runtimeApp) validateRequiredWorkspace(rawWS string) (string, error) {
+	if err := rt.checkScratchBinding(rawWS); err != nil {
+		return "", err
+	}
+	ws, err := validateWorkspaceDir(rawWS)
+	if err != nil {
+		return "", err
+	}
+	if err := rt.checkScratchBinding(ws); err != nil {
+		return "", err
+	}
+	return ws, nil
 }
 
 func (rt *runtimeApp) loadAppHTML() (string, error) {
@@ -882,7 +925,7 @@ func (rt *runtimeApp) handleAppSaveSettings(_ context.Context, _ *mcp.CallToolRe
 		return nil, SaveAppSettingsResult{}, fmt.Errorf("authentication credentials belong in ${PLUGIN_DATA}/.env, process env, or ADC and cannot be modified from the UI")
 	}
 
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, SaveAppSettingsResult{}, err
 	}
@@ -1063,7 +1106,7 @@ type ListDirParams struct {
 }
 
 func (rt *runtimeApp) handleAppListDir(_ context.Context, _ *mcp.CallToolRequest, in ListDirParams) (*mcp.CallToolResult, map[string]any, error) {
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		rt.logger.Errorf("app_list_dir invalid workspace: %v", err)
 		return nil, nil, err
@@ -1134,7 +1177,7 @@ func (rt *runtimeApp) handleAppOpenDoc(ctx context.Context, _ *mcp.CallToolReque
 	if strings.TrimSpace(in.Path) == "" {
 		return nil, DocResult{}, fmt.Errorf("missing required \"path\" parameter to open document")
 	}
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, DocResult{}, err
 	}
@@ -1213,7 +1256,7 @@ func (rt *runtimeApp) handleAppCreateDoc(ctx context.Context, _ *mcp.CallToolReq
 		return nil, DocResult{}, fmt.Errorf("document content (%d bytes) exceeds %d-byte limit", len(in.Content), MaxDocBytes)
 	}
 
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, DocResult{}, err
 	}
@@ -1297,7 +1340,7 @@ func (rt *runtimeApp) handleAppSyncDoc(ctx context.Context, _ *mcp.CallToolReque
 		return nil, DocResult{}, fmt.Errorf("document content (%d bytes) exceeds %d-byte limit", len(in.Content), MaxDocBytes)
 	}
 
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, DocResult{}, err
 	}
@@ -1431,7 +1474,7 @@ func (rt *runtimeApp) handleAppPollDoc(ctx context.Context, _ *mcp.CallToolReque
 	if strings.TrimSpace(in.Path) == "" {
 		return nil, PollDocResult{}, fmt.Errorf("missing required \"path\" parameter")
 	}
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, PollDocResult{}, err
 	}
@@ -1559,7 +1602,7 @@ func (rt *runtimeApp) handleAppAuditText(ctx context.Context, req *mcp.CallToolR
 	if len(in.Text) > MaxDocBytes {
 		return nil, AuditTextResult{}, fmt.Errorf("text (%d bytes) exceeds %d-byte limit", len(in.Text), MaxDocBytes)
 	}
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, AuditTextResult{}, err
 	}
@@ -1611,7 +1654,7 @@ type AppValeRulesParams struct {
 }
 
 func (rt *runtimeApp) handleAppValeRules(_ context.Context, _ *mcp.CallToolRequest, in AppValeRulesParams) (*mcp.CallToolResult, *vale.ValeConfigState, error) {
-	ws, err := validateWorkspaceDir(in.Workspace)
+	ws, err := rt.validateRequiredWorkspace(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1644,7 +1687,7 @@ type ReadImageResult struct {
 }
 
 func (rt *runtimeApp) handleAppReadImage(_ context.Context, _ *mcp.CallToolRequest, in ReadImageParams) (*mcp.CallToolResult, ReadImageResult, error) {
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, ReadImageResult{}, err
 	}
@@ -1669,7 +1712,7 @@ func (rt *runtimeApp) handleAppReadImage(_ context.Context, _ *mcp.CallToolReque
 }
 
 func (rt *runtimeApp) handleAppAIRewrite(ctx context.Context, req *mcp.CallToolRequest, in RewriteParams) (*mcp.CallToolResult, *RewriteResult, error) {
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1688,7 +1731,7 @@ func (rt *runtimeApp) handleAppAIRewrite(ctx context.Context, req *mcp.CallToolR
 }
 
 func (rt *runtimeApp) handleAppTournament(ctx context.Context, req *mcp.CallToolRequest, in TournamentParams) (*mcp.CallToolResult, *TournamentResult, error) {
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1861,7 +1904,7 @@ func (rt *runtimeApp) handleAppListDrafts(_ context.Context, _ *mcp.CallToolRequ
 	if rt.drafts == nil {
 		return nil, ListDraftsResult{}, fmt.Errorf("drafts store is not initialized")
 	}
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, ListDraftsResult{}, err
 	}
@@ -1883,7 +1926,7 @@ func (rt *runtimeApp) handleAppSaveDraft(_ context.Context, _ *mcp.CallToolReque
 	if len(in.Content) > MaxDocBytes {
 		return nil, SaveDraftResult{}, fmt.Errorf("draft content (%d bytes) exceeds %d-byte limit", len(in.Content), MaxDocBytes)
 	}
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, SaveDraftResult{}, err
 	}
@@ -1900,7 +1943,7 @@ func (rt *runtimeApp) handleAppLoadDraft(_ context.Context, _ *mcp.CallToolReque
 	if rt.drafts == nil {
 		return nil, LoadDraftResult{}, fmt.Errorf("drafts store is not initialized")
 	}
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, LoadDraftResult{}, err
 	}
@@ -1920,7 +1963,7 @@ func (rt *runtimeApp) handleAppDeleteDraft(_ context.Context, _ *mcp.CallToolReq
 	if rt.drafts == nil {
 		return nil, DeleteDraftResult{}, fmt.Errorf("drafts store is not initialized")
 	}
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, DeleteDraftResult{}, err
 	}
@@ -1955,6 +1998,14 @@ func (rt *runtimeApp) handleAppTestModel(ctx context.Context, _ *mcp.CallToolReq
 		msg := "missing required \"model_id\" parameter"
 		return mcpui.TextResult(msg), TestModelResult{
 			OK:     false,
+			Detail: msg,
+		}, nil
+	}
+	if !validModelIDRe.MatchString(modelID) {
+		msg := fmt.Sprintf("invalid model_id %q: only letters, digits, '.', '_', and '-' are allowed", modelID)
+		return mcpui.TextResult(msg), TestModelResult{
+			OK:     false,
+			Model:  modelID,
 			Detail: msg,
 		}, nil
 	}

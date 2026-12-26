@@ -29,7 +29,7 @@ import {
   showStudioToast,
   hasMessageCapability,
 } from './state.js';
-import { callMcpTool, openExternalLink, openWorkspaceFileInHost } from './api.js';
+import { callMcpTool, openExternalLink, openWorkspaceFileInHost, validateLocalHostOpenPath } from './api.js';
 import { destroyWysiwygEditor, flushWysiwygToBlocks, refreshWysiwygOverlays } from './editor.js';
 import {
   parseDocumentIntoBlocks,
@@ -588,22 +588,15 @@ function isLikelyNonMarkdownFileLink(target) {
 }
 
 function resolveLocalPathForHostOpen(target) {
-  let clean = String(target || '').split(/[?#]/)[0].trim();
-  if (clean.startsWith('file://')) return clean;
-  if (clean.startsWith('/')) return clean;
-  const baseDir = state.filePath ? pathDirname(state.filePath) : state.workspacePath || '';
-  if (!baseDir) return clean;
-  const parts = `${baseDir}/${clean}`.replace(/\\/g, '/').split('/');
-  const resolved = [];
-  for (const part of parts) {
-    if (!part || part === '.') continue;
-    if (part === '..') {
-      resolved.pop();
-    } else {
-      resolved.push(part);
-    }
+  const clean = String(target || '').split(/[?#]/)[0].trim();
+  const allowedRoot = state.workspacePath || state.homeDir || '';
+  if (!clean || !allowedRoot) return '';
+  if (/^file:\/\//i.test(clean) || clean.startsWith('/')) {
+    return validateLocalHostOpenPath(clean, allowedRoot) || '';
   }
-  return `/${resolved.join('/')}`;
+  const baseDir = state.filePath ? pathDirname(state.filePath) : allowedRoot;
+  if (!baseDir) return '';
+  return validateLocalHostOpenPath(`${baseDir}/${clean}`, allowedRoot) || '';
 }
 
 export async function navigateToLinkedDocument(rawTargetPath, anchor = '') {

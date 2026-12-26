@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/danicat/mcp-app-kit/pathguard"
 	"github.com/danicat/speedgrapher/internal/fog"
 	"github.com/danicat/speedgrapher/internal/seo"
 	"github.com/danicat/speedgrapher/internal/slop"
@@ -87,6 +88,65 @@ type valeAlertJSON struct {
 	Severity string `json:"Severity"`
 }
 
+// confineAuditPath validates and confines rawPath inside workspaceDir (bound) or $HOME
+// (unbound), resolving symlinks and rejecting path-traversal escapes (CWE-22).
+func confineAuditPath(rawPath, workspaceDir string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", fmt.Errorf("empty path")
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("invalid path %q: null byte detected", rawPath)
+	}
+
+	g, err := pathguard.New(pathguard.Config{
+		DenyPatterns: append(pathguard.DefaultDenyPatterns(), "/dev"),
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to initialize path guard: %w", err)
+	}
+
+	ws := strings.TrimSpace(workspaceDir)
+	if ws != "" {
+		canonWS, err := g.ResolveRoot(ws)
+		if err != nil {
+			return "", fmt.Errorf("workspace directory validation failed for %q: %w", ws, err)
+		}
+		candidate := trimmed
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(canonWS, candidate)
+		}
+		candidate = filepath.Clean(candidate)
+		canonTarget, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			ancPath := candidate
+			if canonParent, pErr := filepath.EvalSymlinks(filepath.Dir(candidate)); pErr == nil {
+				ancPath = filepath.Join(canonParent, filepath.Base(candidate))
+			}
+			relLex, lexErr := filepath.Rel(canonWS, ancPath)
+			if lexErr != nil || relLex == ".." || strings.HasPrefix(relLex, ".."+string(filepath.Separator)) || filepath.IsAbs(relLex) {
+				return "", fmt.Errorf("access denied: path %q is outside workspace %q", rawPath, canonWS)
+			}
+			return "", fmt.Errorf("failed to read file %s: %w", rawPath, err)
+		}
+		rel, err := filepath.Rel(canonWS, canonTarget)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return "", fmt.Errorf("access denied: path %q is outside workspace %q", rawPath, canonWS)
+		}
+		return g.ResolveModeRead(canonWS, "", rel)
+	}
+
+	candidate := trimmed
+	if !filepath.IsAbs(candidate) && candidate != "~" && !strings.HasPrefix(candidate, "~/") && !strings.HasPrefix(candidate, `~\`) {
+		absPath, err := filepath.Abs(candidate)
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve path %s: %w", rawPath, err)
+		}
+		candidate = absPath
+	}
+	return g.ResolveModeRead("", "", candidate)
+}
+
 // Run executes fog, slop, vale, and seo concurrently and builds block telemetry.
 func Run(ctx context.Context, params Params, cfg Config) (*Result, error) {
 	if params.Text == "" && params.Path == "" {
@@ -96,13 +156,9 @@ func Run(ctx context.Context, params Params, cfg Config) (*Result, error) {
 	text := params.Text
 	absPath := ""
 	if params.Path != "" {
-		targetPath := params.Path
-		if !filepath.IsAbs(targetPath) && cfg.WorkspaceDir != "" {
-			targetPath = filepath.Join(cfg.WorkspaceDir, targetPath)
-		}
-		resolved, err := filepath.Abs(filepath.Clean(targetPath))
+		resolved, err := confineAuditPath(params.Path, cfg.WorkspaceDir)
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve path %s: %w", params.Path, err)
+			return nil, err
 		}
 		absPath = resolved
 		if text == "" {

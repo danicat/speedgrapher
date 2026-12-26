@@ -307,13 +307,66 @@ const passthroughSchema = {
   },
 };
 
+export function normalizePosixPath(rawPath) {
+  const parts = String(rawPath || '').replace(/\\/g, '/').split('/');
+  const out = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      out.pop();
+    } else {
+      out.push(part);
+    }
+  }
+  return `/${out.join('/')}`;
+}
+
+export function validateLocalHostOpenPath(filePath, allowedRoot) {
+  const clean = String(filePath || '').trim();
+  const root = String(allowedRoot || '').trim();
+  if (!clean || !root || clean.includes('\0')) return null;
+
+  let pathPart = clean;
+  if (/^file:\/\//i.test(clean)) {
+    let u;
+    try {
+      u = new URL(clean);
+    } catch {
+      return null;
+    }
+    if (u.protocol !== 'file:') return null;
+    if (u.hostname && u.hostname.toLowerCase() !== 'localhost') return null;
+    try {
+      pathPart = decodeURIComponent(u.pathname || '');
+    } catch {
+      return null;
+    }
+  } else {
+    if (clean.startsWith('//') || clean.startsWith('\\\\')) return null;
+    try {
+      pathPart = decodeURIComponent(clean);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!pathPart || pathPart.includes('\0') || pathPart.startsWith('//') || pathPart.startsWith('\\\\')) {
+    return null;
+  }
+  const normRoot = normalizePosixPath(root);
+  const normTarget = normalizePosixPath(pathPart);
+  if (normTarget !== normRoot && !normTarget.startsWith(`${normRoot}/`)) {
+    return null;
+  }
+  return normTarget;
+}
+
 export async function openWorkspaceFileInHost(filePath) {
   if (!mcpApp || !filePath) return false;
-  const clean = String(filePath).trim();
-  if (!clean) return false;
-  const uri = clean.startsWith('file://')
-    ? clean
-    : `file://${clean.startsWith('/') ? '' : '/'}${encodeURI(clean.replace(/\\/g, '/'))}`;
+  const allowedRoot = state.workspacePath || state.homeDir || '';
+  const safePath = validateLocalHostOpenPath(filePath, allowedRoot);
+  if (!safePath) return false;
+  const uri = `file://${encodeURI(safePath)}`;
   try {
     const res = await mcpApp.request(
       {
@@ -347,10 +400,22 @@ export async function readServerImageBlobUrl(rawSrc, docPath = '', workspaceDir 
       const item = Array.isArray(res?.contents) ? res.contents[0] : null;
       if (item?.blob) {
         const mime = item.mimeType || 'image/png';
-        const binStr = atob(item.blob);
-        const bytes = new Uint8Array(binStr.length);
-        for (let i = 0; i < binStr.length; i++) {
-          bytes[i] = binStr.charCodeAt(i);
+        let bytes;
+        if (mime.toLowerCase() === 'image/svg+xml') {
+          const rawSvg = new TextDecoder().decode(
+            Uint8Array.from(atob(item.blob), (c) => c.charCodeAt(0))
+          );
+          const safeSvg = rawSvg
+            .replace(/<\s*(?:script|foreignobject|iframe|object|embed)\b[^>]*>[\s\S]*?<\s*\/\s*(?:script|foreignobject|iframe|object|embed)\s*>|<\s*(?:script|foreignobject|iframe|object|embed)\b[^>]*\/?\s*>/gi, '')
+            .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+            .replace(/\s+(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html):[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html):[^']*'|[^\s>]*?(?:javascript|vbscript):[^\s>]*)/gi, '');
+          bytes = new TextEncoder().encode(safeSvg);
+        } else {
+          const binStr = atob(item.blob);
+          bytes = new Uint8Array(binStr.length);
+          for (let i = 0; i < binStr.length; i++) {
+            bytes[i] = binStr.charCodeAt(i);
+          }
         }
         const blob = new Blob([bytes], { type: mime });
         return URL.createObjectURL(blob);

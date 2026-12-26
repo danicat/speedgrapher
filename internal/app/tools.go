@@ -107,7 +107,7 @@ type SpeedgrapherValeRulesParams struct {
 }
 
 func (rt *runtimeApp) handleSpeedgrapherValeRules(_ context.Context, _ *mcp.CallToolRequest, in SpeedgrapherValeRulesParams) (*mcp.CallToolResult, *vale.ValeConfigState, error) {
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -243,7 +243,7 @@ func (rt *runtimeApp) handleSpeedgrapherReview(_ context.Context, _ *mcp.CallToo
 	if strings.TrimSpace(in.Path) == "" {
 		return nil, SpeedgrapherReviewResult{}, fmt.Errorf("missing required \"path\" parameter")
 	}
-	ws, err := optionalWorkspaceDir(in.Workspace)
+	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
 		return nil, SpeedgrapherReviewResult{}, err
 	}

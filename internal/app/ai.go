@@ -286,7 +286,9 @@ func (c *AIClient) loadSkillGuide(rawSkill string, workspaceDir string) (string,
 	return skillName, strings.Join(sections, "\n\n"), nil
 }
 
-func loadUserSkill(skillName, workspaceDir string) string {
+// loadUserSkill loads trusted user-level clarity/voice skills strictly from $HOME
+// (never from untrusted cloned workspace directories) to prevent indirect prompt injection.
+func loadUserSkill(skillName, _ string) string {
 	skillName = strings.TrimSpace(skillName)
 	if skillName == "" || strings.ContainsAny(skillName, `/\`) || strings.Contains(skillName, "..") || strings.ContainsRune(skillName, '\x00') {
 		return ""
@@ -296,14 +298,6 @@ func loadUserSkill(skillName, workspaceDir string) string {
 		path string
 	}
 	var candidates []skillCandidate
-	if ws := strings.TrimSpace(workspaceDir); ws != "" {
-		if canonWS, err := validateWorkspaceDir(ws); err == nil {
-			candidates = append(candidates,
-				skillCandidate{root: canonWS, path: filepath.Join(canonWS, ".gemini", "skills", skillName, "SKILL.md")},
-				skillCandidate{root: canonWS, path: filepath.Join(canonWS, ".agents", "skills", skillName, "SKILL.md")},
-			)
-		}
-	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		canonHome := filepath.Clean(home)
 		if ch, cErr := filepath.EvalSymlinks(canonHome); cErr == nil {

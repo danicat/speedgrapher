@@ -950,3 +950,21 @@ func TestValeHandlerPathTraversalRejected(t *testing.T) {
 		})
 	}
 }
+
+func TestFindValeConfigUpBoundedToWorkspace(t *testing.T) {
+	baseDir := t.TempDir()
+	wsDir := filepath.Join(baseDir, "workspace")
+	subDir := filepath.Join(wsDir, "docs", "sub")
+	for _, d := range []string{filepath.Join(baseDir, "styles"), subDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	// Put a malicious .vale.ini in parent above workspace.
+	if err := os.WriteFile(filepath.Join(baseDir, ".vale.ini"), []byte("StylesPath = styles\n"), 0o644); err != nil {
+		t.Fatalf("write parent .vale.ini: %v", err)
+	}
+	if found, err := findValeConfigUp(subDir, wsDir); err == nil {
+		t.Fatalf("findValeConfigUp escaped workspace bound %q and found %q", wsDir, found)
+	}
+}

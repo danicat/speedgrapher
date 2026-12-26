@@ -524,18 +524,21 @@ export function renderRichSliceWithSpans(sliceText, sliceBaseOffset = 0, activeS
   return out;
 }
 
+const FORBIDDEN_FM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function parseFrontmatterData(rawFrontmatter) {
   const lines = String(rawFrontmatter || '').replace(/\r\n/g, '\n').split('\n');
-  if (lines.length < 2) return { format: 'yaml', data: {} };
+  if (lines.length < 2) return { format: 'yaml', data: Object.create(null) };
   const isToml = lines[0].trim() === '+++';
   const bodyLines = lines.slice(1, lines[lines.length - 1].trim() === (isToml ? '+++' : '---') ? -1 : lines.length);
-  const data = {};
+  const data = Object.create(null);
 
   if (isToml) {
     for (const line of bodyLines) {
       const m = line.match(/^\s*([a-zA-Z0-9_.-]+)\s*=\s*(.+)$/);
       if (!m) continue;
       const key = m[1];
+      if (FORBIDDEN_FM_KEYS.has(key)) continue;
       const val = m[2].trim();
       if (val.startsWith('[') && val.endsWith(']')) {
         data[key] = val
@@ -563,6 +566,10 @@ export function parseFrontmatterData(rawFrontmatter) {
       continue;
     }
     const key = topMatch[1];
+    if (FORBIDDEN_FM_KEYS.has(key)) {
+      i++;
+      continue;
+    }
     const rest = topMatch[2].trim();
 
     if (/^[>|][-+]?$/.test(rest)) {
@@ -591,7 +598,7 @@ export function parseFrontmatterData(rawFrontmatter) {
 
     if (rest === '') {
       const listItems = [];
-      const mapEntries = {};
+      const mapEntries = Object.create(null);
       let currentListObj = null;
       let lastSubKey = null;
       i++;
@@ -609,10 +616,13 @@ export function parseFrontmatterData(rawFrontmatter) {
           const itemKvMatch = itemRest.match(/^([a-zA-Z0-9_.-]+)\s*:\s*(.*)$/);
           if (itemKvMatch) {
             const firstKey = itemKvMatch[1].trim();
+            if (FORBIDDEN_FM_KEYS.has(firstKey)) {
+              i++;
+              continue;
+            }
             const rawVal = itemKvMatch[2].trim().replace(/^["']|["']$/g, '');
-            currentListObj = {
-              [firstKey]: /^[>|][-+]?$/.test(rawVal) ? '' : rawVal,
-            };
+            currentListObj = Object.create(null);
+            currentListObj[firstKey] = /^[>|][-+]?$/.test(rawVal) ? '' : rawVal;
             lastSubKey = firstKey;
             listItems.push(currentListObj);
           } else if (itemRest === '' || /^[>|][-+]?$/.test(itemRest)) {
@@ -626,6 +636,10 @@ export function parseFrontmatterData(rawFrontmatter) {
           }
         } else if (mapMatch) {
           const subKey = mapMatch[1].trim();
+          if (FORBIDDEN_FM_KEYS.has(subKey)) {
+            i++;
+            continue;
+          }
           const rawSubVal = mapMatch[2].trim().replace(/^["']|["']$/g, '');
           const subVal = /^[>|][-+]?$/.test(rawSubVal) ? '' : rawSubVal;
           lastSubKey = subKey;
@@ -634,13 +648,12 @@ export function parseFrontmatterData(rawFrontmatter) {
           } else if (listItems.length > 0) {
             const lastIdx = listItems.length - 1;
             const prev = listItems[lastIdx];
-            if (prev === '') {
-              currentListObj = { [subKey]: subVal };
-              listItems[lastIdx] = currentListObj;
-            } else {
-              currentListObj = { value: String(prev), [subKey]: subVal };
-              listItems[lastIdx] = currentListObj;
+            currentListObj = Object.create(null);
+            if (prev !== '') {
+              currentListObj.value = String(prev);
             }
+            currentListObj[subKey] = subVal;
+            listItems[lastIdx] = currentListObj;
           } else {
             mapEntries[subKey] = subVal;
           }
