@@ -649,15 +649,15 @@ func isPathInsideRoot(targetPath, rootDir string) bool {
 	if targetPath == "" || rootDir == "" {
 		return false
 	}
-	canonRoot, err := resolveSymlinksWithAncestor(rootDir)
+	absRoot, err := filepath.Abs(rootDir)
 	if err != nil {
 		return false
 	}
-	canonTarget, err := resolveSymlinksWithAncestor(targetPath)
+	absTarget, err := filepath.Abs(targetPath)
 	if err != nil {
 		return false
 	}
-	return pathguard.EnsureConfined([]string{canonRoot}, canonTarget) == nil
+	return pathguard.EnsureConfined([]string{absRoot}, absTarget) == nil
 }
 
 // OpenParams are the optional inputs for open_speedgrapher.

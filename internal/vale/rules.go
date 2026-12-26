@@ -116,44 +116,8 @@ var builtinValeRules = []ValeRuleInfo{
 	},
 }
 
-// resolveSymlinksWithAncestor resolves symlinks for targetPath, falling back to resolving
-// symlinks on the deepest existing ancestor directory for not-yet-created paths.
-func resolveSymlinksWithAncestor(targetPath string) (string, error) {
-	cleaned := filepath.Clean(strings.TrimSpace(targetPath))
-	if cleaned == "" {
-		return "", fmt.Errorf("empty path")
-	}
-	absPath, err := filepath.Abs(cleaned)
-	if err != nil {
-		return "", err
-	}
-	if canon, err := filepath.EvalSymlinks(absPath); err == nil {
-		return filepath.Clean(canon), nil
-	}
-
-	var missing []string
-	curr := absPath
-	for {
-		parent := filepath.Dir(curr)
-		if parent == curr {
-			return absPath, nil
-		}
-		missing = append(missing, filepath.Base(curr))
-		curr = parent
-		if canonParent, err := filepath.EvalSymlinks(curr); err == nil {
-			parts := make([]string, 0, len(missing)+1)
-			parts = append(parts, filepath.Clean(canonParent))
-			for i := len(missing) - 1; i >= 0; i-- {
-				parts = append(parts, missing[i])
-			}
-			return filepath.Join(parts...), nil
-		}
-	}
-}
-
 // confineValePath validates and confines input.Path inside the bound workspace (or $HOME when
-// unbound), resolving symlinks and rejecting path-traversal escapes before reading or writing
-// any Vale rule or configuration files.
+// unbound) using upstream mcp-app-kit/pathguard before reading or writing any Vale files.
 func confineValePath(rawPath, workspaceDir string) (string, error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
@@ -172,26 +136,22 @@ func confineValePath(rawPath, workspaceDir string) (string, error) {
 
 	ws := strings.TrimSpace(workspaceDir)
 	if ws != "" {
+		if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+			return "", fmt.Errorf("access denied: home-relative path %q is not allowed while bound to workspace %q", rawPath, ws)
+		}
 		canonWS, err := g.ResolveRoot(ws)
 		if err != nil {
 			return "", fmt.Errorf("workspace directory validation failed for %q: %w", ws, err)
 		}
-		target := trimmed
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(canonWS, target)
-		}
-		canonTarget, err := resolveSymlinksWithAncestor(target)
-		if err != nil {
-			return "", fmt.Errorf("failed to resolve path %q: %w", rawPath, err)
-		}
-		rel, err := filepath.Rel(canonWS, canonTarget)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return "", fmt.Errorf("access denied: path %q is outside workspace %q", rawPath, canonWS)
-		}
-		if rel == "." {
+		if trimmed == "." {
 			return canonWS, nil
 		}
-		return g.ResolveModeRead(canonWS, "", rel)
+		if filepath.IsAbs(trimmed) && pathguard.EnsureConfined([]string{canonWS}, trimmed) == nil {
+			if absClean, aErr := filepath.EvalSymlinks(trimmed); aErr == nil && filepath.Clean(absClean) == canonWS {
+				return canonWS, nil
+			}
+		}
+		return g.ResolveStandaloneRead(canonWS, trimmed)
 	}
 
 	target := trimmed
@@ -202,11 +162,7 @@ func confineValePath(rawPath, workspaceDir string) (string, error) {
 		}
 		target = absTarget
 	}
-	canonTarget, err := resolveSymlinksWithAncestor(target)
-	if err != nil {
-		return "", fmt.Errorf("failed to resolve path %q: %w", rawPath, err)
-	}
-	return g.ResolveModeRead("", "", canonTarget)
+	return g.ResolveModeRead("", "", target)
 }
 
 // ManageRules executes a Vale rule or vocabulary management action ("list", "set_rule", "reset_rule", "add_vocab", "remove_vocab").
@@ -411,21 +367,19 @@ func resolveConfinedStylesPath(iniPath, stylesRel string) (string, error) {
 	if strings.ContainsRune(trimmed, '\x00') {
 		return "", fmt.Errorf("invalid StylesPath in %s: null byte detected", iniPath)
 	}
-	iniDir, err := resolveSymlinksWithAncestor(filepath.Dir(iniPath))
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+		return "", fmt.Errorf("access denied: StylesPath %q in %s cannot use home-relative paths", stylesRel, iniPath)
+	}
+	g, err := pathguard.New(pathguard.Config{
+		DenyPatterns: append(pathguard.DefaultDenyPatterns(), "/dev"),
+	})
 	if err != nil {
-		return "", fmt.Errorf("failed to resolve directory for %s: %w", iniPath, err)
+		return "", fmt.Errorf("failed to initialize path guard: %w", err)
 	}
-	candidate := trimmed
-	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(iniDir, candidate)
-	}
-	canonStyles, err := resolveSymlinksWithAncestor(candidate)
+	iniDir := filepath.Dir(iniPath)
+	canonStyles, err := g.ResolveStandaloneRead(iniDir, trimmed)
 	if err != nil {
-		return "", fmt.Errorf("failed to resolve StylesPath %q in %s: %w", stylesRel, iniPath, err)
-	}
-	rel, err := filepath.Rel(iniDir, canonStyles)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("access denied: StylesPath %q in %s escapes config directory %q", stylesRel, iniPath, iniDir)
+		return "", fmt.Errorf("access denied: StylesPath %q in %s escapes config directory %q: %w", stylesRel, iniPath, iniDir, err)
 	}
 	return canonStyles, nil
 }

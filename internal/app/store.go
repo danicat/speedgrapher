@@ -99,8 +99,8 @@ func (s *Store) workspaceConfigPath(workspaceDir string) string {
 		repoKey = worktree.RepoKey(info)
 	}
 	if repoKey == "" {
-		if canon, cErr := resolveSymlinksWithAncestor(workspaceDir); cErr == nil {
-			repoKey = canon
+		if canon, cErr := filepath.EvalSymlinks(workspaceDir); cErr == nil {
+			repoKey = filepath.Clean(canon)
 		} else {
 			repoKey = filepath.Clean(strings.TrimSpace(workspaceDir))
 		}

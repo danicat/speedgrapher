@@ -10,7 +10,7 @@
     "qa:smoke": "node ./smoke.mjs"
   },
   "dependencies": {
-    "@danicat/mcp-app-kit-ui": "https://github.com/danicat/mcp-app-kit/releases/download/v0.3.2/mcp-app-kit-ui-0.3.2.tgz",
+    "@danicat/mcp-app-kit-ui": "https://github.com/danicat/mcp-app-kit/releases/download/v0.3.6/mcp-app-kit-ui-0.3.6.tgz",
     "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@tiptap/core": "^3.35.1",
     "@tiptap/extension-link": "^3.35.1",

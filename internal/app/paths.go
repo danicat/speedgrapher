@@ -65,39 +65,15 @@ func assertPreStatBoundary(g *pathguard.Guard, workspaceDir, candidatePath strin
 	if isBlockedSystemPath(candidatePath) {
 		return fmt.Errorf("access to protected system path is blocked: %s", candidatePath)
 	}
-	canonCand, err := resolveSymlinksWithAncestor(candidatePath)
+	canonCand, err := resolveWithModeGuard(g, workspaceDir, candidatePath, false)
 	if err != nil {
-		return err
+		return fmt.Errorf("access denied: %w", err)
 	}
 	if isBlockedSystemPath(canonCand) {
 		return fmt.Errorf("access to protected system path is blocked: %s", canonCand)
 	}
-	ws := strings.TrimSpace(workspaceDir)
-	if ws != "" {
-		if isBareHomePath(canonCand) {
-			return fmt.Errorf("access to protected system or home path is blocked: %s", canonCand)
-		}
-		canonWS, err := g.ResolveRoot(ws)
-		if err != nil {
-			return fmt.Errorf("workspace directory validation failed for %s: %w", ws, err)
-		}
-		rel, err := filepath.Rel(canonWS, canonCand)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return fmt.Errorf("access denied: path %q is outside bound workspace %q", canonCand, canonWS)
-		}
-	} else {
-		home, hErr := os.UserHomeDir()
-		if hErr != nil || home == "" {
-			return fmt.Errorf("cannot determine user home directory for unbound access")
-		}
-		canonHome, err := resolveSymlinksWithAncestor(home)
-		if err != nil {
-			canonHome = filepath.Clean(home)
-		}
-		rel, err := filepath.Rel(canonHome, canonCand)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return fmt.Errorf("access denied: path %q is outside home directory %q", canonCand, canonHome)
-		}
+	if strings.TrimSpace(workspaceDir) != "" && isBareHomePath(canonCand) {
+		return fmt.Errorf("access to protected system or home path is blocked: %s", canonCand)
 	}
 	return checkAllowedRoots(canonCand)
 }
@@ -177,19 +153,14 @@ func optionalWorkspaceDir(rawWorkspace string) (string, error) {
 func resolveWithModeGuard(g *pathguard.Guard, workspaceDir, candidatePath string, forWrite bool) (string, error) {
 	ws := strings.TrimSpace(workspaceDir)
 	if ws != "" {
+		if candidatePath == "~" || strings.HasPrefix(candidatePath, "~/") || strings.HasPrefix(candidatePath, `~\`) {
+			return "", fmt.Errorf("access denied: home-relative path %q is not allowed while bound to workspace %q", candidatePath, ws)
+		}
 		canonWS, err := g.ResolveRoot(ws)
 		if err != nil {
 			return "", fmt.Errorf("workspace directory validation failed for %s: %w", ws, err)
 		}
-		canonCand, err := resolveSymlinksWithAncestor(candidatePath)
-		if err != nil {
-			return "", err
-		}
-		rel, err := filepath.Rel(canonWS, canonCand)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return "", fmt.Errorf("access denied: path %q is outside bound workspace %q", canonCand, canonWS)
-		}
-		if rel == "." {
+		if filepath.Clean(candidatePath) == canonWS {
 			if forWrite {
 				if err := g.AssertNotPluginRoot(canonWS); err != nil {
 					return "", err
@@ -198,9 +169,9 @@ func resolveWithModeGuard(g *pathguard.Guard, workspaceDir, candidatePath string
 			return canonWS, nil
 		}
 		if forWrite {
-			return g.ResolveModeWrite(canonWS, "", rel)
+			return g.ResolveStandaloneWrite(canonWS, candidatePath)
 		}
-		return g.ResolveModeRead(canonWS, "", rel)
+		return g.ResolveStandaloneRead(canonWS, candidatePath)
 	}
 	if forWrite {
 		return g.ResolveModeWrite("", "", candidatePath)
@@ -213,41 +184,6 @@ type WorktreeInfo struct {
 	IsLinked bool   `json:"isLinked"`
 	Branch   string `json:"branch"`
 	Repo     string `json:"repo"`
-}
-
-// resolveSymlinksWithAncestor resolves symlinks for targetPath, falling back to resolving
-// symlinks on the deepest existing ancestor directory for not-yet-created paths.
-func resolveSymlinksWithAncestor(targetPath string) (string, error) {
-	cleaned := filepath.Clean(strings.TrimSpace(targetPath))
-	if cleaned == "" {
-		return "", fmt.Errorf("empty path")
-	}
-	absPath, err := filepath.Abs(cleaned)
-	if err != nil {
-		return "", err
-	}
-	if canon, err := filepath.EvalSymlinks(absPath); err == nil {
-		return filepath.Clean(canon), nil
-	}
-
-	var missing []string
-	curr := absPath
-	for {
-		parent := filepath.Dir(curr)
-		if parent == curr {
-			return absPath, nil
-		}
-		missing = append(missing, filepath.Base(curr))
-		curr = parent
-		if canonParent, err := filepath.EvalSymlinks(curr); err == nil {
-			parts := make([]string, 0, len(missing)+1)
-			parts = append(parts, filepath.Clean(canonParent))
-			for i := len(missing) - 1; i >= 0; i-- {
-				parts = append(parts, missing[i])
-			}
-			return filepath.Join(parts...), nil
-		}
-	}
 }
 
 func detectGitWorktree(dir string) *WorktreeInfo {
@@ -453,8 +389,8 @@ func isBlockedSystemPath(candidatePath string) bool {
 	if matchesBlockedSystemRules(cleaned) {
 		return true
 	}
-	if canon, err := resolveSymlinksWithAncestor(cleaned); err == nil && canon != cleaned {
-		if matchesBlockedSystemRules(canon) {
+	if canon, err := filepath.EvalSymlinks(cleaned); err == nil && filepath.Clean(canon) != cleaned {
+		if matchesBlockedSystemRules(filepath.Clean(canon)) {
 			return true
 		}
 	}
@@ -1050,11 +986,10 @@ func listMarkdownDirectoryWithGuard(rawDir, currentFilePath, workspaceDir, plugi
 		return nil, fmt.Errorf("missing required workspace or directory path")
 	}
 
-	canonicalDir, err := resolveSymlinksWithAncestor(targetDir)
-	if err != nil {
-		canonicalDir = targetDir
+	canonicalDir := filepath.Clean(targetDir)
+	if canon, cErr := filepath.EvalSymlinks(canonicalDir); cErr == nil {
+		canonicalDir = filepath.Clean(canon)
 	}
-	canonicalDir = filepath.Clean(canonicalDir)
 
 	if strings.TrimSpace(workspaceDir) != "" {
 		if isBlockedSystemPath(canonicalDir) || isBareHomePath(canonicalDir) {
@@ -1224,14 +1159,7 @@ func readLocalImageBytesWithGuard(rawSrc, rawDocPath, rawWsPath, pluginRoot stri
 		if isBlockedSystemPath(cand) {
 			return "", fmt.Errorf("access to protected system path is blocked: %s", cand)
 		}
-		resolved, resErr := resolveSymlinksWithAncestor(cand)
-		if resErr != nil {
-			return "", resErr
-		}
-		if isBlockedSystemPath(resolved) {
-			return "", fmt.Errorf("access to protected system path is blocked: %s", resolved)
-		}
-		canon, guardErr := resolveWithModeGuard(g, wsPath, resolved, false)
+		canon, guardErr := resolveWithModeGuard(g, wsPath, cand, false)
 		if guardErr != nil {
 			return "", guardErr
 		}
@@ -1268,14 +1196,14 @@ func readLocalImageBytesWithGuard(rawSrc, rawDocPath, rawWsPath, pluginRoot stri
 
 	var unboundImageRoots []string
 	if wsPath == "" && docDir != "" {
-		if canonDocDir, cErr := resolveSymlinksWithAncestor(docDir); cErr == nil {
+		if canonDocDir, cErr := g.ResolveRoot(docDir); cErr == nil {
 			unboundImageRoots = append(unboundImageRoots, canonDocDir)
 		}
 		if hugoRoot != "" {
 			for _, subdir := range []string{"assets", "static"} {
 				sub := filepath.Join(hugoRoot, subdir)
 				if st, sErr := os.Stat(sub); sErr == nil && st.IsDir() && !isBlockedSystemPath(sub) && !isBareHomePath(sub) {
-					if canonSub, cErr := resolveSymlinksWithAncestor(sub); cErr == nil {
+					if canonSub, cErr := g.ResolveRoot(sub); cErr == nil {
 						unboundImageRoots = append(unboundImageRoots, canonSub)
 					}
 				}

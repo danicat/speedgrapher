@@ -108,32 +108,14 @@ func confineAuditPath(rawPath, workspaceDir string) (string, error) {
 
 	ws := strings.TrimSpace(workspaceDir)
 	if ws != "" {
-		canonWS, err := g.ResolveRoot(ws)
+		if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+			return "", fmt.Errorf("access denied: home-relative path %q is not allowed while bound to workspace %q", rawPath, ws)
+		}
+		safePath, err := g.ResolveStandaloneRead(ws, trimmed)
 		if err != nil {
-			return "", fmt.Errorf("workspace directory validation failed for %q: %w", ws, err)
+			return "", fmt.Errorf("access denied for %q: %w", rawPath, err)
 		}
-		candidate := trimmed
-		if !filepath.IsAbs(candidate) {
-			candidate = filepath.Join(canonWS, candidate)
-		}
-		candidate = filepath.Clean(candidate)
-		canonTarget, err := filepath.EvalSymlinks(candidate)
-		if err != nil {
-			ancPath := candidate
-			if canonParent, pErr := filepath.EvalSymlinks(filepath.Dir(candidate)); pErr == nil {
-				ancPath = filepath.Join(canonParent, filepath.Base(candidate))
-			}
-			relLex, lexErr := filepath.Rel(canonWS, ancPath)
-			if lexErr != nil || relLex == ".." || strings.HasPrefix(relLex, ".."+string(filepath.Separator)) || filepath.IsAbs(relLex) {
-				return "", fmt.Errorf("access denied: path %q is outside workspace %q", rawPath, canonWS)
-			}
-			return "", fmt.Errorf("failed to read file %s: %w", rawPath, err)
-		}
-		rel, err := filepath.Rel(canonWS, canonTarget)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return "", fmt.Errorf("access denied: path %q is outside workspace %q", rawPath, canonWS)
-		}
-		return g.ResolveModeRead(canonWS, "", rel)
+		return safePath, nil
 	}
 
 	candidate := trimmed

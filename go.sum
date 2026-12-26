@@ -16,10 +16,10 @@ github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XL
 github.com/client9/misspell v0.3.4/go.mod h1:qj6jICC3Q7zFZvVWo7KLAzC3yx5G7kyvSDkc90ppPyw=
 github.com/cncf/udpa/go v0.0.0-20191209042840-269d4d468f6f/go.mod h1:M8M6+tZqaGXZJjfX53e64911xZQV5JYwmTeXPW+k8Sc=
 github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ33E=
-github.com/danicat/mcp-app-kit v0.3.2 h1:foeZOByRPAv9XKPWr+pqCAELucyFMke0qZ6rKsRezII=
-github.com/danicat/mcp-app-kit v0.3.2/go.mod h1:gGhMPYTiv4zxmGkJrwCAir/k0zGi/J2m8sY4CX9bZmI=
-github.com/danicat/mcp-app-kit/auth/gemini v0.3.2 h1:anwCLN3/T/BbA43bwqa7CdYFG1Ej7D4Tw2iGnK+YUAk=
-github.com/danicat/mcp-app-kit/auth/gemini v0.3.2/go.mod h1:g93/ccsgds7EBKrUhZdO1QnHBEQg+Epfpul0zVLYvWM=
+github.com/danicat/mcp-app-kit v0.3.6 h1:+h/1KB8Trdd0aQaDlHupuozASRlhAZ0IYXfb5DgJ9hk=
+github.com/danicat/mcp-app-kit v0.3.6/go.mod h1:gGhMPYTiv4zxmGkJrwCAir/k0zGi/J2m8sY4CX9bZmI=
+github.com/danicat/mcp-app-kit/auth/gemini v0.3.6 h1:eCfibO8BHleHZ5WFKRpBLQVMahtkvzxuIVK/6WIt2z8=
+github.com/danicat/mcp-app-kit/auth/gemini v0.3.6/go.mod h1:qqnhQo5f4PP8jyuAArsnH++DHclkqdRakhAFlVp4Dv4=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/envoyproxy/go-control-plane v0.9.0/go.mod h1:YTl/9mNaCwkRvm6d1a2C3ymFceY/DCBVvsKhRF0iEA4=

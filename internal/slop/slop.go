@@ -893,24 +893,10 @@ func resolveContent(cfg Config, text, path string) (string, error) {
 	var safePath string
 	ws := strings.TrimSpace(cfg.WorkspaceDir)
 	if ws != "" {
-		canonWS, err := g.ResolveRoot(ws)
-		if err != nil {
-			return "", fmt.Errorf("workspace directory validation failed for %q: %w", ws, err)
+		if trimmedPath == "~" || strings.HasPrefix(trimmedPath, "~/") || strings.HasPrefix(trimmedPath, `~\`) {
+			return "", fmt.Errorf("access denied: home-relative path %q is not allowed while bound to workspace %q", path, ws)
 		}
-		candidate := trimmedPath
-		if !filepath.IsAbs(candidate) {
-			candidate = filepath.Join(canonWS, candidate)
-		}
-		candidate = filepath.Clean(candidate)
-		canonTarget, err := filepath.EvalSymlinks(candidate)
-		if err != nil {
-			return "", fmt.Errorf("failed to resolve file %s: %w", path, err)
-		}
-		rel, err := filepath.Rel(canonWS, canonTarget)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return "", fmt.Errorf("access denied: path %q is outside workspace %q", path, canonWS)
-		}
-		safePath, err = g.ResolveModeRead(canonWS, "", rel)
+		safePath, err = g.ResolveStandaloneRead(ws, trimmedPath)
 		if err != nil {
 			return "", fmt.Errorf("access denied for %q: %w", path, err)
 		}

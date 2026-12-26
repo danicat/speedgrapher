@@ -21,6 +21,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const UNEXPANDED_VAR_RE = /^\$\{[A-Za-z0-9_]+\}$/;
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const RENAME_RACE_CODES = new Set(['EEXIST', 'EACCES', 'EPERM', 'EBUSY']);
@@ -405,27 +408,154 @@ function resolveTimeoutMs(env = process.env) {
   return parsed;
 }
 
-async function fetchOrThrow(url, { timeoutMs, hint }) {
-  let response;
+function isLoopbackHost(hostname) {
+  return LOOPBACK_HOSTS.has(String(hostname || '').toLowerCase());
+}
+
+export function validateReleaseUrl(
+  rawUrl,
+  label = 'release URL',
+  { allowQueryAndHash = true } = {},
+) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    throw new Error(`Invalid ${label}: URL must be a non-empty string.`);
+  }
+  let parsed;
   try {
-    response = await fetch(url, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        'User-Agent': 'mcp-app-kit-launcher/1.0',
-      },
-    });
-  } catch (err) {
-    const detail = err && err.name === 'TimeoutError'
-      ? `request timed out after ${timeoutMs}ms`
-      : (err && err.message) || String(err);
-    throw new Error(`Failed to fetch ${url}: ${detail}. ${hint}`);
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error(`Invalid ${label} "${rawUrl}": expected a valid https:// URL.`);
   }
 
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ${url}: HTTP ${response.status} ${response.statusText}. ${hint}`);
+  const redactedUrl = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  if (parsed.username || parsed.password) {
+    throw new Error(
+      `Invalid ${label} for "${redactedUrl}": embedded URL credentials are not allowed.`,
+    );
   }
-  return response;
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(
+      `Unsupported protocol "${parsed.protocol}" in ${label} "${rawUrl}": release downloads require https://.`,
+    );
+  }
+
+  if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
+    throw new Error(
+      `Insecure ${label} "${rawUrl}": release downloads require https:// (plain http:// is only allowed for local loopback hosts 127.0.0.1, localhost, or [::1]).`,
+    );
+  }
+
+  if (!allowQueryAndHash && (parsed.search || parsed.hash)) {
+    throw new Error(
+      `Invalid ${label} "${rawUrl}": release base URL must not include a query string or fragment.`,
+    );
+  }
+
+  return parsed;
+}
+
+function cancelResponseBody(response) {
+  try {
+    const cancelResult = response?.body?.cancel?.();
+    if (cancelResult && typeof cancelResult.catch === 'function') {
+      cancelResult.catch(() => {});
+    }
+  } catch {
+    // Ignore body cancellation errors on discarded redirect/error responses.
+  }
+}
+
+export async function fetchOrThrow(
+  url,
+  { timeoutMs = DEFAULT_TIMEOUT_MS, hint = '', fetchImpl = fetch, maxRedirects = DEFAULT_MAX_REDIRECTS } = {},
+) {
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(`Invalid timeoutMs "${String(timeoutMs)}": expected a positive finite number in milliseconds.`);
+  }
+  if (!Number.isInteger(maxRedirects) || maxRedirects < 0) {
+    throw new Error(`Invalid maxRedirects "${String(maxRedirects)}": expected a non-negative integer.`);
+  }
+
+  const hintSuffix = hint ? ` ${hint}` : '';
+  let currentUrl = validateReleaseUrl(url, 'release download URL');
+  const hopCap = maxRedirects;
+  const deadline = Date.now() + timeoutMs;
+
+  for (let hop = 0; ; hop += 1) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error(`Failed to fetch ${currentUrl}: request timed out after ${timeoutMs}ms.${hintSuffix}`);
+    }
+
+    let response;
+    try {
+      response = await fetchImpl(currentUrl.toString(), {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(remainingMs),
+        headers: {
+          'User-Agent': 'mcp-app-kit-launcher/1.0',
+        },
+      });
+    } catch (err) {
+      const detail = err && err.name === 'TimeoutError'
+        ? `request timed out after ${timeoutMs}ms`
+        : (err && err.message) || String(err);
+      throw new Error(`Failed to fetch ${currentUrl}: ${detail}.${hintSuffix}`);
+    }
+
+    if (REDIRECT_STATUSES.has(response.status)) {
+      cancelResponseBody(response);
+      const location = response.headers && typeof response.headers.get === 'function'
+        ? response.headers.get('location')
+        : null;
+      if (!location || !location.trim()) {
+        throw new Error(
+          `Failed to fetch ${currentUrl}: HTTP ${response.status} redirect is missing a Location header.${hintSuffix}`,
+        );
+      }
+
+      let nextUrl;
+      try {
+        nextUrl = new URL(location.trim(), currentUrl);
+      } catch {
+        throw new Error(
+          `Failed to fetch ${currentUrl}: HTTP ${response.status} redirect has invalid Location "${location}".${hintSuffix}`,
+        );
+      }
+
+      if (currentUrl.protocol === 'https:' && nextUrl.protocol !== 'https:') {
+        throw new Error(
+          `Refused insecure redirect downgrade from ${currentUrl} to ${nextUrl}: HTTPS release downloads cannot redirect to ${nextUrl.protocol}.${hintSuffix}`,
+        );
+      }
+
+      try {
+        nextUrl = validateReleaseUrl(nextUrl.toString(), 'redirect target URL');
+      } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        throw new Error(`${msg}${hintSuffix}`);
+      }
+
+      if (hop >= hopCap) {
+        throw new Error(
+          `Failed to fetch ${url}: exceeded maximum redirect limit (${hopCap} hops).${hintSuffix}`,
+        );
+      }
+
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    if (!response.ok) {
+      cancelResponseBody(response);
+      throw new Error(
+        `Failed to fetch ${currentUrl}: HTTP ${response.status} ${response.statusText}.${hintSuffix}`,
+      );
+    }
+
+    return response;
+  }
 }
 
 async function downloadAndVerifyAsset({
@@ -611,7 +741,9 @@ export async function bootstrapBinaries({
   if (missing.length > 0) {
     const overrideBase = sanitizeEnvPath(env.MCP_APP_KIT_RELEASE_BASE_URL);
     const baseUrl = overrideBase
-      ? overrideBase.replace(/\/+$/, '')
+      ? validateReleaseUrl(overrideBase, 'MCP_APP_KIT_RELEASE_BASE_URL', { allowQueryAndHash: false })
+        .toString()
+        .replace(/\/+$/, '')
       : `https://github.com/${manifest.repository.owner}/${manifest.repository.repo}/releases/download/v${manifest.version}`;
 
     const timeoutMs = resolveTimeoutMs(env);

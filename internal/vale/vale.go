@@ -321,12 +321,11 @@ func findValeConfigUp(startDir string, stopRoot ...string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("could not resolve absolute path for %q: %w", startDir, err)
 	}
-	canonStart, _ := resolveSymlinksWithAncestor(absDir)
-	var canonBound string
+	var boundRoot string
 	if len(stopRoot) > 0 && strings.TrimSpace(stopRoot[0]) != "" {
-		if b, bErr := resolveSymlinksWithAncestor(stopRoot[0]); bErr == nil {
-			if rel, rErr := filepath.Rel(b, canonStart); rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-				canonBound = filepath.Clean(b)
+		if absBound, bErr := filepath.Abs(stopRoot[0]); bErr == nil {
+			if pathguard.EnsureConfined([]string{absBound}, absDir) == nil {
+				boundRoot = absBound
 			}
 		}
 	}
@@ -338,14 +337,11 @@ func findValeConfigUp(startDir string, stopRoot ...string) (string, error) {
 		} else if entry != "" {
 			checked = append(checked, entry)
 		}
-		if canonBound != "" {
-			canonCurr, _ := resolveSymlinksWithAncestor(currDir)
-			if filepath.Clean(canonCurr) == canonBound {
-				break
-			}
-		}
 		parent := filepath.Dir(currDir)
 		if parent == currDir {
+			break
+		}
+		if boundRoot != "" && pathguard.EnsureConfined([]string{boundRoot}, parent) != nil {
 			break
 		}
 		currDir = parent
@@ -424,36 +420,20 @@ func confineValeInputPath(rawPath, workspaceDir string) (string, error) {
 
 	ws := strings.TrimSpace(workspaceDir)
 	if ws != "" {
-		canonWS, err := g.ResolveRoot(ws)
-		if err != nil {
-			return "", fmt.Errorf("workspace directory validation failed for %q: %w", ws, err)
+		if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+			return "", fmt.Errorf("access denied: home-relative path %q is not allowed while bound to workspace %q", rawPath, ws)
 		}
-		candidate := trimmed
-		if !filepath.IsAbs(candidate) {
-			candidate = filepath.Join(canonWS, candidate)
-		}
-		canonTarget, err := resolveSymlinksWithAncestor(candidate)
-		if err != nil {
-			return "", fmt.Errorf("failed to resolve file %q: %w", rawPath, err)
-		}
-		rel, err := filepath.Rel(canonWS, canonTarget)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-			if rel == "." {
-				return canonWS, nil
-			}
-			return g.ResolveModeRead(canonWS, "", rel)
+		if safePath, sErr := g.ResolveStandaloneRead(ws, trimmed); sErr == nil {
+			return safePath, nil
 		}
 		// Permit files inside linked Antigravity worktrees under $HOME/.gemini/antigravity/worktrees.
 		if home, hErr := userHomeDirFunc(); hErr == nil && home != "" {
 			wtRoot := filepath.Join(home, ".gemini", "antigravity", "worktrees")
-			if canonWT, wtErr := g.ResolveRoot(wtRoot); wtErr == nil {
-				wtRel, wtRelErr := filepath.Rel(canonWT, canonTarget)
-				if wtRelErr == nil && wtRel != ".." && !strings.HasPrefix(wtRel, ".."+string(filepath.Separator)) && !filepath.IsAbs(wtRel) {
-					return g.ResolveModeRead(canonWT, "", wtRel)
-				}
+			if safePath, wtErr := g.ResolveStandaloneRead(wtRoot, trimmed); wtErr == nil {
+				return safePath, nil
 			}
 		}
-		return "", fmt.Errorf("access denied: path %q is outside workspace %q", rawPath, canonWS)
+		return "", fmt.Errorf("access denied: path %q is outside workspace %q", rawPath, ws)
 	}
 
 	candidate := trimmed
@@ -464,11 +444,7 @@ func confineValeInputPath(rawPath, workspaceDir string) (string, error) {
 		}
 		candidate = absPath
 	}
-	canonTarget, err := resolveSymlinksWithAncestor(candidate)
-	if err != nil {
-		return "", fmt.Errorf("failed to resolve file %q: %w", rawPath, err)
-	}
-	return g.ResolveModeRead("", "", canonTarget)
+	return g.ResolveModeRead("", "", candidate)
 }
 
 func valeHandler(ctx context.Context, _ *mcp.CallToolRequest, input ValeParams, cfg Config) (*mcp.CallToolResult, *ValeResult, error) {
