@@ -340,7 +340,10 @@ let toastRegion = null;
 function ensureToastRegion() {
   if (typeof document === 'undefined' || !document.body) return null;
   if (!toastRegion) {
-    toastRegion = createToastRegion({ ariaLabel: 'Notifications' });
+    toastRegion = createToastRegion({
+      ariaLabel: 'Notifications',
+      bottomOffsetPx: 108,
+    });
   }
   return toastRegion;
 }
