@@ -386,6 +386,7 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) error {
 	}, rt.handleOpenSpeedgrapher)
 
 	modelOnlyMeta := mcp.Meta{"ui": map[string]any{"visibility": []string{"model"}}}
+	modelAndAppMeta := mcp.Meta{"ui": map[string]any{"visibility": []string{"model", "app"}}}
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "speedgrapher_audit",
@@ -408,6 +409,20 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) error {
 		Meta:        modelOnlyMeta,
 	}, rt.handleSpeedgrapherReview)
 
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "speedgrapher_draft",
+		Title:       "Speedgrapher Scoped Drafts",
+		Description: "Lists, loads, saves, or deletes scoped unsaved Markdown drafts under <workspace>/.speedgrapher/drafts/ (when workspace is set) or ${PLUGIN_DATA}/drafts/ (when unbound) (actions: list, load, save, delete).",
+		Meta:        modelAndAppMeta,
+	}, rt.handleSpeedgrapherDraft)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "speedgrapher_config",
+		Title:       "Speedgrapher Non-Secret Settings",
+		Description: "Reads, updates, or resets Speedgrapher's non-secret two-tier preferences across global and workspace scopes (actions: get, set, reset). Strictly excludes API keys and credentials.",
+		Meta:        modelAndAppMeta,
+	}, rt.handleSpeedgrapherConfig)
+
 	auth.RegisterAuthTools(server, rt.authStore)
 
 	mcpui.AddAppTool(server, &mcp.Tool{
@@ -419,11 +434,6 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) error {
 		Name:        "app_get_state",
 		Description: "App-only tool: loads persisted UI state, AI settings summary, and auth status.",
 	}, rt.handleAppGetState)
-
-	mcpui.AddAppTool(server, &mcp.Tool{
-		Name:        "app_save_settings",
-		Description: "App-only tool: persists AI settings and side-pane UI preferences under PLUGIN_DATA.",
-	}, rt.handleAppSaveSettings)
 
 	mcpui.AddAppTool(server, &mcp.Tool{
 		Name:        "app_list_dir",
@@ -479,26 +489,6 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) error {
 		Name:        "app_save_scratch",
 		Description: "App-only tool: saves an isolated per-session scratch Markdown draft under PLUGIN_DATA/scratch/ and returns its MCP resource URI.",
 	}, rt.handleAppSaveScratch)
-
-	mcpui.AddAppTool(server, &mcp.Tool{
-		Name:        "app_list_drafts",
-		Description: "App-only tool: lists scoped unsaved drafts for the active workspace or unbound home scope.",
-	}, rt.handleAppListDrafts)
-
-	mcpui.AddAppTool(server, &mcp.Tool{
-		Name:        "app_save_draft",
-		Description: "App-only tool: saves an unsaved draft strictly inside the active workspace or unbound home scope.",
-	}, rt.handleAppSaveDraft)
-
-	mcpui.AddAppTool(server, &mcp.Tool{
-		Name:        "app_load_draft",
-		Description: "App-only tool: loads an unsaved draft from the active workspace or unbound home scope.",
-	}, rt.handleAppLoadDraft)
-
-	mcpui.AddAppTool(server, &mcp.Tool{
-		Name:        "app_delete_draft",
-		Description: "App-only tool: deletes an unsaved draft from the active workspace or unbound home scope.",
-	}, rt.handleAppDeleteDraft)
 
 	mcpui.AddAppTool(server, &mcp.Tool{
 		Name:        "app_test_model",
@@ -1032,16 +1022,18 @@ type WorkspaceConfigPatch struct {
 	Keyword       *string `json:"keyword,omitempty"`
 }
 
-// SaveAppSettingsParams combines two-tier settings updates with legacy Layer 2/3 fields.
-// Credential fields are kept only to fail fast if an untrusted iframe attempts to submit them.
-type SaveAppSettingsParams struct {
-	Workspace       string                `json:"workspace,omitempty"`
-	Scope           string                `json:"scope,omitempty"`
-	Patch           map[string]any        `json:"patch,omitempty"`
-	ResetKey        string                `json:"reset_key,omitempty"`
-	ResetWorkspace  bool                  `json:"reset_workspace,omitempty"`
-	WorkspaceConfig *WorkspaceConfigPatch `json:"workspaceConfig,omitempty"`
-	UI              *UIStatePatch         `json:"ui,omitempty"`
+// SpeedgrapherConfigParams specifies inputs for speedgrapher_config (actions: get, set, reset).
+// Credential fields are kept strictly to fail fast if an agent or untrusted iframe attempts to submit them.
+type SpeedgrapherConfigParams struct {
+	Action          string                `json:"action" jsonschema:"Config action: 'get', 'set', or 'reset'."`
+	Scope           string                `json:"scope,omitempty" jsonschema:"Target settings tier: 'global' (default) or 'workspace'."`
+	Workspace       string                `json:"workspace,omitempty" jsonschema:"Optional workspace directory for reading or writing workspace-local overrides."`
+	Patch           map[string]any        `json:"patch,omitempty" jsonschema:"Key-value map of non-secret preference updates (for action='set')."`
+	Key             string                `json:"key,omitempty" jsonschema:"Single workspace override key to reset (for action='reset')."`
+	ResetKey        string                `json:"reset_key,omitempty" jsonschema:"Alias for key when resetting a single workspace override."`
+	ResetWorkspace  bool                  `json:"reset_workspace,omitempty" jsonschema:"When true with action='reset', clears all workspace overrides."`
+	WorkspaceConfig *WorkspaceConfigPatch `json:"workspaceConfig,omitempty" jsonschema:"Optional workspace preference patch."`
+	UI              *UIStatePatch         `json:"ui,omitempty" jsonschema:"Optional UI preference patch."`
 	AuthMode        string                `json:"authMode,omitempty"`
 	Project         string                `json:"project,omitempty"`
 	Location        string                `json:"location,omitempty"`
@@ -1049,8 +1041,10 @@ type SaveAppSettingsParams struct {
 	ClearAPIKey     bool                  `json:"clearApiKey,omitempty"`
 }
 
-// SaveAppSettingsResult returns updated AI summary, workspace config, UI state, and two-tier settings snapshot.
-type SaveAppSettingsResult struct {
+// SpeedgrapherConfigResult returns non-secret two-tier settings (effective values + per-key overrides),
+// workspace config, UI state, and non-secret AI summary.
+type SpeedgrapherConfigResult struct {
+	Action          string             `json:"action"`
 	AISettings      AISettingsSummary  `json:"aiSettings"`
 	WorkspaceConfig WorkspaceConfig    `json:"workspaceConfig"`
 	UIState         UIState            `json:"uiState"`
@@ -1060,194 +1054,234 @@ type SaveAppSettingsResult struct {
 func containsForbiddenCredentialKey(patch map[string]any) bool {
 	for k := range patch {
 		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "apikey", "clearapikey", "authmode", "project", "location", "gemini_api_key", "google_api_key":
+		case "apikey", "api_key", "clearapikey", "authmode", "auth_mode", "project", "location", "gemini_api_key", "google_api_key", "secret", "token", "password", "credential", "credentials":
 			return true
 		}
 	}
 	return false
 }
 
-func (rt *runtimeApp) handleAppSaveSettings(_ context.Context, _ *mcp.CallToolRequest, in SaveAppSettingsParams) (*mcp.CallToolResult, SaveAppSettingsResult, error) {
-	uiState, err := rt.store.LoadUIState()
-	if err != nil {
-		return nil, SaveAppSettingsResult{}, err
+func (rt *runtimeApp) handleSpeedgrapherConfig(_ context.Context, _ *mcp.CallToolRequest, in SpeedgrapherConfigParams) (*mcp.CallToolResult, SpeedgrapherConfigResult, error) {
+	action := strings.ToLower(strings.TrimSpace(in.Action))
+	if action == "" {
+		return nil, SpeedgrapherConfigResult{}, fmt.Errorf("missing required \"action\" parameter (expected 'get', 'set', or 'reset')")
+	}
+	if action != "get" && action != "set" && action != "reset" {
+		return nil, SpeedgrapherConfigResult{}, fmt.Errorf("invalid action %q for speedgrapher_config (expected 'get', 'set', or 'reset')", in.Action)
 	}
 
-	// Strictly reject any credential writes from the untrusted MCP App iframe (3-Layer Config Boundary).
+	// Strictly reject any credential writes or reads from agents or untrusted iframes (3-Layer Config Boundary).
 	if in.APIKey != "" || in.ClearAPIKey || in.AuthMode != "" || in.Project != "" || in.Location != "" || containsForbiddenCredentialKey(in.Patch) {
-		return nil, SaveAppSettingsResult{}, fmt.Errorf("authentication credentials belong in ${PLUGIN_DATA}/.env, process env, or ADC and cannot be modified from the UI")
+		return nil, SpeedgrapherConfigResult{}, fmt.Errorf("authentication credentials belong in ${PLUGIN_DATA}/.env, process env, or ADC and cannot be modified via speedgrapher_config")
 	}
 
 	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
-		return nil, SaveAppSettingsResult{}, err
+		return nil, SpeedgrapherConfigResult{}, err
 	}
 
-	wsPatch := in.WorkspaceConfig
-	if wsPatch != nil && ws == "" {
-		return nil, SaveAppSettingsResult{}, fmt.Errorf("missing required workspace directory to save workspace settings")
+	uiState, err := rt.store.LoadUIState()
+	if err != nil {
+		return nil, SpeedgrapherConfigResult{}, err
 	}
 
 	wsCfg, err := rt.store.LoadWorkspaceConfig(ws)
 	if err != nil {
 		wsCfg = defaultWorkspaceConfig(ws)
 	}
-	wsChanged := false
-	wsSettingsPatch := map[string]any{}
-	if wsPatch != nil {
-		if wsPatch.ModelOverride != nil {
-			ov := strings.TrimSpace(*wsPatch.ModelOverride)
-			if ov != "" && !geminiModelIDRe.MatchString(ov) {
-				return nil, SaveAppSettingsResult{}, fmt.Errorf("invalid Gemini model identifier %q", ov)
-			}
-			wsCfg.ModelOverride = ov
-			wsSettingsPatch["modelOverride"] = ov
-			wsChanged = true
-		}
-		if wsPatch.ThinkingLevel != nil {
-			tl := strings.TrimSpace(*wsPatch.ThinkingLevel)
-			if tl == "" {
-				wsCfg.ThinkingLevel = ""
-			} else {
-				wsCfg.ThinkingLevel = normalizeThinkingLevel(tl)
-			}
-			wsSettingsPatch["thinkingLevel"] = wsCfg.ThinkingLevel
-			wsChanged = true
-		}
-		if wsPatch.ValeScope != nil {
-			vs := strings.ToLower(strings.TrimSpace(*wsPatch.ValeScope))
-			if vs == "project" || vs == "local" {
-				wsCfg.ValeScope = "local"
-				wsSettingsPatch["valeScope"] = "local"
-				wsChanged = true
-			} else if vs == "global" {
-				wsCfg.ValeScope = "global"
-				wsSettingsPatch["valeScope"] = "global"
-				wsChanged = true
-			}
-		}
-		if wsPatch.DocType != nil {
-			dt := strings.ToLower(strings.TrimSpace(*wsPatch.DocType))
-			if dt == "auto" || dt == "doc" || dt == "page" {
-				wsCfg.DocType = dt
-				wsSettingsPatch["docType"] = dt
-				wsChanged = true
-			}
-		}
-		if wsPatch.Keyword != nil {
-			wsCfg.Keyword = strings.TrimSpace(*wsPatch.Keyword)
-			wsSettingsPatch["keyword"] = wsCfg.Keyword
-			wsChanged = true
-		}
-	}
-	if wsChanged && ws != "" {
-		if err := rt.store.SaveWorkspaceConfig(ws, wsCfg); err != nil {
-			rt.logger.Errorf("app_save_settings workspace config error: %v", err)
-			return nil, SaveAppSettingsResult{}, err
-		}
-	}
-
-	uiSettingsPatch := map[string]any{}
-	if in.UI != nil {
-		if in.UI.StudioMode != nil {
-			m := strings.ToLower(strings.TrimSpace(*in.UI.StudioMode))
-			if m == "reader" || m == "editor" || m == "reviewer" || m == "raw" {
-				uiState.StudioMode = m
-				uiSettingsPatch["studioMode"] = m
-			}
-		}
-		if in.UI.ActiveLenses != nil {
-			uiState.ActiveLenses = in.UI.ActiveLenses
-			lenses := make([]any, len(in.UI.ActiveLenses))
-			for i, l := range in.UI.ActiveLenses {
-				lenses[i] = l
-			}
-			uiSettingsPatch["activeLenses"] = lenses
-		}
-		if in.UI.DocType != nil {
-			dt := strings.ToLower(strings.TrimSpace(*in.UI.DocType))
-			if dt == "auto" || dt == "doc" || dt == "page" {
-				uiState.DocType = dt
-				uiSettingsPatch["docType"] = dt
-			}
-		}
-		if in.UI.Keyword != nil {
-			uiState.Keyword = strings.TrimSpace(*in.UI.Keyword)
-			uiSettingsPatch["keyword"] = uiState.Keyword
-		}
-		if in.UI.ThemeMode != nil {
-			tm := strings.ToLower(strings.TrimSpace(*in.UI.ThemeMode))
-			if tm == "" || tm == "light" || tm == "dark" {
-				uiState.ThemeMode = tm
-				uiSettingsPatch["themeMode"] = tm
-			}
-		}
-		if in.UI.IncludeLineRanges != nil {
-			v := *in.UI.IncludeLineRanges
-			uiState.IncludeLineRanges = &v
-			uiSettingsPatch["includeLineRanges"] = v
-		}
-		if err := rt.store.SaveUIState(uiState); err != nil {
-			rt.logger.Errorf("app_save_settings UI error: %v", err)
-			return nil, SaveAppSettingsResult{}, err
-		}
-	}
 
 	var settingsSnap *settings.Snapshot
-	if rt.settings != nil {
-		if len(uiSettingsPatch) > 0 {
-			settingsSnap, err = rt.settings.Save(settings.ScopeGlobal, ws, uiSettingsPatch)
-			if err != nil {
-				rt.logger.Errorf("app_save_settings global settings error: %v", err)
-				return nil, SaveAppSettingsResult{}, err
-			}
-		}
-		if len(wsSettingsPatch) > 0 && ws != "" {
-			settingsSnap, err = rt.settings.Save(settings.ScopeWorkspace, ws, wsSettingsPatch)
-			if err != nil {
-				rt.logger.Errorf("app_save_settings workspace settings error: %v", err)
-				return nil, SaveAppSettingsResult{}, err
-			}
-		}
-		if in.ResetWorkspace {
-			settingsSnap, err = rt.settings.ResetWorkspace(ws)
-			if err != nil {
-				rt.logger.Errorf("app_save_settings reset workspace error: %v", err)
-				return nil, SaveAppSettingsResult{}, err
-			}
-		} else if resetKey := strings.TrimSpace(in.ResetKey); resetKey != "" {
-			settingsSnap, err = rt.settings.ResetWorkspaceKey(ws, resetKey)
-			if err != nil {
-				rt.logger.Errorf("app_save_settings reset key error: %v", err)
-				return nil, SaveAppSettingsResult{}, err
-			}
-		} else if len(in.Patch) > 0 {
-			scope := settings.Scope(strings.ToLower(strings.TrimSpace(in.Scope)))
-			if scope == "" {
-				scope = settings.ScopeGlobal
-			}
-			settingsSnap, err = rt.settings.Save(scope, ws, in.Patch)
-			if err != nil {
-				rt.logger.Errorf("app_save_settings patch error: %v", err)
-				return nil, SaveAppSettingsResult{}, err
-			}
-		}
-		if settingsSnap == nil {
+	switch action {
+	case "get":
+		if rt.settings != nil {
 			settingsSnap, err = rt.settings.Load(ws)
 			if err != nil {
-				rt.logger.Warnf("app_save_settings reload settings error: %v", err)
+				rt.logger.Errorf("speedgrapher_config get error: %v", err)
+				return nil, SpeedgrapherConfigResult{}, err
 			}
 		}
-		if err := rt.syncMarkdownFileViewerFromSnapshot(settingsSnap); err != nil {
-			rt.logger.Errorf("app_save_settings markdownFileViewer sync error: %v", err)
-			return nil, SaveAppSettingsResult{}, err
+
+	case "set":
+		wsPatch := in.WorkspaceConfig
+		if wsPatch != nil && ws == "" {
+			return nil, SpeedgrapherConfigResult{}, fmt.Errorf("missing required workspace directory to save workspace settings")
+		}
+		wsChanged := false
+		wsSettingsPatch := map[string]any{}
+		if wsPatch != nil {
+			if wsPatch.ModelOverride != nil {
+				ov := strings.TrimSpace(*wsPatch.ModelOverride)
+				if ov != "" && !geminiModelIDRe.MatchString(ov) {
+					return nil, SpeedgrapherConfigResult{}, fmt.Errorf("invalid Gemini model identifier %q", ov)
+				}
+				wsCfg.ModelOverride = ov
+				wsSettingsPatch["modelOverride"] = ov
+				wsChanged = true
+			}
+			if wsPatch.ThinkingLevel != nil {
+				tl := strings.TrimSpace(*wsPatch.ThinkingLevel)
+				if tl == "" {
+					wsCfg.ThinkingLevel = ""
+				} else {
+					wsCfg.ThinkingLevel = normalizeThinkingLevel(tl)
+				}
+				wsSettingsPatch["thinkingLevel"] = wsCfg.ThinkingLevel
+				wsChanged = true
+			}
+			if wsPatch.ValeScope != nil {
+				vs := strings.ToLower(strings.TrimSpace(*wsPatch.ValeScope))
+				if vs == "project" || vs == "local" {
+					wsCfg.ValeScope = "local"
+					wsSettingsPatch["valeScope"] = "local"
+					wsChanged = true
+				} else if vs == "global" {
+					wsCfg.ValeScope = "global"
+					wsSettingsPatch["valeScope"] = "global"
+					wsChanged = true
+				}
+			}
+			if wsPatch.DocType != nil {
+				dt := strings.ToLower(strings.TrimSpace(*wsPatch.DocType))
+				if dt == "auto" || dt == "doc" || dt == "page" {
+					wsCfg.DocType = dt
+					wsSettingsPatch["docType"] = dt
+					wsChanged = true
+				}
+			}
+			if wsPatch.Keyword != nil {
+				wsCfg.Keyword = strings.TrimSpace(*wsPatch.Keyword)
+				wsSettingsPatch["keyword"] = wsCfg.Keyword
+				wsChanged = true
+			}
+		}
+		if wsChanged && ws != "" {
+			if err := rt.store.SaveWorkspaceConfig(ws, wsCfg); err != nil {
+				rt.logger.Errorf("speedgrapher_config workspace config error: %v", err)
+				return nil, SpeedgrapherConfigResult{}, err
+			}
+		}
+
+		uiSettingsPatch := map[string]any{}
+		if in.UI != nil {
+			if in.UI.StudioMode != nil {
+				m := strings.ToLower(strings.TrimSpace(*in.UI.StudioMode))
+				if m == "reader" || m == "editor" || m == "reviewer" || m == "raw" {
+					uiState.StudioMode = m
+					uiSettingsPatch["studioMode"] = m
+				}
+			}
+			if in.UI.ActiveLenses != nil {
+				uiState.ActiveLenses = in.UI.ActiveLenses
+				lenses := make([]any, len(in.UI.ActiveLenses))
+				for i, l := range in.UI.ActiveLenses {
+					lenses[i] = l
+				}
+				uiSettingsPatch["activeLenses"] = lenses
+			}
+			if in.UI.DocType != nil {
+				dt := strings.ToLower(strings.TrimSpace(*in.UI.DocType))
+				if dt == "auto" || dt == "doc" || dt == "page" {
+					uiState.DocType = dt
+					uiSettingsPatch["docType"] = dt
+				}
+			}
+			if in.UI.Keyword != nil {
+				uiState.Keyword = strings.TrimSpace(*in.UI.Keyword)
+				uiSettingsPatch["keyword"] = uiState.Keyword
+			}
+			if in.UI.ThemeMode != nil {
+				tm := strings.ToLower(strings.TrimSpace(*in.UI.ThemeMode))
+				if tm == "" || tm == "light" || tm == "dark" {
+					uiState.ThemeMode = tm
+					uiSettingsPatch["themeMode"] = tm
+				}
+			}
+			if in.UI.IncludeLineRanges != nil {
+				v := *in.UI.IncludeLineRanges
+				uiState.IncludeLineRanges = &v
+				uiSettingsPatch["includeLineRanges"] = v
+			}
+			if err := rt.store.SaveUIState(uiState); err != nil {
+				rt.logger.Errorf("speedgrapher_config UI error: %v", err)
+				return nil, SpeedgrapherConfigResult{}, err
+			}
+		}
+
+		if rt.settings != nil {
+			if len(uiSettingsPatch) > 0 {
+				settingsSnap, err = rt.settings.Save(settings.ScopeGlobal, ws, uiSettingsPatch)
+				if err != nil {
+					rt.logger.Errorf("speedgrapher_config global settings error: %v", err)
+					return nil, SpeedgrapherConfigResult{}, err
+				}
+			}
+			if len(wsSettingsPatch) > 0 && ws != "" {
+				settingsSnap, err = rt.settings.Save(settings.ScopeWorkspace, ws, wsSettingsPatch)
+				if err != nil {
+					rt.logger.Errorf("speedgrapher_config workspace settings error: %v", err)
+					return nil, SpeedgrapherConfigResult{}, err
+				}
+			}
+			if len(in.Patch) > 0 {
+				scope := settings.Scope(strings.ToLower(strings.TrimSpace(in.Scope)))
+				if scope == "" {
+					scope = settings.ScopeGlobal
+				}
+				if scope != settings.ScopeGlobal && scope != settings.ScopeWorkspace {
+					return nil, SpeedgrapherConfigResult{}, fmt.Errorf("invalid scope %q (expected 'global' or 'workspace')", in.Scope)
+				}
+				if scope == settings.ScopeWorkspace && ws == "" {
+					return nil, SpeedgrapherConfigResult{}, fmt.Errorf("missing required workspace directory for workspace-scoped settings")
+				}
+				settingsSnap, err = rt.settings.Save(scope, ws, in.Patch)
+				if err != nil {
+					rt.logger.Errorf("speedgrapher_config patch error: %v", err)
+					return nil, SpeedgrapherConfigResult{}, err
+				}
+			}
+			if settingsSnap == nil {
+				settingsSnap, err = rt.settings.Load(ws)
+				if err != nil {
+					rt.logger.Warnf("speedgrapher_config reload settings error: %v", err)
+				}
+			}
+			if err := rt.syncMarkdownFileViewerFromSnapshot(settingsSnap); err != nil {
+				rt.logger.Errorf("speedgrapher_config markdownFileViewer sync error: %v", err)
+				return nil, SpeedgrapherConfigResult{}, err
+			}
+		}
+
+	case "reset":
+		if ws == "" {
+			return nil, SpeedgrapherConfigResult{}, fmt.Errorf("missing required workspace directory to reset workspace overrides")
+		}
+		if rt.settings != nil {
+			resetKey := firstNonEmpty(strings.TrimSpace(in.Key), strings.TrimSpace(in.ResetKey))
+			if resetKey != "" && !in.ResetWorkspace {
+				settingsSnap, err = rt.settings.ResetWorkspaceKey(ws, resetKey)
+				if err != nil {
+					rt.logger.Errorf("speedgrapher_config reset key error: %v", err)
+					return nil, SpeedgrapherConfigResult{}, err
+				}
+			} else {
+				settingsSnap, err = rt.settings.ResetWorkspace(ws)
+				if err != nil {
+					rt.logger.Errorf("speedgrapher_config reset workspace error: %v", err)
+					return nil, SpeedgrapherConfigResult{}, err
+				}
+			}
+			if err := rt.syncMarkdownFileViewerFromSnapshot(settingsSnap); err != nil {
+				rt.logger.Errorf("speedgrapher_config markdownFileViewer sync error: %v", err)
+				return nil, SpeedgrapherConfigResult{}, err
+			}
 		}
 	}
 
 	settingsPayload := rt.authStore.Settings()
 	snap := rt.authStore.Snapshot()
 
-	return mcpui.TextResult("ok"), SaveAppSettingsResult{
+	return mcpui.TextResult("ok"), SpeedgrapherConfigResult{
+		Action:          action,
 		AISettings:      FormatSummary(settingsPayload, snap, wsCfg),
 		WorkspaceConfig: wsCfg,
 		UIState:         uiState,
@@ -1980,50 +2014,22 @@ func (rt *runtimeApp) handleAppSaveScratch(_ context.Context, _ *mcp.CallToolReq
 	}, nil
 }
 
-// ListDraftsParams specifies inputs for app_list_drafts.
-type ListDraftsParams struct {
-	Workspace string `json:"workspace,omitempty"`
+// SpeedgrapherDraftParams specifies inputs for speedgrapher_draft (actions: list, load, save, delete).
+type SpeedgrapherDraftParams struct {
+	Action    string `json:"action" jsonschema:"Draft action: 'list', 'load', 'save', or 'delete'."`
+	Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace directory. When set, operates on <workspace>/.speedgrapher/drafts/; when omitted, operates on ${PLUGIN_DATA}/drafts/."`
+	ID        string `json:"id,omitempty" jsonschema:"Draft identifier (required for load and delete; optional for save)."`
+	Title     string `json:"title,omitempty" jsonschema:"Optional draft title used to derive a filename when saving without an explicit id."`
+	Content   string `json:"content,omitempty" jsonschema:"Markdown content to save (used with action='save')."`
 }
 
-// ListDraftsResult is returned by app_list_drafts.
-type ListDraftsResult struct {
-	Drafts []drafts.DraftMeta `json:"drafts"`
-}
-
-// SaveDraftParams specifies inputs for app_save_draft.
-type SaveDraftParams struct {
-	Workspace string `json:"workspace,omitempty"`
-	ID        string `json:"id,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Content   string `json:"content"`
-}
-
-// SaveDraftResult is returned by app_save_draft.
-type SaveDraftResult struct {
-	Draft drafts.DraftMeta `json:"draft"`
-}
-
-// LoadDraftParams specifies inputs for app_load_draft.
-type LoadDraftParams struct {
-	Workspace string `json:"workspace,omitempty"`
-	ID        string `json:"id"`
-}
-
-// LoadDraftResult is returned by app_load_draft.
-type LoadDraftResult struct {
-	Draft   drafts.DraftMeta `json:"draft"`
-	Content string           `json:"content"`
-}
-
-// DeleteDraftParams specifies inputs for app_delete_draft.
-type DeleteDraftParams struct {
-	Workspace string `json:"workspace,omitempty"`
-	ID        string `json:"id"`
-}
-
-// DeleteDraftResult is returned by app_delete_draft.
-type DeleteDraftResult struct {
-	OK bool `json:"ok"`
+// SpeedgrapherDraftResult is returned by speedgrapher_draft.
+type SpeedgrapherDraftResult struct {
+	Action  string             `json:"action"`
+	OK      bool               `json:"ok,omitempty"`
+	Drafts  []drafts.DraftMeta `json:"drafts,omitempty"`
+	Draft   *drafts.DraftMeta  `json:"draft,omitempty"`
+	Content string             `json:"content,omitempty"`
 }
 
 func resolveDraftName(id, title string) string {
@@ -2057,82 +2063,69 @@ func resolveDraftName(id, title string) string {
 	return "untitled.md"
 }
 
-func (rt *runtimeApp) handleAppListDrafts(_ context.Context, _ *mcp.CallToolRequest, in ListDraftsParams) (*mcp.CallToolResult, ListDraftsResult, error) {
+func (rt *runtimeApp) handleSpeedgrapherDraft(_ context.Context, _ *mcp.CallToolRequest, in SpeedgrapherDraftParams) (*mcp.CallToolResult, SpeedgrapherDraftResult, error) {
 	if rt.drafts == nil {
-		return nil, ListDraftsResult{}, fmt.Errorf("drafts store is not initialized")
+		return nil, SpeedgrapherDraftResult{}, fmt.Errorf("drafts store is not initialized")
+	}
+	action := strings.ToLower(strings.TrimSpace(in.Action))
+	if action == "" {
+		return nil, SpeedgrapherDraftResult{}, fmt.Errorf("missing required \"action\" parameter (expected 'list', 'load', 'save', or 'delete')")
 	}
 	ws, err := rt.validateOptionalWorkspace(in.Workspace)
 	if err != nil {
-		return nil, ListDraftsResult{}, err
+		return nil, SpeedgrapherDraftResult{}, err
 	}
-	listed, err := rt.drafts.List(ws)
-	if err != nil && !errors.Is(err, drafts.ErrNotFound) {
-		rt.logger.Errorf("app_list_drafts failed: %v", err)
-		return nil, ListDraftsResult{}, err
-	}
-	if listed == nil {
-		listed = []drafts.DraftMeta{}
-	}
-	return mcpui.TextResult("ok"), ListDraftsResult{Drafts: listed}, nil
-}
 
-func (rt *runtimeApp) handleAppSaveDraft(_ context.Context, _ *mcp.CallToolRequest, in SaveDraftParams) (*mcp.CallToolResult, SaveDraftResult, error) {
-	if rt.drafts == nil {
-		return nil, SaveDraftResult{}, fmt.Errorf("drafts store is not initialized")
-	}
-	if len(in.Content) > MaxDocBytes {
-		return nil, SaveDraftResult{}, fmt.Errorf("draft content (%d bytes) exceeds %d-byte limit", len(in.Content), MaxDocBytes)
-	}
-	ws, err := rt.validateOptionalWorkspace(in.Workspace)
-	if err != nil {
-		return nil, SaveDraftResult{}, err
-	}
-	name := resolveDraftName(in.ID, in.Title)
-	meta, err := rt.drafts.Save(ws, name, []byte(in.Content))
-	if err != nil {
-		rt.logger.Errorf("app_save_draft failed for %q: %v", name, err)
-		return nil, SaveDraftResult{}, err
-	}
-	return mcpui.TextResult("ok"), SaveDraftResult{Draft: meta}, nil
-}
+	switch action {
+	case "list":
+		listed, err := rt.drafts.List(ws)
+		if err != nil && !errors.Is(err, drafts.ErrNotFound) {
+			rt.logger.Errorf("speedgrapher_draft list failed: %v", err)
+			return nil, SpeedgrapherDraftResult{}, err
+		}
+		if listed == nil {
+			listed = []drafts.DraftMeta{}
+		}
+		return mcpui.TextResult("ok"), SpeedgrapherDraftResult{Action: action, Drafts: listed}, nil
 
-func (rt *runtimeApp) handleAppLoadDraft(_ context.Context, _ *mcp.CallToolRequest, in LoadDraftParams) (*mcp.CallToolResult, LoadDraftResult, error) {
-	if rt.drafts == nil {
-		return nil, LoadDraftResult{}, fmt.Errorf("drafts store is not initialized")
-	}
-	ws, err := rt.validateOptionalWorkspace(in.Workspace)
-	if err != nil {
-		return nil, LoadDraftResult{}, err
-	}
-	id := strings.TrimSpace(in.ID)
-	if id == "" {
-		return nil, LoadDraftResult{}, fmt.Errorf("missing required \"id\" parameter")
-	}
-	data, meta, err := rt.drafts.Load(ws, id)
-	if err != nil {
-		rt.logger.Warnf("app_load_draft failed for %q: %v", id, err)
-		return nil, LoadDraftResult{}, err
-	}
-	return mcpui.TextResult("ok"), LoadDraftResult{Draft: meta, Content: string(data)}, nil
-}
+	case "save":
+		if len(in.Content) > MaxDocBytes {
+			return nil, SpeedgrapherDraftResult{}, fmt.Errorf("draft content (%d bytes) exceeds %d-byte limit", len(in.Content), MaxDocBytes)
+		}
+		name := resolveDraftName(in.ID, in.Title)
+		meta, err := rt.drafts.Save(ws, name, []byte(in.Content))
+		if err != nil {
+			rt.logger.Errorf("speedgrapher_draft save failed for %q: %v", name, err)
+			return nil, SpeedgrapherDraftResult{}, err
+		}
+		return mcpui.TextResult("ok"), SpeedgrapherDraftResult{Action: action, OK: true, Draft: &meta}, nil
 
-func (rt *runtimeApp) handleAppDeleteDraft(_ context.Context, _ *mcp.CallToolRequest, in DeleteDraftParams) (*mcp.CallToolResult, DeleteDraftResult, error) {
-	if rt.drafts == nil {
-		return nil, DeleteDraftResult{}, fmt.Errorf("drafts store is not initialized")
+	case "load":
+		id := strings.TrimSpace(in.ID)
+		if id == "" {
+			return nil, SpeedgrapherDraftResult{}, fmt.Errorf("missing required \"id\" parameter")
+		}
+		data, meta, err := rt.drafts.Load(ws, id)
+		if err != nil {
+			rt.logger.Warnf("speedgrapher_draft load failed for %q: %v", id, err)
+			return nil, SpeedgrapherDraftResult{}, err
+		}
+		return mcpui.TextResult("ok"), SpeedgrapherDraftResult{Action: action, OK: true, Draft: &meta, Content: string(data)}, nil
+
+	case "delete":
+		id := strings.TrimSpace(in.ID)
+		if id == "" {
+			return nil, SpeedgrapherDraftResult{}, fmt.Errorf("missing required \"id\" parameter")
+		}
+		if err := rt.drafts.Delete(ws, id); err != nil {
+			rt.logger.Warnf("speedgrapher_draft delete failed for %q: %v", id, err)
+			return nil, SpeedgrapherDraftResult{}, err
+		}
+		return mcpui.TextResult("ok"), SpeedgrapherDraftResult{Action: action, OK: true}, nil
+
+	default:
+		return nil, SpeedgrapherDraftResult{}, fmt.Errorf("invalid action %q for speedgrapher_draft (expected 'list', 'load', 'save', or 'delete')", in.Action)
 	}
-	ws, err := rt.validateOptionalWorkspace(in.Workspace)
-	if err != nil {
-		return nil, DeleteDraftResult{}, err
-	}
-	id := strings.TrimSpace(in.ID)
-	if id == "" {
-		return nil, DeleteDraftResult{}, fmt.Errorf("missing required \"id\" parameter")
-	}
-	if err := rt.drafts.Delete(ws, id); err != nil {
-		rt.logger.Warnf("app_delete_draft failed for %q: %v", id, err)
-		return nil, DeleteDraftResult{}, err
-	}
-	return mcpui.TextResult("ok"), DeleteDraftResult{OK: true}, nil
 }
 
 // TestModelParams specifies inputs for app_test_model.

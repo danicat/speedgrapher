@@ -70,7 +70,9 @@ export function scheduleSaveUiPreferences() {
 
 export async function persistUiPreferencesNow() {
   try {
-    await callMcpTool('app_save_settings', {
+    await callMcpTool('speedgrapher_config', {
+      action: 'set',
+      scope: 'global',
       workspace: state.workspacePath || '',
       ui: {
         studioMode: state.studioMode,
@@ -312,7 +314,8 @@ export async function createNewDocument(rawFilename, rawDir = '', options = {}) 
     applyOpenedDocumentResponse(res, { targetMode: state.studioMode === 'raw' ? 'raw' : 'editor' });
     if (prevDraftId) {
       state.activeDraftId = '';
-      callMcpTool('app_delete_draft', {
+      callMcpTool('speedgrapher_draft', {
+        action: 'delete',
         workspace: state.workspacePath || '',
         id: prevDraftId,
       }).catch(() => {});
@@ -447,7 +450,8 @@ export async function saveDraftNow() {
   if (!content.trim()) return;
   const title = suggestFilenameFromDraft().replace(/\.md$/i, '') || 'Untitled';
   try {
-    const res = await callMcpTool('app_save_draft', {
+    const res = await callMcpTool('speedgrapher_draft', {
+      action: 'save',
       workspace: state.workspacePath || '',
       id: state.activeDraftId || '',
       title,
@@ -469,7 +473,8 @@ export async function openRecoverableDraft(draft) {
   try {
     clearError();
     setSyncStatus('saving', 'Loading draft…');
-    const res = await callMcpTool('app_load_draft', {
+    const res = await callMcpTool('speedgrapher_draft', {
+      action: 'load',
       workspace: state.workspacePath || '',
       id: draftId,
     });
@@ -516,7 +521,8 @@ export async function dismissRecoverableDraft(draft) {
   onDraftBannerClearedCb?.();
   if (!draftId) return;
   try {
-    await callMcpTool('app_delete_draft', {
+    await callMcpTool('speedgrapher_draft', {
+      action: 'delete',
       workspace: state.workspacePath || '',
       id: draftId,
     });

@@ -606,18 +606,20 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	}
 
 	badCredRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_save_settings",
+		Name: "speedgrapher_config",
 		Arguments: map[string]any{
+			"action": "set",
 			"apiKey": "AIzaSyForbiddenFromIframe99",
 		},
 	})
 	if err == nil && !badCredRes.IsError {
-		t.Fatalf("expected app_save_settings to reject API key writes from iframe")
+		t.Fatalf("expected speedgrapher_config to reject API key writes")
 	}
 
 	saveRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_save_settings",
+		Name: "speedgrapher_config",
 		Arguments: map[string]any{
+			"action":    "set",
 			"workspace": workDir,
 			"workspaceConfig": map[string]any{
 				"modelOverride": "gemini-4-hydrogen",
@@ -636,9 +638,9 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("app_save_settings: %v", err)
+		t.Fatalf("speedgrapher_config: %v", err)
 	}
-	var saveOut SaveAppSettingsResult
+	var saveOut SpeedgrapherConfigResult
 	decodeStructured(t, saveRes, &saveOut)
 	if !saveOut.AISettings.Configured || !saveOut.AISettings.HasAPIKey || saveOut.WorkspaceConfig.ModelOverride != "gemini-4-hydrogen" || saveOut.WorkspaceConfig.ValeScope != "local" {
 		t.Fatalf("expected Layer 1 env auth + Layer 2 workspace override: %+v / %+v", saveOut.AISettings, saveOut.WorkspaceConfig)
@@ -864,7 +866,6 @@ func TestUICapabilityGate(t *testing.T) {
 	for _, toolName := range []string{
 		"app_get_state",
 		"app_get_settings",
-		"app_save_settings",
 		"app_list_dir",
 		"app_open_doc",
 		"app_create_doc",
@@ -876,10 +877,6 @@ func TestUICapabilityGate(t *testing.T) {
 		"app_ai_rewrite",
 		"app_tournament",
 		"app_save_scratch",
-		"app_list_drafts",
-		"app_save_draft",
-		"app_load_draft",
-		"app_delete_draft",
 		"app_test_model",
 		"app_wait_workspace_bind",
 		"app_configure_enterprise_auth",
@@ -1052,8 +1049,9 @@ func TestGitWorktreeDetectionAndLayer2RepoInheritance(t *testing.T) {
 
 	// Save Layer 2 workspace override in primary checkout.
 	saveRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_save_settings",
+		Name: "speedgrapher_config",
 		Arguments: map[string]any{
+			"action":    "set",
 			"workspace": primaryDir,
 			"workspaceConfig": map[string]any{
 				"modelOverride": "gemini-4-hydrogen",
@@ -1189,8 +1187,9 @@ func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
 
 	// 4. Layer 3 preferences persist to ${PLUGIN_DATA}/preferences.json (including when UI injects workspace: "").
 	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_save_settings",
+		Name: "speedgrapher_config",
 		Arguments: map[string]any{
+			"action":    "set",
 			"workspace": "",
 			"ui": map[string]any{
 				"studioMode": "editor",
@@ -1198,7 +1197,7 @@ func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
 			},
 		},
 	}); err != nil || res.IsError {
-		t.Fatalf("app_save_settings UI-only: err=%v res=%+v", err, res)
+		t.Fatalf("speedgrapher_config UI-only: err=%v res=%+v", err, res)
 	}
 	prefsPath := filepath.Join(rt.cfg.DataDir, "preferences.json")
 	if _, err := os.Stat(prefsPath); err != nil {
@@ -1706,10 +1705,11 @@ func TestTwoTierSettingsGlobalWorkspaceAndReset(t *testing.T) {
 		t.Fatalf("unexpected default effective settings: %+v", initState.Settings.Effective)
 	}
 
-	// 2. Save global tier preferences.
+	// 2. Save global tier preferences via speedgrapher_config(action="set").
 	globalRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_save_settings",
+		Name: "speedgrapher_config",
 		Arguments: map[string]any{
+			"action":    "set",
 			"workspace": wsDir,
 			"scope":     "global",
 			"patch": map[string]any{
@@ -1719,18 +1719,19 @@ func TestTwoTierSettingsGlobalWorkspaceAndReset(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("app_save_settings global: %v", err)
+		t.Fatalf("speedgrapher_config global: %v", err)
 	}
-	var globalOut SaveAppSettingsResult
+	var globalOut SpeedgrapherConfigResult
 	decodeStructured(t, globalRes, &globalOut)
 	if globalOut.Settings == nil || globalOut.Settings.Effective["themeMode"] != "dark" || globalOut.Settings.Effective["keyword"] != "global-kw" {
 		t.Fatalf("unexpected global settings result: %+v", globalOut.Settings)
 	}
 
-	// 3. Save workspace tier overrides.
+	// 3. Save workspace tier overrides via speedgrapher_config(action="set").
 	wsRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_save_settings",
+		Name: "speedgrapher_config",
 		Arguments: map[string]any{
+			"action":    "set",
 			"workspace": wsDir,
 			"scope":     "workspace",
 			"patch": map[string]any{
@@ -1740,43 +1741,62 @@ func TestTwoTierSettingsGlobalWorkspaceAndReset(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("app_save_settings workspace: %v", err)
+		t.Fatalf("speedgrapher_config workspace: %v", err)
 	}
-	var wsOut SaveAppSettingsResult
+	var wsOut SpeedgrapherConfigResult
 	decodeStructured(t, wsRes, &wsOut)
 	if wsOut.Settings == nil || wsOut.Settings.Effective["keyword"] != "ws-kw" || wsOut.Settings.Effective["themeMode"] != "dark" || len(wsOut.Settings.Overrides) != 2 {
 		t.Fatalf("unexpected workspace override settings: %+v", wsOut.Settings)
 	}
 
-	// 4. reset_key removes a single workspace override, falling back to global.
-	resetKeyRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_save_settings",
+	// 3b. Read effective settings and override indicators via speedgrapher_config(action="get").
+	getRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "speedgrapher_config",
 		Arguments: map[string]any{
+			"action":    "get",
 			"workspace": wsDir,
-			"reset_key": "keyword",
 		},
 	})
 	if err != nil {
-		t.Fatalf("app_save_settings reset_key: %v", err)
+		t.Fatalf("speedgrapher_config get: %v", err)
 	}
-	var resetKeyOut SaveAppSettingsResult
+	var getOut SpeedgrapherConfigResult
+	decodeStructured(t, getRes, &getOut)
+	if getOut.Settings == nil || getOut.Settings.Effective["keyword"] != "ws-kw" || len(getOut.Settings.Overrides) != 2 {
+		t.Fatalf("unexpected get settings result: %+v", getOut.Settings)
+	}
+
+	// 4. action="reset" with key removes a single workspace override, falling back to global.
+	resetKeyRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "speedgrapher_config",
+		Arguments: map[string]any{
+			"action":    "reset",
+			"workspace": wsDir,
+			"key":       "keyword",
+		},
+	})
+	if err != nil {
+		t.Fatalf("speedgrapher_config reset key: %v", err)
+	}
+	var resetKeyOut SpeedgrapherConfigResult
 	decodeStructured(t, resetKeyRes, &resetKeyOut)
 	if resetKeyOut.Settings == nil || resetKeyOut.Settings.Effective["keyword"] != "global-kw" || resetKeyOut.Settings.Effective["valeScope"] != "global" || len(resetKeyOut.Settings.Overrides) != 1 {
 		t.Fatalf("unexpected reset_key settings: %+v", resetKeyOut.Settings)
 	}
 
-	// 5. reset_workspace clears all workspace overrides.
+	// 5. action="reset" with reset_workspace=true clears all workspace overrides.
 	resetWSRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_save_settings",
+		Name: "speedgrapher_config",
 		Arguments: map[string]any{
+			"action":          "reset",
 			"workspace":       wsDir,
 			"reset_workspace": true,
 		},
 	})
 	if err != nil {
-		t.Fatalf("app_save_settings reset_workspace: %v", err)
+		t.Fatalf("speedgrapher_config reset workspace: %v", err)
 	}
-	var resetWSOut SaveAppSettingsResult
+	var resetWSOut SpeedgrapherConfigResult
 	decodeStructured(t, resetWSRes, &resetWSOut)
 	if resetWSOut.Settings == nil || len(resetWSOut.Settings.Overrides) != 0 || resetWSOut.Settings.Effective["valeScope"] != "local" || resetWSOut.Settings.Effective["themeMode"] != "dark" {
 		t.Fatalf("unexpected reset_workspace settings: %+v", resetWSOut.Settings)
@@ -1840,74 +1860,76 @@ func TestScopedDraftsCRUDAndIsolation(t *testing.T) {
 
 	// 1. Save an unbound draft (workspace omitted).
 	saveUnboundRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_save_draft",
+		Name: "speedgrapher_draft",
 		Arguments: map[string]any{
+			"action":  "save",
 			"title":   "Morning Notes",
 			"content": "# Morning Notes\n\nUnbound thoughts.\n",
 		},
 	})
 	if err != nil {
-		t.Fatalf("app_save_draft unbound: %v", err)
+		t.Fatalf("speedgrapher_draft save unbound: %v", err)
 	}
-	var saveUnboundOut SaveDraftResult
+	var saveUnboundOut SpeedgrapherDraftResult
 	decodeStructured(t, saveUnboundRes, &saveUnboundOut)
-	if saveUnboundOut.Draft.Name != "morning-notes.md" || saveUnboundOut.Draft.Scope != drafts.ScopeUnbound {
+	if saveUnboundOut.Draft == nil || saveUnboundOut.Draft.Name != "morning-notes.md" || saveUnboundOut.Draft.Scope != drafts.ScopeUnbound {
 		t.Fatalf("unexpected unbound draft meta: %+v", saveUnboundOut.Draft)
 	}
 
 	// 2. Save a bound draft in wsA.
 	saveARes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_save_draft",
+		Name: "speedgrapher_draft",
 		Arguments: map[string]any{
+			"action":    "save",
 			"workspace": wsA,
 			"id":        "launch-post.md",
 			"content":   "# Launch Post\n\nBound to workspace A.\n",
 		},
 	})
 	if err != nil {
-		t.Fatalf("app_save_draft wsA: %v", err)
+		t.Fatalf("speedgrapher_draft save wsA: %v", err)
 	}
-	var saveAOut SaveDraftResult
+	var saveAOut SpeedgrapherDraftResult
 	decodeStructured(t, saveARes, &saveAOut)
-	if saveAOut.Draft.Name != "launch-post.md" || saveAOut.Draft.Scope != drafts.ScopeWorkspace {
+	if saveAOut.Draft == nil || saveAOut.Draft.Name != "launch-post.md" || saveAOut.Draft.Scope != drafts.ScopeWorkspace {
 		t.Fatalf("unexpected wsA draft meta: %+v", saveAOut.Draft)
 	}
 
 	// 3. List drafts in each scope: prove zero cross-contamination between unbound, wsA, and wsB.
 	listUnboundRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "app_list_drafts",
-		Arguments: map[string]any{},
+		Name:      "speedgrapher_draft",
+		Arguments: map[string]any{"action": "list"},
 	})
 	if err != nil {
-		t.Fatalf("app_list_drafts unbound: %v", err)
+		t.Fatalf("speedgrapher_draft list unbound: %v", err)
 	}
-	var listUnboundOut ListDraftsResult
+	var listUnboundOut SpeedgrapherDraftResult
 	decodeStructured(t, listUnboundRes, &listUnboundOut)
 	if len(listUnboundOut.Drafts) != 1 || listUnboundOut.Drafts[0].Name != "morning-notes.md" {
 		t.Fatalf("expected only unbound draft, got %+v", listUnboundOut.Drafts)
 	}
 
 	listARes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "app_list_drafts",
-		Arguments: map[string]any{"workspace": wsA},
+		Name:      "speedgrapher_draft",
+		Arguments: map[string]any{"action": "list", "workspace": wsA},
 	})
 	if err != nil {
-		t.Fatalf("app_list_drafts wsA: %v", err)
+		t.Fatalf("speedgrapher_draft list wsA: %v", err)
 	}
-	var listAOut ListDraftsResult
+	var listAOut SpeedgrapherDraftResult
 	decodeStructured(t, listARes, &listAOut)
 	if len(listAOut.Drafts) != 1 || listAOut.Drafts[0].Name != "launch-post.md" {
 		t.Fatalf("expected only wsA draft, got %+v", listAOut.Drafts)
 	}
 
 	listBRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "app_list_drafts",
-		Arguments: map[string]any{"workspace": wsB},
+		Name:      "speedgrapher_draft",
+		Arguments: map[string]any{"action": "list", "workspace": wsB},
 	})
 	if err != nil {
-		t.Fatalf("app_list_drafts wsB: %v", err)
+		t.Fatalf("speedgrapher_draft list wsB: %v", err)
 	}
-	var listBOut ListDraftsResult
+	var listBOut SpeedgrapherDraftResult
 	decodeStructured(t, listBRes, &listBOut)
 	if len(listBOut.Drafts) != 0 {
 		t.Fatalf("expected 0 drafts in wsB, got %+v", listBOut.Drafts)
@@ -1929,24 +1951,26 @@ func TestScopedDraftsCRUDAndIsolation(t *testing.T) {
 
 	// 5. Load drafts from matching scopes succeeds; loading across scopes fails.
 	loadARes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_load_draft",
+		Name: "speedgrapher_draft",
 		Arguments: map[string]any{
+			"action":    "load",
 			"workspace": wsA,
 			"id":        "launch-post.md",
 		},
 	})
 	if err != nil {
-		t.Fatalf("app_load_draft wsA: %v", err)
+		t.Fatalf("speedgrapher_draft load wsA: %v", err)
 	}
-	var loadAOut LoadDraftResult
+	var loadAOut SpeedgrapherDraftResult
 	decodeStructured(t, loadARes, &loadAOut)
-	if loadAOut.Content != "# Launch Post\n\nBound to workspace A.\n" || loadAOut.Draft.Name != "launch-post.md" {
+	if loadAOut.Content != "# Launch Post\n\nBound to workspace A.\n" || loadAOut.Draft == nil || loadAOut.Draft.Name != "launch-post.md" {
 		t.Fatalf("unexpected loadAOut: %+v", loadAOut)
 	}
 
 	crossLoadRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_load_draft",
+		Name: "speedgrapher_draft",
 		Arguments: map[string]any{
+			"action":    "load",
 			"workspace": wsA,
 			"id":        "morning-notes.md",
 		},
@@ -1957,45 +1981,122 @@ func TestScopedDraftsCRUDAndIsolation(t *testing.T) {
 
 	// 6. Delete draft in wsA leaves unbound draft untouched.
 	delARes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_delete_draft",
+		Name: "speedgrapher_draft",
 		Arguments: map[string]any{
+			"action":    "delete",
 			"workspace": wsA,
 			"id":        "launch-post.md",
 		},
 	})
 	if err != nil {
-		t.Fatalf("app_delete_draft wsA: %v", err)
+		t.Fatalf("speedgrapher_draft delete wsA: %v", err)
 	}
-	var delAOut DeleteDraftResult
+	var delAOut SpeedgrapherDraftResult
 	decodeStructured(t, delARes, &delAOut)
 	if !delAOut.OK {
-		t.Fatalf("expected ok=true from app_delete_draft, got %+v", delAOut)
+		t.Fatalf("expected ok=true from speedgrapher_draft delete, got %+v", delAOut)
 	}
 
 	listAAfterRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "app_list_drafts",
-		Arguments: map[string]any{"workspace": wsA},
+		Name:      "speedgrapher_draft",
+		Arguments: map[string]any{"action": "list", "workspace": wsA},
 	})
 	if err != nil {
-		t.Fatalf("app_list_drafts wsA after delete: %v", err)
+		t.Fatalf("speedgrapher_draft list wsA after delete: %v", err)
 	}
-	var listAAfterOut ListDraftsResult
+	var listAAfterOut SpeedgrapherDraftResult
 	decodeStructured(t, listAAfterRes, &listAAfterOut)
 	if len(listAAfterOut.Drafts) != 0 {
 		t.Fatalf("expected 0 drafts in wsA after delete, got %+v", listAAfterOut.Drafts)
 	}
 
 	loadUnboundRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "app_load_draft",
-		Arguments: map[string]any{"id": "morning-notes.md"},
+		Name:      "speedgrapher_draft",
+		Arguments: map[string]any{"action": "load", "id": "morning-notes.md"},
 	})
 	if err != nil {
-		t.Fatalf("app_load_draft unbound after wsA delete: %v", err)
+		t.Fatalf("speedgrapher_draft load unbound after wsA delete: %v", err)
 	}
-	var loadUnboundOut LoadDraftResult
+	var loadUnboundOut SpeedgrapherDraftResult
 	decodeStructured(t, loadUnboundRes, &loadUnboundOut)
 	if loadUnboundOut.Content != "# Morning Notes\n\nUnbound thoughts.\n" {
 		t.Fatalf("unexpected unbound content: %+v", loadUnboundOut)
+	}
+}
+
+func TestSpeedgrapherDraftAndConfigModelVisibilityAndRetirement(t *testing.T) {
+	ctx := context.Background()
+	// Connect as a non-UI (model-only) client to prove both tools work for Host AI without UI capability.
+	session, _, cleanup := setupTestMCPAppWithUI(t, nil, "", false)
+	defer cleanup()
+
+	res, err := session.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	toolsByName := map[string]*mcp.Tool{}
+	for _, tool := range res.Tools {
+		toolsByName[tool.Name] = tool
+	}
+
+	// All 5 retired app_* wrappers must be completely absent from tools/list.
+	for _, retired := range []string{
+		"app_save_settings",
+		"app_list_drafts",
+		"app_save_draft",
+		"app_load_draft",
+		"app_delete_draft",
+	} {
+		if _, found := toolsByName[retired]; found {
+			t.Errorf("retired wrapper %s must not be registered in tools/list", retired)
+		}
+	}
+
+	// Both speedgrapher_draft and speedgrapher_config must advertise visibility: ["model", "app"].
+	for _, name := range []string{"speedgrapher_draft", "speedgrapher_config"} {
+		tool, ok := toolsByName[name]
+		if !ok {
+			t.Fatalf("expected %s to be registered in tools/list", name)
+		}
+		metaBytes, _ := json.Marshal(tool.Meta)
+		var metaMap map[string]any
+		_ = json.Unmarshal(metaBytes, &metaMap)
+		uiMeta, _ := metaMap["ui"].(map[string]any)
+		vis, _ := uiMeta["visibility"].([]any)
+		if len(vis) != 2 || vis[0] != "model" || vis[1] != "app" {
+			t.Errorf("%s visibility = %#v, want [model app]", name, vis)
+		}
+	}
+
+	// Model client can call speedgrapher_draft and speedgrapher_config directly.
+	draftRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "speedgrapher_draft",
+		Arguments: map[string]any{"action": "list"},
+	})
+	if err != nil || draftRes.IsError {
+		t.Fatalf("model client speedgrapher_draft(list) failed: err=%v res=%+v", err, draftRes)
+	}
+
+	cfgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "speedgrapher_config",
+		Arguments: map[string]any{"action": "get"},
+	})
+	if err != nil || cfgRes.IsError {
+		t.Fatalf("model client speedgrapher_config(get) failed: err=%v res=%+v", err, cfgRes)
+	}
+
+	// Zero-secret enforcement on speedgrapher_config patch keys.
+	for _, secretKey := range []string{"apiKey", "gemini_api_key", "token", "secret"} {
+		badRes, badErr := session.CallTool(ctx, &mcp.CallToolParams{
+			Name: "speedgrapher_config",
+			Arguments: map[string]any{
+				"action": "set",
+				"patch":  map[string]any{secretKey: "super-secret"},
+			},
+		})
+		if badErr == nil && (badRes == nil || !badRes.IsError) {
+			t.Errorf("expected speedgrapher_config to reject secret key %q", secretKey)
+		}
 	}
 }
 

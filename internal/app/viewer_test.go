@@ -110,16 +110,17 @@ func TestMarkdownFileViewerOptInLifecycle(t *testing.T) {
 		t.Fatalf("expected %s to be absent by default, but found it in tools/list", ViewMarkdownFileToolName)
 	}
 
-	// 2. Toggle ON via app_save_settings -> registers tool + emits notifications/tools/list_changed.
+	// 2. Toggle ON via speedgrapher_config -> registers tool + emits notifications/tools/list_changed.
 	saveRes, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "app_save_settings",
+		Name: "speedgrapher_config",
 		Arguments: map[string]any{
-			"scope": "global",
-			"patch": map[string]any{"markdownFileViewer": true},
+			"action": "set",
+			"scope":  "global",
+			"patch":  map[string]any{"markdownFileViewer": true},
 		},
 	})
 	if err != nil {
-		t.Fatalf("app_save_settings(ON) failed: %v", err)
+		t.Fatalf("speedgrapher_config(ON) failed: %v", err)
 	}
 	if saveRes.IsError {
 		var msg string
@@ -128,7 +129,7 @@ func TestMarkdownFileViewerOptInLifecycle(t *testing.T) {
 				msg += tc.Text
 			}
 		}
-		t.Fatalf("app_save_settings(ON) returned tool error: %s", msg)
+		t.Fatalf("speedgrapher_config(ON) returned tool error: %s", msg)
 	}
 	waitForCount(t, &listChanged, 1)
 
@@ -219,19 +220,20 @@ func TestMarkdownFileViewerOptInLifecycle(t *testing.T) {
 	}
 	cleanup2()
 
-	// 6. Toggle OFF via app_save_settings -> unregisters tool + emits notifications/tools/list_changed.
+	// 6. Toggle OFF via speedgrapher_config -> unregisters tool + emits notifications/tools/list_changed.
 	offRes, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "app_save_settings",
+		Name: "speedgrapher_config",
 		Arguments: map[string]any{
-			"scope": "global",
-			"patch": map[string]any{"markdownFileViewer": false},
+			"action": "set",
+			"scope":  "global",
+			"patch":  map[string]any{"markdownFileViewer": false},
 		},
 	})
 	if err != nil {
-		t.Fatalf("app_save_settings(OFF) failed: %v", err)
+		t.Fatalf("speedgrapher_config(OFF) failed: %v", err)
 	}
 	if offRes.IsError {
-		t.Fatalf("app_save_settings(OFF) returned tool error: %+v", offRes.Content)
+		t.Fatalf("speedgrapher_config(OFF) returned tool error: %+v", offRes.Content)
 	}
 	waitForCount(t, &listChanged, 2)
 

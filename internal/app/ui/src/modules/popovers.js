@@ -1239,7 +1239,8 @@ export async function saveTwoTierSetting(scope, patch = {}) {
   renderSettingsPopover();
   try {
     clearError();
-    const res = await callMcpTool('app_save_settings', {
+    const res = await callMcpTool('speedgrapher_config', {
+      action: 'set',
       scope: targetScope,
       patch,
       workspace: state.workspacePath || '',
@@ -1267,9 +1268,10 @@ export async function resetTwoTierSettingKey(key) {
   renderSettingsPopover();
   try {
     clearError();
-    const res = await callMcpTool('app_save_settings', {
+    const res = await callMcpTool('speedgrapher_config', {
+      action: 'reset',
       scope: 'workspace',
-      reset_key: key,
+      key,
       workspace: state.workspacePath || '',
     });
     if (res?.settings) {
@@ -1300,7 +1302,8 @@ export async function resetAllWorkspaceSettings() {
   renderSettingsPopover();
   try {
     clearError();
-    const res = await callMcpTool('app_save_settings', {
+    const res = await callMcpTool('speedgrapher_config', {
+      action: 'reset',
       scope: 'workspace',
       reset_workspace: true,
       workspace: state.workspacePath || '',

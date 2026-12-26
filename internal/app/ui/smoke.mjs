@@ -119,11 +119,21 @@ function createToolHandlers({ bound, aiConfigured }) {
       rejected: true,
       rejectReason: 'No active workspace is attached to this conversation. Open a project folder or continue in unbound mode.',
     }),
-    app_save_draft: (args) => ({
-      draft: { id: String(args.id || 'draft-1'), title: String(args.title || 'Untitled'), scope: bound ? 'workspace' : 'unbound' },
-    }),
-    app_save_settings: () => ({
-      ok: true,
+    speedgrapher_draft: (args) => {
+      if (args.action === 'save') {
+        return {
+          action: 'save',
+          ok: true,
+          draft: { id: String(args.id || 'draft-1'), title: String(args.title || 'Untitled'), scope: bound ? 'workspace' : 'unbound' },
+        };
+      }
+      if (args.action === 'list') {
+        return { action: 'list', drafts: [] };
+      }
+      return { action: String(args.action || ''), ok: true };
+    },
+    speedgrapher_config: (args) => ({
+      action: String(args.action || 'get'),
       settings: makeSettingsSnapshot(bound),
     }),
     app_test_model: (args) => ({
