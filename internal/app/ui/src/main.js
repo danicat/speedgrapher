@@ -85,6 +85,11 @@ import {
   renderSeoAndGeoPopover,
   renderSettingsPopover,
   refreshSettingsState,
+  commitPendingSettings,
+  discardPendingSettings,
+  onSettingsScopeChanged,
+  getCurrentThemePreference,
+  applyLiveThemePreview,
   saveWorkspaceSettingsPatch,
   showLensPopover,
   showBlockDiagnosticPopover,
@@ -546,11 +551,18 @@ function mountAIAuthAndSettingsDialogs() {
   settingsDialog = createSettingsDialog({
     title: 'Settings',
     modalStack: sharedModalStack,
+    transactional: true,
+    onSave: () => commitPendingSettings(),
+    onDiscard: () => discardPendingSettings(),
+    themePreview: {
+      getCurrent: () => getCurrentThemePreference(),
+      apply: (pref) => applyLiveThemePreview(pref),
+    },
     scopes: {
       workspaceBound: Boolean(state.workspacePath),
       workspaceLabel: state.worktree?.repo || '',
       onScopeChange: () => {
-        renderSettingsPopover();
+        onSettingsScopeChanged();
       },
     },
     onConfigureAuth: () => {
@@ -560,7 +572,7 @@ function mountAIAuthAndSettingsDialogs() {
     },
     onOpen: () => {
       state.settingsPopoverOpen = true;
-      renderSettingsPopover();
+      discardPendingSettings();
       refreshSettingsState();
     },
     onClose: () => {

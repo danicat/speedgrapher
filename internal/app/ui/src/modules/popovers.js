@@ -531,7 +531,6 @@ export async function setValeRuleEnabled(ruleId, enabled, scopeOverride = undefi
     });
     updateValeStateFromResponse(res, targetScope);
     renderValeRulesTab();
-    flashSettingsSaved(targetScope === 'local' ? 'workspace' : 'plugin');
     await syncDocumentToDisk(
       'user',
       `${enabled ? 'Enabled' : 'Muted'} Vale rule ${ruleId} (${targetScope})`,
@@ -556,7 +555,6 @@ export async function resetValeRuleToGlobal(ruleId) {
     });
     updateValeStateFromResponse(res, currentScope);
     renderValeRulesTab();
-    flashSettingsSaved('workspace');
     await syncDocumentToDisk('user', `Reset project override for Vale rule ${ruleId}`, {
       forceRender: true,
     });
@@ -597,7 +595,6 @@ export async function addTermToValeVocab(term, scopeOverride = undefined) {
     });
     updateValeStateFromResponse(res, targetScope);
     renderVocabTab();
-    flashSettingsSaved(targetScope === 'local' ? 'workspace' : 'plugin');
     showStudioToast(`Added "${clean}" to vocabulary`);
     await syncDocumentToDisk('user', `Added "${clean}" to ${targetScope} vocabulary`, { forceRender: true });
   } catch (err) {
@@ -623,7 +620,6 @@ export async function removeTermFromValeVocab(term, scopeOverride = undefined) {
     });
     updateValeStateFromResponse(res, uiScope);
     renderVocabTab();
-    flashSettingsSaved(targetScope === 'local' ? 'workspace' : 'plugin');
     await syncDocumentToDisk('user', `Removed "${clean}" from ${targetScope} vocabulary`, { forceRender: true });
   } catch (err) {
     showError(`Failed to remove "${clean}" from vocabulary: ${err.message}`);
@@ -1129,6 +1125,279 @@ export async function refreshSettingsState() {
   updateHeaderTelemetry();
 }
 
+let pendingSettingsPatches = { global: {}, workspace: {} };
+let pendingModelState = { dirty: false, valid: true, verified: true, modelId: '' };
+let verifiedStagedModel = { scope: '', modelId: '' };
+let settingsSessionGen = 0;
+let modelSelectorScope = '';
+let modelSelectorSnapshotKey = '';
+
+function settingsValuesEqual(key, a, b) {
+  if (key === 'activeLenses') {
+    const arrA = Array.isArray(a) ? Array.from(new Set(a.map((x) => String(x).toLowerCase()))).sort() : [];
+    const arrB = Array.isArray(b) ? Array.from(new Set(b.map((x) => String(x).toLowerCase()))).sort() : [];
+    if (arrA.length !== arrB.length) return false;
+    return arrA.every((v, i) => v === arrB[i]);
+  }
+  return a === b;
+}
+
+function hasPendingSettingsChanges() {
+  return (
+    Object.keys(pendingSettingsPatches.global).length > 0 ||
+    Object.keys(pendingSettingsPatches.workspace).length > 0 ||
+    pendingModelState.dirty
+  );
+}
+
+function getEffectiveDraftSettings() {
+  let draft = state.twoTierSettings;
+  if (Object.keys(pendingSettingsPatches.global).length > 0) {
+    draft = applySettingsPatch(draft, 'global', pendingSettingsPatches.global);
+  }
+  if (state.workspacePath && Object.keys(pendingSettingsPatches.workspace).length > 0) {
+    const wsSetPatch = {};
+    for (const [k, v] of Object.entries(pendingSettingsPatches.workspace)) {
+      if (v === null) {
+        draft = resetWorkspaceOverrideKey(draft, k);
+      } else {
+        wsSetPatch[k] = v;
+      }
+    }
+    if (Object.keys(wsSetPatch).length > 0) {
+      draft = applySettingsPatch(draft, 'workspace', wsSetPatch);
+    }
+  }
+  return draft;
+}
+
+function buildModelSelectorSnapshot(defaultModelId) {
+  const wsResetPending = pendingSettingsPatches.workspace.model === null;
+  return {
+    globalModel: typeof state.twoTierSettings.global?.model === 'string' ? state.twoTierSettings.global.model : '',
+    workspaceModel:
+      !wsResetPending && typeof state.twoTierSettings.workspace?.model === 'string'
+        ? state.twoTierSettings.workspace.model
+        : '',
+    workspaceBound: Boolean(state.workspacePath),
+    workspaceOverridden: !wsResetPending && isWorkspaceOverridden(state.twoTierSettings, 'model'),
+    defaultModel: defaultModelId,
+  };
+}
+
+function syncSettingsDialogDirtyState() {
+  if (!settingsDialogHandle) return;
+  settingsDialogHandle.setDirty(hasPendingSettingsChanges());
+  if (pendingModelState.dirty && (!pendingModelState.valid || !pendingModelState.verified)) {
+    settingsDialogHandle.setSaveDisabled(
+      true,
+      'Run Test to verify the custom model ID before saving.'
+    );
+  } else {
+    settingsDialogHandle.setSaveDisabled(false);
+  }
+}
+
+export function getCurrentThemePreference() {
+  const val = state.twoTierSettings?.effective?.theme;
+  if (val === 'light' || val === 'dark') return val;
+  return 'system';
+}
+
+export function applyLiveThemePreview(pref) {
+  if (pref === 'light' || pref === 'dark') {
+    applyKitTheme(pref);
+    applyThemeMode(pref, 'user');
+  } else {
+    applyKitTheme(state.hostTheme);
+    applyThemeMode(state.hostTheme, 'host');
+  }
+}
+
+function syncDraftThemePreview() {
+  const effTheme = getEffectiveDraftSettings().effective?.theme;
+  const previewPref = effTheme === 'light' || effTheme === 'dark' ? effTheme : 'system';
+  settingsDialogHandle?.previewTheme?.(previewPref);
+}
+
+function stageTwoTierSetting(scope, patch = {}) {
+  const targetScope = scope === 'workspace' && state.workspacePath ? 'workspace' : 'global';
+  const nextBucket = { ...pendingSettingsPatches[targetScope] };
+  const persistedWs = state.twoTierSettings.workspace || {};
+
+  for (const [k, nextVal] of Object.entries(patch)) {
+    if (targetScope === 'global') {
+      const persistedGlobalVal = getScopedSettingValue(state.twoTierSettings, 'global', k);
+      if (settingsValuesEqual(k, nextVal, persistedGlobalVal)) {
+        delete nextBucket[k];
+      } else {
+        nextBucket[k] = nextVal;
+      }
+    } else {
+      const hasPersistedWs = Object.prototype.hasOwnProperty.call(persistedWs, k);
+      if (hasPersistedWs && settingsValuesEqual(k, nextVal, persistedWs[k])) {
+        delete nextBucket[k];
+      } else {
+        nextBucket[k] = nextVal;
+      }
+    }
+  }
+  pendingSettingsPatches[targetScope] = nextBucket;
+
+  if (Object.prototype.hasOwnProperty.call(patch, 'theme')) {
+    syncDraftThemePreview();
+  }
+  syncSettingsDialogDirtyState();
+  renderSettingsPopover();
+}
+
+function stageWorkspaceResetKey(key) {
+  if (!state.workspacePath || !key) return;
+  const persistedWs = state.twoTierSettings.workspace || {};
+  const hasPersistedWs = Object.prototype.hasOwnProperty.call(persistedWs, key);
+  const nextWs = { ...pendingSettingsPatches.workspace };
+  if (hasPersistedWs) {
+    nextWs[key] = null;
+  } else {
+    delete nextWs[key];
+  }
+  pendingSettingsPatches.workspace = nextWs;
+
+  if (key === 'model') {
+    const activeScope = settingsDialogHandle?.getScope?.() || 'global';
+    const shouldRestoreGlobal =
+      activeScope === 'global' &&
+      (pendingModelState.dirty || typeof pendingSettingsPatches.global.model === 'string');
+    const restoreGen = settingsSessionGen;
+    const stagedGlobalInput = shouldRestoreGlobal ? (modelSelectorHandle?.getModelId?.() ?? '') : '';
+    const restoreVerifiedId =
+      shouldRestoreGlobal &&
+      typeof pendingSettingsPatches.global.model === 'string' &&
+      pendingSettingsPatches.global.model === stagedGlobalInput
+        ? stagedGlobalInput
+        : '';
+    if (activeScope === 'workspace') {
+      pendingModelState = { dirty: false, valid: true, verified: true, modelId: '' };
+      verifiedStagedModel = { scope: '', modelId: '' };
+    }
+    const defaultModelId = state.aiSettings?.defaultModel || 'gemini-helium';
+    const nextSnap = buildModelSelectorSnapshot(defaultModelId);
+    modelSelectorSnapshotKey = JSON.stringify(nextSnap);
+    modelSelectorHandle?.setSnapshot?.(nextSnap);
+    if (shouldRestoreGlobal) {
+      Promise.resolve().then(() =>
+        Promise.resolve().then(() => {
+          if (
+            restoreGen !== settingsSessionGen ||
+            !settingsDialogHandle?.dialog?.open ||
+            settingsDialogHandle.getScope() !== 'global' ||
+            !modelSelectorHandle
+          ) {
+            return;
+          }
+          if (restoreVerifiedId) {
+            verifiedStagedModel = { scope: 'global', modelId: restoreVerifiedId };
+          }
+          modelSelectorHandle.setModelId(stagedGlobalInput);
+        })
+      );
+    }
+  }
+  if (key === 'theme') {
+    syncDraftThemePreview();
+  }
+  syncSettingsDialogDirtyState();
+  renderSettingsPopover();
+}
+
+function stageWorkspaceResetAll() {
+  if (!state.workspacePath) return;
+  const persistedWs = state.twoTierSettings.workspace || {};
+  const nextWs = {};
+  for (const k of Object.keys(persistedWs)) {
+    nextWs[k] = null;
+  }
+  pendingSettingsPatches.workspace = nextWs;
+  pendingModelState = { dirty: false, valid: true, verified: true, modelId: '' };
+  verifiedStagedModel = { scope: '', modelId: '' };
+  const defaultModelId = state.aiSettings?.defaultModel || 'gemini-helium';
+  const nextSnap = buildModelSelectorSnapshot(defaultModelId);
+  modelSelectorSnapshotKey = JSON.stringify(nextSnap);
+  modelSelectorHandle?.setSnapshot?.(nextSnap);
+  syncDraftThemePreview();
+  syncSettingsDialogDirtyState();
+  renderSettingsPopover();
+}
+
+export function onSettingsScopeChanged() {
+  settingsSessionGen += 1;
+  verifiedStagedModel = { scope: '', modelId: '' };
+  renderSettingsPopover();
+}
+
+export function discardPendingSettings() {
+  settingsSessionGen += 1;
+  pendingSettingsPatches = { global: {}, workspace: {} };
+  pendingModelState = { dirty: false, valid: true, verified: true, modelId: '' };
+  verifiedStagedModel = { scope: '', modelId: '' };
+  const defaultModelId = state.aiSettings?.defaultModel || 'gemini-helium';
+  const persistedSnap = buildModelSelectorSnapshot(defaultModelId);
+  modelSelectorSnapshotKey = JSON.stringify(persistedSnap);
+  modelSelectorHandle?.setSnapshot?.(persistedSnap);
+  syncSettingsDialogDirtyState();
+  renderSettingsPopover();
+}
+
+export async function commitPendingSettings() {
+  if (pendingModelState.dirty && (!pendingModelState.valid || !pendingModelState.verified)) {
+    throw new Error('Run Test to verify the custom model ID before saving.');
+  }
+  const globalPatch = { ...pendingSettingsPatches.global };
+  const workspacePatch = { ...pendingSettingsPatches.workspace };
+  if (Object.keys(globalPatch).length > 0) {
+    await saveTwoTierSetting('global', globalPatch, { skipRerender: true, throwOnError: true });
+    pendingSettingsPatches.global = {};
+  }
+  if (state.workspacePath && Object.keys(workspacePatch).length > 0) {
+    const wsSetPatch = {};
+    const wsResetKeys = [];
+    for (const [k, v] of Object.entries(workspacePatch)) {
+      if (v === null) wsResetKeys.push(k);
+      else wsSetPatch[k] = v;
+    }
+    const persistedWsKeys = Object.keys(state.twoTierSettings.workspace || {});
+    const resettingAllPersisted =
+      Object.keys(wsSetPatch).length === 0 &&
+      persistedWsKeys.length > 1 &&
+      persistedWsKeys.every((k) => wsResetKeys.includes(k));
+    if (resettingAllPersisted) {
+      await resetAllWorkspaceSettings({ skipRerender: true, throwOnError: true });
+      pendingSettingsPatches.workspace = {};
+    } else {
+      for (const k of wsResetKeys) {
+        await resetTwoTierSettingKey(k, { skipRerender: true, throwOnError: true });
+        delete pendingSettingsPatches.workspace[k];
+      }
+      if (Object.keys(wsSetPatch).length > 0) {
+        await saveTwoTierSetting('workspace', wsSetPatch, { skipRerender: true, throwOnError: true });
+        for (const k of Object.keys(wsSetPatch)) {
+          delete pendingSettingsPatches.workspace[k];
+        }
+      }
+    }
+  }
+  settingsSessionGen += 1;
+  pendingSettingsPatches = { global: {}, workspace: {} };
+  pendingModelState = { dirty: false, valid: true, verified: true, modelId: '' };
+  verifiedStagedModel = { scope: '', modelId: '' };
+  const defaultModelId = state.aiSettings?.defaultModel || 'gemini-helium';
+  const persistedSnap = buildModelSelectorSnapshot(defaultModelId);
+  modelSelectorSnapshotKey = JSON.stringify(persistedSnap);
+  modelSelectorHandle?.setSnapshot?.(persistedSnap);
+  syncSettingsDialogDirtyState();
+  showStudioToast('Settings saved', { tone: 'success' });
+}
+
 export function toggleSettingsPopover(forceOpen = undefined) {
   if (!settingsDialogHandle) return;
   const isOpen = Boolean(settingsDialogHandle.dialog?.open);
@@ -1137,15 +1406,12 @@ export function toggleSettingsPopover(forceOpen = undefined) {
     closeAllPopovers();
     state.settingsPopoverOpen = true;
     settingsDialogHandle.setWorkspaceBound(Boolean(state.workspacePath), getWorkspaceDisplayName());
-    renderSettingsPopover();
-    refreshSettingsState();
     if (state.workspacePath) {
       loadValeRulesAndVocab(state.workspaceConfig?.valeScope || state.valeRulesData.scope || 'local');
     }
     settingsDialogHandle.open();
   } else {
-    state.settingsPopoverOpen = false;
-    settingsDialogHandle.close();
+    settingsDialogHandle.requestClose();
   }
 }
 
@@ -1155,17 +1421,6 @@ function getWorkspaceDisplayName() {
     return pathBasename(state.workspacePath) || state.workspacePath;
   }
   return '';
-}
-
-export function flashSettingsSaved(scope = 'global') {
-  const statusEl = document.getElementById('settings-save-status-text');
-  if (!statusEl) return;
-  if (scope === 'workspace') {
-    const wsName = getWorkspaceDisplayName() || 'workspace';
-    statusEl.textContent = `Saved for ${wsName}`;
-  } else {
-    statusEl.textContent = 'All changes saved';
-  }
 }
 
 export function openAISetupView(opts = {}) {
@@ -1232,14 +1487,8 @@ function applyEffectiveSettingSideEffects(key, val) {
 
 export async function saveTwoTierSetting(scope, patch = {}, opts = {}) {
   const skipRerender = Boolean(opts.skipRerender);
+  const throwOnError = Boolean(opts.throwOnError);
   const targetScope = scope === 'workspace' && state.workspacePath ? 'workspace' : 'global';
-  state.twoTierSettings = applySettingsPatch(state.twoTierSettings, targetScope, patch);
-  for (const k of Object.keys(patch)) {
-    applyEffectiveSettingSideEffects(k, state.twoTierSettings.effective[k]);
-  }
-  if (!skipRerender) {
-    renderSettingsPopover();
-  }
   try {
     clearError();
     const res = await callMcpTool('speedgrapher_config', {
@@ -1248,6 +1497,7 @@ export async function saveTwoTierSetting(scope, patch = {}, opts = {}) {
       patch,
       workspace: state.workspacePath || '',
     });
+    state.twoTierSettings = applySettingsPatch(state.twoTierSettings, targetScope, patch);
     if (res?.aiSettings) {
       state.aiSettings = { ...state.aiSettings, ...res.aiSettings };
     }
@@ -1257,23 +1507,24 @@ export async function saveTwoTierSetting(scope, patch = {}, opts = {}) {
     if (res?.settings) {
       applyTwoTierSettingsFromPayload(res);
     }
+    for (const k of Object.keys(patch)) {
+      applyEffectiveSettingSideEffects(k, state.twoTierSettings.effective[k]);
+    }
     if (!skipRerender) {
       renderSettingsPopover();
     }
-    flashSettingsSaved(targetScope);
   } catch (err) {
-    showError('Could not save that setting. Check disk permissions and try again.');
-    if (skipRerender) {
+    if (throwOnError) {
       throw err;
     }
+    showError('Could not save that setting. Check disk permissions and try again.');
   }
 }
 
-export async function resetTwoTierSettingKey(key) {
+export async function resetTwoTierSettingKey(key, opts = {}) {
   if (!state.workspacePath || !key) return;
-  state.twoTierSettings = resetWorkspaceOverrideKey(state.twoTierSettings, key);
-  applyEffectiveSettingSideEffects(key, state.twoTierSettings.effective[key]);
-  renderSettingsPopover();
+  const skipRerender = Boolean(opts.skipRerender);
+  const throwOnError = Boolean(opts.throwOnError);
   try {
     clearError();
     const res = await callMcpTool('speedgrapher_config', {
@@ -1282,32 +1533,26 @@ export async function resetTwoTierSettingKey(key) {
       key,
       workspace: state.workspacePath || '',
     });
+    state.twoTierSettings = resetWorkspaceOverrideKey(state.twoTierSettings, key);
     if (res?.settings) {
       applyTwoTierSettingsFromPayload(res);
     }
-    renderSettingsPopover();
-    flashSettingsSaved('workspace');
-  } catch {
+    applyEffectiveSettingSideEffects(key, state.twoTierSettings.effective[key]);
+    if (!skipRerender) {
+      renderSettingsPopover();
+    }
+  } catch (err) {
+    if (throwOnError) {
+      throw err;
+    }
     showError('Could not reset that workspace setting. Try again or reset all workspace overrides.');
   }
 }
 
-export async function resetAllWorkspaceSettings() {
+export async function resetAllWorkspaceSettings(opts = {}) {
   if (!state.workspacePath) return;
-  state.twoTierSettings = resolveEffectiveSettings(
-    state.twoTierSettings.defaults,
-    state.twoTierSettings.global,
-    {},
-    {
-      workspaceBound: true,
-      globalPath: state.twoTierSettings.globalPath,
-      workspacePath: state.twoTierSettings.workspacePath,
-    }
-  );
-  for (const k of Object.keys(state.twoTierSettings.effective)) {
-    applyEffectiveSettingSideEffects(k, state.twoTierSettings.effective[k]);
-  }
-  renderSettingsPopover();
+  const skipRerender = Boolean(opts.skipRerender);
+  const throwOnError = Boolean(opts.throwOnError);
   try {
     clearError();
     const res = await callMcpTool('speedgrapher_config', {
@@ -1316,12 +1561,29 @@ export async function resetAllWorkspaceSettings() {
       reset_workspace: true,
       workspace: state.workspacePath || '',
     });
+    state.twoTierSettings = resolveEffectiveSettings(
+      state.twoTierSettings.defaults,
+      state.twoTierSettings.global,
+      {},
+      {
+        workspaceBound: true,
+        globalPath: state.twoTierSettings.globalPath,
+        workspacePath: state.twoTierSettings.workspacePath,
+      }
+    );
     if (res?.settings) {
       applyTwoTierSettingsFromPayload(res);
     }
-    renderSettingsPopover();
-    flashSettingsSaved('workspace');
-  } catch {
+    for (const k of Object.keys(state.twoTierSettings.effective)) {
+      applyEffectiveSettingSideEffects(k, state.twoTierSettings.effective[k]);
+    }
+    if (!skipRerender) {
+      renderSettingsPopover();
+    }
+  } catch (err) {
+    if (throwOnError) {
+      throw err;
+    }
     showError('Could not reset workspace settings. Check disk permissions and try again.');
   }
 }
@@ -1334,7 +1596,7 @@ export function renderSettingsPopover() {
   if (!body) return;
 
   const scope = settingsDialogHandle.getScope();
-  const snap = state.twoTierSettings;
+  const snap = getEffectiveDraftSettings();
   const s = state.aiSettings || {};
   const isWsBound = Boolean(state.workspacePath);
 
@@ -1346,16 +1608,13 @@ export function renderSettingsPopover() {
     : ['heatmap', 'slop', 'vale'];
   const valIncludeLines = getScopedSettingValue(snap, scope, 'includeLineRanges') !== false;
   const valMarkdownFileViewer = Boolean(snap.global?.markdownFileViewer ?? snap.effective?.markdownFileViewer ?? false);
-  const valModel = String(getScopedSettingValue(snap, scope, 'model') || '');
   const valThinking = String(getScopedSettingValue(snap, scope, 'thinkingLevel') || 'LOW').toUpperCase();
   const valValeScope = getScopedSettingValue(snap, scope, 'valeScope') === 'global' ? 'global' : 'local';
 
-  // Preserve open state of Vale disclosure across re-renders
+  // Preserve open state of Vale disclosure and keep modelSelectorHandle alive across sibling edits
   const prevDetailsOpen = Boolean(body.querySelector('#settings-vale-disclosure')?.open);
-
-  if (modelSelectorHandle) {
-    modelSelectorHandle.destroy();
-    modelSelectorHandle = null;
+  if (modelSelectorHandle?.element?.parentNode) {
+    modelSelectorHandle.element.parentNode.removeChild(modelSelectorHandle.element);
   }
   if (toolbarLayoutSettingHandle) {
     toolbarLayoutSettingHandle.destroy();
@@ -1376,7 +1635,7 @@ export function renderSettingsPopover() {
     top.appendChild(controlEl);
     row.appendChild(top);
     if (isWsBound && isWorkspaceOverridden(snap, key)) {
-      const ind = renderWorkspaceOverrideIndicator(true, () => resetTwoTierSettingKey(key));
+      const ind = renderWorkspaceOverrideIndicator(true, () => stageWorkspaceResetKey(key));
       row.appendChild(ind);
     }
     return row;
@@ -1416,7 +1675,7 @@ export function renderSettingsPopover() {
         ],
         valTheme,
         'Theme preference',
-        (v) => saveTwoTierSetting(scope, { theme: v })
+        (v) => stageTwoTierSetting(scope, { theme: v })
       )
     )
   );
@@ -1434,10 +1693,10 @@ export function renderSettingsPopover() {
       defaultLayout: 'wrap',
     },
     onChange: (layout, activeScope) => {
-      saveTwoTierSetting(activeScope, { toolbarLayout: layout });
+      stageTwoTierSetting(activeScope, { toolbarLayout: layout });
     },
     onResetWorkspaceOverride: () => {
-      resetTwoTierSettingKey('toolbarLayout');
+      stageWorkspaceResetKey('toolbarLayout');
     },
   });
   section.appendChild(toolbarLayoutSettingHandle.element);
@@ -1456,7 +1715,7 @@ export function renderSettingsPopover() {
         ],
         valMode,
         'Default studio mode',
-        (v) => saveTwoTierSetting(scope, { defaultMode: v })
+        (v) => stageTwoTierSetting(scope, { defaultMode: v })
       )
     )
   );
@@ -1474,7 +1733,7 @@ export function renderSettingsPopover() {
         ],
         valDocType,
         'Default SEO profile',
-        (v) => saveTwoTierSetting(scope, { docType: v })
+        (v) => stageTwoTierSetting(scope, { docType: v })
       )
     )
   );
@@ -1501,7 +1760,7 @@ export function renderSettingsPopover() {
       const nextSet = new Set(valLenses);
       if (nextSet.has(lc.value)) nextSet.delete(lc.value);
       else nextSet.add(lc.value);
-      saveTwoTierSetting(scope, { activeLenses: Array.from(nextSet) });
+      stageTwoTierSetting(scope, { activeLenses: Array.from(nextSet) });
     });
     lensGroup.appendChild(btn);
   }
@@ -1515,7 +1774,7 @@ export function renderSettingsPopover() {
   lineChk.checked = valIncludeLines;
   lineChk.setAttribute('aria-label', 'Include line ranges in Host AI messages');
   lineChk.addEventListener('change', () => {
-    saveTwoTierSetting(scope, { includeLineRanges: Boolean(lineChk.checked) });
+    stageTwoTierSetting(scope, { includeLineRanges: Boolean(lineChk.checked) });
   });
   lineCheckWrap.appendChild(lineChk);
   section.appendChild(makeRow('Include Line Ranges in Host AI', 'includeLineRanges', lineCheckWrap));
@@ -1529,7 +1788,7 @@ export function renderSettingsPopover() {
   viewerChk.checked = valMarkdownFileViewer;
   viewerChk.setAttribute('aria-label', 'Use Speedgrapher as Markdown file viewer in Antigravity');
   viewerChk.addEventListener('change', () => {
-    saveTwoTierSetting('global', { markdownFileViewer: Boolean(viewerChk.checked) });
+    stageTwoTierSetting('global', { markdownFileViewer: Boolean(viewerChk.checked) });
   });
   viewerCheckWrap.appendChild(viewerChk);
   const viewerRow = makeRow('Markdown File Viewer (.md)', 'markdownFileViewer', viewerCheckWrap);
@@ -1539,66 +1798,95 @@ export function renderSettingsPopover() {
   viewerRow.appendChild(viewerHint);
   section.appendChild(viewerRow);
 
-  // 6. Shared App AI Model Picker (single default + open custom model ID + live zero-fallback Test-before-save gate)
+  // 6. Shared App AI Model Picker in form mode (kept alive across sibling edits so input/test state is never wiped)
   const defaultModelId = s.defaultModel || 'gemini-helium';
-  let verifiedModelId = '';
-  const probeModelId = async (modelId) => {
-    const res = await callMcpTool(
-      'app_test_model',
-      { model_id: modelId },
-      { timeoutMs: 25_000 }
-    );
-    const ok = res?.ok === true;
-    const message = res?.detail || res?.message || (ok ? `Verified ${modelId}` : `Model test failed for ${modelId}.`);
-    return {
-      ok,
-      message,
-      latencyMs: typeof res?.latencyMs === 'number' ? res.latencyMs : undefined,
-    };
-  };
-  modelSelectorHandle = createModelSelector({
-    title: 'App AI Model',
-    defaultModel: defaultModelId,
-    description: 'Override the default model with any Gemini or Vertex AI model ID. Test verifies the exact endpoint before saving (zero fallback).',
-    scope,
-    snapshot: {
-      globalModel: typeof snap.global?.model === 'string' ? snap.global.model : '',
-      workspaceModel: typeof snap.workspace?.model === 'string' ? snap.workspace.model : '',
-      workspaceBound: isWsBound,
-      workspaceOverridden: isWorkspaceOverridden(snap, 'model'),
+  const nextModelSnapshot = buildModelSelectorSnapshot(defaultModelId);
+  const nextModelSnapshotKey = JSON.stringify(nextModelSnapshot);
+  if (!modelSelectorHandle) {
+    modelSelectorScope = scope;
+    modelSelectorSnapshotKey = nextModelSnapshotKey;
+    modelSelectorHandle = createModelSelector({
+      title: 'App AI Model',
+      mode: 'form',
       defaultModel: defaultModelId,
-    },
-    onSave: async (modelId, activeScope) => {
-      const persistedModel =
-        activeScope === 'workspace'
-          ? (typeof snap.workspace?.model === 'string' ? snap.workspace.model.trim() : '')
-          : (typeof snap.global?.model === 'string' ? snap.global.model.trim() : '');
-      if (modelId !== persistedModel && modelId !== verifiedModelId) {
-        const probe = await probeModelId(modelId);
-        if (!probe.ok) {
-          verifiedModelId = '';
-          throw new Error(probe.message || `Model test failed for ${modelId}. Setting was not saved.`);
+      description: 'Override the default model with any Gemini or Vertex AI model ID. Run Test to verify the exact endpoint before saving.',
+      scope,
+      snapshot: nextModelSnapshot,
+      onChange: (modelId, changeState) => {
+        const activeScope = settingsDialogHandle?.getScope?.() || 'global';
+        const targetScope = activeScope === 'workspace' && state.workspacePath ? 'workspace' : 'global';
+        const currentDefaultModel = state.aiSettings?.defaultModel || 'gemini-helium';
+        const persistedScopedModel =
+          getScopedSettingValue(state.twoTierSettings, targetScope, 'model') || currentDefaultModel;
+        if (changeState.dirty && modelId === persistedScopedModel) {
+          delete pendingSettingsPatches[targetScope].model;
+          pendingModelState = { dirty: false, valid: true, verified: true, modelId };
+          verifiedStagedModel = { scope: '', modelId: '' };
+          const nextSnap = buildModelSelectorSnapshot(currentDefaultModel);
+          const nextSnapKey = JSON.stringify(nextSnap);
+          if (nextSnapKey !== modelSelectorSnapshotKey) {
+            modelSelectorSnapshotKey = nextSnapKey;
+            modelSelectorHandle?.setSnapshot?.(nextSnap);
+            syncSettingsDialogDirtyState();
+            renderSettingsPopover();
+            return;
+          }
+        } else if (
+          changeState.dirty &&
+          changeState.valid &&
+          (changeState.verified ||
+            (verifiedStagedModel.scope === targetScope && verifiedStagedModel.modelId === modelId))
+        ) {
+          verifiedStagedModel = { scope: targetScope, modelId };
+          pendingModelState = { dirty: false, valid: true, verified: true, modelId };
+          pendingSettingsPatches[targetScope] = {
+            ...pendingSettingsPatches[targetScope],
+            model: modelId,
+          };
+        } else if (!changeState.dirty) {
+          pendingModelState = { dirty: false, valid: true, verified: true, modelId };
+          if (pendingSettingsPatches[targetScope].model !== null) {
+            delete pendingSettingsPatches[targetScope].model;
+          }
+        } else {
+          verifiedStagedModel = { scope: '', modelId: '' };
+          pendingModelState = changeState;
+          if (pendingSettingsPatches[targetScope].model !== null) {
+            delete pendingSettingsPatches[targetScope].model;
+          }
         }
-        verifiedModelId = modelId;
-      }
-      await saveTwoTierSetting(activeScope, { model: modelId }, { skipRerender: true });
-    },
-    onTest: async (modelId) => {
-      const probe = await probeModelId(modelId);
-      verifiedModelId = probe.ok ? modelId : '';
-      return probe;
-    },
-    onResetWorkspaceOverride: async () => {
-      verifiedModelId = '';
-      await resetTwoTierSettingKey('model');
-    },
-  });
-  const modelInputEl = modelSelectorHandle.element.querySelector('.kit-model-input');
-  modelInputEl?.addEventListener('input', () => {
-    if (modelInputEl.value.trim() !== verifiedModelId) {
-      verifiedModelId = '';
+        syncSettingsDialogDirtyState();
+      },
+      onTest: async (modelId) => {
+        const res = await callMcpTool(
+          'app_test_model',
+          { model_id: modelId },
+          { timeoutMs: 25_000 }
+        );
+        const ok = res?.ok === true;
+        return {
+          ok,
+          message: res?.detail || res?.message || (ok ? `Verified ${modelId}` : `Model test failed for ${modelId}.`),
+          latencyMs: typeof res?.latencyMs === 'number' ? res.latencyMs : undefined,
+        };
+      },
+      onResetWorkspaceOverride: () => {
+        stageWorkspaceResetKey('model');
+      },
+    });
+  } else {
+    if (scope !== modelSelectorScope) {
+      modelSelectorScope = scope;
+      modelSelectorHandle.setScope(scope);
     }
-  });
+    const targetScope = scope === 'workspace' && state.workspacePath ? 'workspace' : 'global';
+    const hasStagedModelInput =
+      pendingModelState.dirty || typeof pendingSettingsPatches[targetScope].model === 'string';
+    if (nextModelSnapshotKey !== modelSelectorSnapshotKey && !hasStagedModelInput) {
+      modelSelectorSnapshotKey = nextModelSnapshotKey;
+      modelSelectorHandle.setSnapshot(nextModelSnapshot);
+    }
+  }
   section.appendChild(modelSelectorHandle.element);
 
   // 7. Thinking Level
@@ -1614,7 +1902,7 @@ export function renderSettingsPopover() {
         ],
         valThinking,
         'App AI thinking level',
-        (v) => saveTwoTierSetting(scope, { thinkingLevel: v })
+        (v) => stageTwoTierSetting(scope, { thinkingLevel: v })
       )
     )
   );
@@ -1631,7 +1919,7 @@ export function renderSettingsPopover() {
         ],
         valValeScope,
         'Vale rule scope',
-        (v) => saveTwoTierSetting(scope, { valeScope: v })
+        (v) => stageTwoTierSetting(scope, { valeScope: v })
       )
     )
   );
@@ -1687,25 +1975,20 @@ export function renderSettingsPopover() {
   });
   section.appendChild(valeDetails);
 
-  // Footer status + Reset all workspace overrides button
-  const footer = document.createElement('div');
-  footer.className = 'sg-settings-footer';
-  const statusSpan = document.createElement('span');
-  statusSpan.id = 'settings-save-status-text';
-  statusSpan.className = 'sg-settings-status';
-  statusSpan.textContent = 'All changes saved';
-  footer.appendChild(statusSpan);
-
   if (scope === 'workspace' && isWsBound && snap.overrides.length > 0) {
+    const resetRow = document.createElement('div');
+    resetRow.className = 'sg-settings-footer';
     const resetAllBtn = document.createElement('button');
     resetAllBtn.type = 'button';
     resetAllBtn.className = 'm3-btn m3-btn-outlined';
     resetAllBtn.textContent = `Reset all overrides (${snap.overrides.length})`;
-    resetAllBtn.addEventListener('click', () => resetAllWorkspaceSettings());
-    footer.appendChild(resetAllBtn);
+    resetAllBtn.addEventListener('click', () => {
+      stageWorkspaceResetAll();
+    });
+    resetRow.appendChild(resetAllBtn);
+    section.appendChild(resetRow);
   }
 
-  section.appendChild(footer);
   body.appendChild(section);
 
   renderValeRulesTab();

@@ -5058,11 +5058,6 @@ dialog.settings-dialog::backdrop {
   border-top: 1px solid var(--ui-outline-subtle);
 }
 
-.sg-settings-status {
-  color: var(--ui-fg-muted);
-  font-size: 12px;
-}
-
 /* ===========================================================================
  * mcp-app-kit-ui v0.3.0 Primitive Integrations (Zone 1 File Actions, Toolbars)
  * =========================================================================== */

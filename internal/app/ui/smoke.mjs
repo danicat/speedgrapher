@@ -214,12 +214,22 @@ if (!unboundReport.ok || !unboundReport.audit.ok) {
   process.exit(1);
 }
 
-// 2. Permutation 3 & 4 (Bound Workspace + App AI Configured): Connected mockHost
+// 2. Permutation 3 & 4 (Bound Workspace + App AI Configured): Connected mockHost across 420/520/680px Light & Dark
 const boundReport = await runSmokeChecks(HTML_PATH, {
   requireSettingsDialog: true,
   requireBrowser: REQUIRE_BROWSER,
-  viewports: [{ width: 480, height: 760 }],
-  themes: ['light'],
+  viewports: [
+    { width: 420, height: 760 },
+    { width: 520, height: 760 },
+    { width: 680, height: 760 },
+  ],
+  themes: ['light', 'dark'],
+  assertToastDockClearance: {
+    dockSelector: '#agent-dock',
+    triggerClick: '#btn-dock-attach',
+  },
+  assertBindTooltipVisibility: true,
+  assertNarrowPaneLayout: { width: 420, height: 760 },
   mockHost: {
     hostCapabilities: { serverTools: {}, message: { text: {} }, updateModelContext: { text: {} }, openLinks: {} },
     initialToolResult: {
@@ -313,9 +323,12 @@ if (detected.kind === 'playwright' && detected.executablePath) {
     }
     await page.setViewportSize({ width: 420, height: 760 });
 
-    // 4. Verify zero hardcoded model preset chips & live Test-before-save gate in Settings (connected iframe host)
-    const gateSavedModels = [];
+    // 4. Verify Pattern A transactional Settings (Cancel/Save, dirty-close prompt, theme preview revert, zero presets, zero mid-form Save, live Test gate, workspace resets, dirty normalization)
+    const gateConfigWrites = [];
+    const gateConfigResets = [];
     const gateProbedModels = [];
+    let failNextConfigSet = false;
+    let gateSettingsState = makeSettingsSnapshot(true);
     const gatePage = await browser.newPage({ viewport: { width: 480, height: 760 } });
     await gatePage.exposeFunction('__sgMockCallTool', (name, args) => {
       if (name === 'app_test_model') {
@@ -327,10 +340,28 @@ if (detected.kind === 'playwright' && detected.executablePath) {
         return { ok: true, model: id, backend: 'gemini_api', detail: `Verified ${id} (HTTP 200)`, latencyMs: 42 };
       }
       if (name === 'speedgrapher_config') {
-        if (args?.action === 'set' && args?.patch?.model) {
-          gateSavedModels.push(String(args.patch.model));
+        if (args?.action === 'set') {
+          if (failNextConfigSet) {
+            failNextConfigSet = false;
+            return { __mockError: 'disk write permission denied' };
+          }
+          const sc = args.scope === 'workspace' ? 'workspace' : 'global';
+          gateConfigWrites.push({ scope: sc, patch: args.patch || {} });
+          gateSettingsState[sc] = { ...gateSettingsState[sc], ...(args.patch || {}) };
+          gateSettingsState.effective = { ...gateSettingsState.defaults, ...gateSettingsState.global, ...gateSettingsState.workspace };
+          gateSettingsState.overrides = Object.keys(gateSettingsState.workspace);
+        } else if (args?.action === 'reset') {
+          gateConfigResets.push(args.reset_workspace ? 'all' : (args.key || 'all'));
+          if (args.reset_workspace) gateSettingsState.workspace = {};
+          else if (args.key) delete gateSettingsState.workspace[args.key];
+          gateSettingsState.effective = { ...gateSettingsState.defaults, ...gateSettingsState.global, ...gateSettingsState.workspace };
+          gateSettingsState.overrides = Object.keys(gateSettingsState.workspace);
         }
-        return { action: String(args?.action || 'get'), settings: makeSettingsSnapshot(true) };
+        return { action: String(args?.action || 'get'), settings: gateSettingsState };
+      }
+      if (name === 'app_get_state') {
+        const base = createToolHandlers({ bound: true, aiConfigured: true }).app_get_state();
+        return { ...base, settings: gateSettingsState };
       }
       const handlers = createToolHandlers({ bound: true, aiConfigured: true });
       const fn = handlers[name];
@@ -347,6 +378,10 @@ if (detected.kind === 'playwright' && detected.executablePath) {
         }
         if (msg.method === 'tools/call') {
           const out = await window.__sgMockCallTool(msg.params?.name, msg.params?.arguments || {});
+          if (out && out.__mockError) {
+            win.postMessage({ jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: out.__mockError }] } }, '*');
+            return;
+          }
           win.postMessage({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out } }, '*');
         }
       });
@@ -356,34 +391,286 @@ if (detected.kind === 'playwright' && detected.executablePath) {
     await appFrame.locator('#btn-settings').click();
     await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
     await gatePage.waitForTimeout(200);
+
     const modelUiCheck = await appFrame.locator('body').evaluate(() => ({
       presetButtons: document.querySelectorAll('.kit-model-preset-btn').length,
       presetGroup: Boolean(document.querySelector('.kit-model-presets')),
+      midFormSaveButtons: document.querySelectorAll('[data-kit-model-action="save"]').length,
       inputValue: document.querySelector('.kit-model-input')?.value || '',
       inputPlaceholder: document.querySelector('.kit-model-input')?.placeholder || '',
     }));
     assert.equal(modelUiCheck.presetButtons, 0, 'Settings must render ZERO hardcoded model preset chips');
     assert.equal(modelUiCheck.presetGroup, false, 'Settings must render ZERO model preset group container');
+    assert.equal(modelUiCheck.midFormSaveButtons, 0, 'Form-mode model picker must render ZERO mid-form Save buttons');
     assert.ok(modelUiCheck.inputValue.length > 0, 'Default model input must be non-empty');
     assert.equal(modelUiCheck.inputValue, modelUiCheck.inputPlaceholder, 'Default model input must match default placeholder');
 
-    // 4a. Attempting to save a corrupt model ID fails live probe and NEVER writes to settings
-    await appFrame.locator('.kit-model-input').fill('fake-model-bad');
-    await appFrame.locator('[data-kit-model-action="save"]').click();
-    await appFrame.locator('[data-kit-model-status].kit-status-error').waitFor({ state: 'visible', timeout: 5000 });
-    const badStatus = await appFrame.locator('[data-kit-model-status]').textContent();
-    assert.match(badStatus || '', /not found/i, `Expected inline 404 error, got: ${badStatus}`);
-    assert.equal(gateProbedModels.includes('fake-model-bad'), true, 'Save must probe app_test_model before writing');
-    assert.equal(gateSavedModels.includes('fake-model-bad'), false, 'Corrupt model ID must NEVER be persisted');
+    const footerSave = appFrame.locator('[data-kit-settings-action="save"]');
+    const footerCancel = appFrame.locator('[data-kit-settings-action="cancel"]');
+    assert.equal(await footerSave.isDisabled(), true, 'Footer Save must start disabled when clean');
 
-    // 4b. Valid custom model ID passes live Test and persists cleanly on Save
+    // 4a-0. Reverting a staged toggle back to its persisted value returns footer Save to disabled
+    await appFrame.locator('#settings-markdown-file-viewer').click();
+    assert.equal(await footerSave.isDisabled(), false, 'Footer Save must enable after toggling Markdown viewer');
+    await appFrame.locator('#settings-markdown-file-viewer').click();
+    assert.equal(await footerSave.isDisabled(), true, 'Reverting a staged toggle back to its persisted value must disable footer Save');
+
+    // 4a. Live theme preview stages without saving, and Cancel prompts & reverts theme cleanly
+    await appFrame.locator('button.seg-btn', { hasText: /^Dark$/ }).first().click();
+    await gatePage.waitForTimeout(100);
+    assert.equal(await appFrame.locator('html').getAttribute('data-theme'), 'dark', 'Theme toggle must preview Dark live');
+    assert.equal(gateConfigWrites.length, 0, 'Staging Theme must NOT persist before Save');
+    assert.equal(await footerSave.isDisabled(), false, 'Footer Save must enable when dirty');
+
+    await footerCancel.click();
+    await appFrame.locator('[data-kit-settings-discard-prompt]').waitFor({ state: 'visible', timeout: 5000 });
+    await appFrame.locator('[data-kit-settings-discard-action="discard"]').click();
+    await gatePage.waitForTimeout(150);
+    assert.equal(await appFrame.locator('html').getAttribute('data-theme'), 'light', 'Discarding must revert live Dark theme preview back to Light');
+    assert.equal(gateConfigWrites.length, 0, 'Discarding must make ZERO speedgrapher_config writes');
+
+    // 4b. Reopen Settings: unverified custom model disables footer Save; failed Test keeps Save disabled
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    await appFrame.locator('.kit-model-input').fill('fake-model-bad');
+    assert.equal(await footerSave.isDisabled(), true, 'Footer Save must stay disabled for unverified custom model ID');
+    await appFrame.locator('[data-kit-model-action="test"]').click();
+    await appFrame.locator('[data-kit-model-status].kit-status-error').waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await appFrame.locator('[data-kit-model-status]').textContent()) || '', /not found/i);
+    assert.equal(await footerSave.isDisabled(), true, 'Footer Save must stay disabled after failed Test');
+    assert.equal(gateProbedModels.includes('fake-model-bad'), true, 'Test must probe app_test_model');
+    assert.equal(gateConfigWrites.length, 0, 'Corrupt model ID must NEVER be persisted');
+
+    // 4c. Valid custom model passes live Test, survives sibling control edit, enables footer Save, and atomic Save persists all staged edits together
     await appFrame.locator('.kit-model-input').fill('fake-model-alpha');
     await appFrame.locator('[data-kit-model-action="test"]').click();
     await appFrame.locator('[data-kit-model-status].kit-status-success').waitFor({ state: 'visible', timeout: 5000 });
     assert.match((await appFrame.locator('[data-kit-model-status]').textContent()) || '', /Verified fake-model-alpha/i);
-    await appFrame.locator('[data-kit-model-action="save"]').click();
-    await appFrame.locator('[data-kit-model-status].kit-status-success', { hasText: /Saved fake-model-alpha/i }).waitFor({ state: 'visible', timeout: 5000 });
-    assert.equal(gateSavedModels.includes('fake-model-alpha'), true, 'Verified custom model ID must be persisted');
+    assert.equal(await footerSave.isDisabled(), false, 'Footer Save must enable after live Test passes');
+    await appFrame.locator('#settings-markdown-file-viewer').click();
+    assert.equal(await appFrame.locator('.kit-model-input').inputValue(), 'fake-model-alpha', 'Model input must survive sibling control toggle');
+    assert.match((await appFrame.locator('[data-kit-model-status].kit-status-success').textContent()) || '', /Verified fake-model-alpha/i, 'Verified model status must survive sibling control toggle');
+    assert.equal(await footerSave.isDisabled(), false, 'Footer Save must remain enabled after sibling control toggle');
+    assert.equal(gateConfigWrites.length, 0, 'Toggling Markdown viewer must stay pending until Save');
+    await footerSave.click();
+    await gatePage.waitForTimeout(200);
+    assert.equal(gateConfigWrites.length, 1, 'Footer Save must persist staged General edits in one atomic call');
+    assert.equal(gateConfigWrites[0].patch.model, 'fake-model-alpha', 'Atomic Save must include verified custom model');
+    assert.equal(gateConfigWrites[0].patch.markdownFileViewer, true, 'Atomic Save must include staged Markdown viewer toggle');
+
+    // 4d. Bound This Workspace: staged override -> Reset to General (zero RPC), persisted override -> Reset -> Cancel/Discard reverts reset, scope-switch discard prompt
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    await appFrame.locator('[data-kit-settings-scope="workspace"]').click();
+    await gatePage.waitForTimeout(100);
+    await appFrame.locator('.sg-settings-section button.seg-btn', { hasText: /^Doc$/ }).first().click();
+    await gatePage.waitForTimeout(100);
+    assert.match((await appFrame.locator('.sg-settings-section').textContent()) || '', /Overridden in workspace/i);
+    await appFrame.locator('button:visible', { hasText: /Reset to General/i }).first().click();
+    await gatePage.waitForTimeout(100);
+    assert.equal(gateConfigResets.length, 0, 'Resetting a staged-only override must make ZERO RPC calls');
+    assert.equal(await footerSave.isDisabled(), true, 'Resetting the only staged override must return Save to disabled');
+
+    await appFrame.locator('.sg-settings-section button.seg-btn', { hasText: /^Doc$/ }).first().click();
+    await footerSave.click();
+    await gatePage.waitForTimeout(200);
+    assert.equal(gateSettingsState.workspace.docType, 'doc', 'Workspace override must persist on Save');
+
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    await appFrame.locator('[data-kit-settings-scope="workspace"]').click();
+    await gatePage.waitForTimeout(100);
+    await appFrame.locator('button:visible', { hasText: /Reset to General/i }).first().click();
+    await gatePage.waitForTimeout(100);
+    assert.equal(gateConfigResets.length, 0, 'Staging Reset to General must NOT fire reset RPC before Save');
+    assert.equal(await footerSave.isDisabled(), false, 'Staging Reset to General must enable footer Save');
+    await appFrame.locator('[data-kit-settings-scope="global"]').click();
+    await appFrame.locator('[data-kit-settings-discard-prompt]').waitFor({ state: 'visible', timeout: 5000 });
+    await appFrame.locator('[data-kit-settings-discard-action="discard"]').click();
+    await gatePage.waitForTimeout(150);
+    assert.equal(gateConfigResets.length, 0, 'Discarding a staged reset must NOT persist reset RPC');
+    assert.equal(gateSettingsState.workspace.docType, 'doc', 'Persisted workspace override must remain intact after Discard');
+
+    // 4e. Persist a Workspace model override -> Reset to General on Model card -> Save enables and commits reset for model
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    await appFrame.locator('[data-kit-settings-scope="workspace"]').click();
+    await gatePage.waitForTimeout(100);
+    await appFrame.locator('.kit-model-input').fill('fake-model-ws');
+    await appFrame.locator('[data-kit-model-action="test"]').click();
+    await appFrame.locator('[data-kit-model-status].kit-status-success').waitFor({ state: 'visible', timeout: 5000 });
+    await footerSave.click();
+    await gatePage.waitForTimeout(200);
+    assert.equal(gateSettingsState.workspace.model, 'fake-model-ws', 'Workspace model override must persist on Save');
+
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    await appFrame.locator('[data-kit-settings-scope="workspace"]').click();
+    await gatePage.waitForTimeout(100);
+    await appFrame.locator('[data-kit-model-picker] button:visible', { hasText: /Reset to General/i }).click();
+    await gatePage.waitForTimeout(100);
+    assert.equal(await footerSave.isDisabled(), false, 'Resetting persisted Workspace model must enable footer Save (tombstone preserved)');
+    await footerSave.click();
+    await gatePage.waitForTimeout(200);
+    assert.equal(gateConfigResets.includes('model'), true, 'Saving Workspace model reset must commit reset RPC for model');
+    assert.equal(gateSettingsState.workspace.model, undefined, 'Workspace model override must be removed after saving reset');
+
+    // 4f. Reset all overrides when model + docType are overridden -> Save commits reset including model
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    await appFrame.locator('[data-kit-settings-scope="workspace"]').click();
+    await gatePage.waitForTimeout(100);
+    await appFrame.locator('.kit-model-input').fill('fake-model-ws2');
+    await appFrame.locator('[data-kit-model-action="test"]').click();
+    await appFrame.locator('[data-kit-model-status].kit-status-success').waitFor({ state: 'visible', timeout: 5000 });
+    await footerSave.click();
+    await gatePage.waitForTimeout(200);
+    assert.equal(gateSettingsState.workspace.model, 'fake-model-ws2');
+    assert.equal(gateSettingsState.workspace.docType, 'doc');
+
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    await appFrame.locator('[data-kit-settings-scope="workspace"]').click();
+    await gatePage.waitForTimeout(100);
+    await appFrame.locator('button:visible', { hasText: /Reset all overrides/i }).click();
+    await gatePage.waitForTimeout(100);
+    assert.equal(await footerSave.isDisabled(), false, 'Reset all overrides must enable footer Save');
+    await footerSave.click();
+    await gatePage.waitForTimeout(200);
+    assert.equal(gateConfigResets.includes('all'), true, 'Saving Reset all overrides must commit reset_workspace');
+    assert.deepEqual(gateSettingsState.workspace, {}, 'All workspace overrides including model must be cleared');
+
+    // 4g. Failed Save RPC shows inline error, keeps dialog open, preserves persisted settings, and Cancel/Discard reverts theme preview
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    failNextConfigSet = true;
+    await appFrame.locator('button.seg-btn', { hasText: /^Dark$/ }).first().click();
+    await gatePage.waitForTimeout(100);
+    await footerSave.click();
+    await appFrame.locator('[data-kit-settings-error]').waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await appFrame.locator('[data-kit-settings-error]').textContent()) || '', /permission denied/i);
+    assert.equal(await appFrame.locator('dialog[open]').isVisible(), true, 'Settings dialog must remain open on failed Save');
+    assert.equal(gateSettingsState.global.theme, undefined, 'Persisted settings must remain untouched on failed Save');
+    await footerCancel.click();
+    await appFrame.locator('[data-kit-settings-discard-prompt]').waitFor({ state: 'visible', timeout: 5000 });
+    await appFrame.locator('[data-kit-settings-discard-action="discard"]').click();
+    await gatePage.waitForTimeout(150);
+    assert.equal(await appFrame.locator('html').getAttribute('data-theme'), 'light', 'Discarding after failed Save must revert live Dark theme preview back to Light');
+
+    // 4h. General-tab Workspace Model Reset preserves staged Global model edits (verified AND unverified)
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    await appFrame.locator('[data-kit-settings-scope="workspace"]').click();
+    await gatePage.waitForTimeout(100);
+    await appFrame.locator('.kit-model-input').fill('fake-model-ws3');
+    await appFrame.locator('[data-kit-model-action="test"]').click();
+    await appFrame.locator('[data-kit-model-status].kit-status-success').waitFor({ state: 'visible', timeout: 5000 });
+    await footerSave.click();
+    await gatePage.waitForTimeout(200);
+    assert.equal(gateSettingsState.workspace.model, 'fake-model-ws3');
+
+    // 4h-1. Verified Global model + Reset to General on General tab preserves both edits; backspace + re-type never silently drops global.model
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    await appFrame.locator('[data-kit-settings-scope="global"]').click();
+    await gatePage.waitForTimeout(100);
+    // Typing a new model then typing back the persisted General model (fake-model-alpha) clears dirty state (data-dirty="false") & disables Save without re-testing
+    await appFrame.locator('.kit-model-input').fill('fake-model-temp');
+    assert.equal(await appFrame.locator('dialog[open]').getAttribute('data-dirty'), 'true', 'Unverified General model must mark dialog dirty');
+    assert.equal(await footerSave.isDisabled(), true, 'Unverified General model must keep Save disabled');
+    await appFrame.locator('.kit-model-input').fill('fake-model-alpha');
+    assert.equal(await appFrame.locator('dialog[open]').getAttribute('data-dirty'), 'false', 'Typing back persisted General model must clear dialog dirty state');
+    assert.equal(await footerSave.isDisabled(), true, 'Typing back persisted General model must keep Save disabled');
+
+    await appFrame.locator('.kit-model-input').fill('fake-model-global');
+    await appFrame.locator('[data-kit-model-action="test"]').click();
+    await appFrame.locator('[data-kit-model-status].kit-status-success').waitFor({ state: 'visible', timeout: 5000 });
+    await appFrame.locator('[data-kit-model-picker] button:visible', { hasText: /Reset to General/i }).click();
+    await gatePage.waitForTimeout(100);
+    assert.equal(await appFrame.locator('.kit-model-input').inputValue(), 'fake-model-global', 'Reset to General on General tab must preserve verified staged Global model');
+    assert.equal(await footerSave.isDisabled(), false, 'Footer Save must stay enabled after Reset to General with verified Global model');
+
+    // Backspace one char & re-type it: Save must disable until re-tested (NEVER silently drop global.model!)
+    await appFrame.locator('.kit-model-input').fill('fake-model-globa');
+    assert.equal(await footerSave.isDisabled(), true, 'Editing verified Global model must disable Save');
+    await appFrame.locator('.kit-model-input').fill('fake-model-global');
+    assert.equal(await footerSave.isDisabled(), true, 'Re-typing after edit must require re-test rather than silently dropping global.model');
+    await appFrame.locator('[data-kit-model-action="test"]').click();
+    await appFrame.locator('[data-kit-model-status].kit-status-success').waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await footerSave.isDisabled(), false, 'Re-testing Global model must re-enable Save');
+    await footerSave.click();
+    await gatePage.waitForTimeout(200);
+    assert.equal(gateSettingsState.global.model, 'fake-model-global', 'Verified Global model must persist alongside workspace reset');
+    assert.equal(gateSettingsState.workspace.model, undefined, 'Workspace model override must be reset');
+
+    // 4h-2. This Workspace: verified workspace model survives sibling toggle and persists together; Reset to General then typing back restores visible override badge & disables Save
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    await appFrame.locator('[data-kit-settings-scope="workspace"]').click();
+    await gatePage.waitForTimeout(100);
+    await appFrame.locator('.kit-model-input').fill('fake-model-ws4');
+    await appFrame.locator('[data-kit-model-action="test"]').click();
+    await appFrame.locator('[data-kit-model-status].kit-status-success').waitFor({ state: 'visible', timeout: 5000 });
+    await appFrame.locator('.sg-settings-section button.seg-btn', { hasText: /^Page$/ }).first().click();
+    await gatePage.waitForTimeout(100);
+    assert.equal(await appFrame.locator('.kit-model-input').inputValue(), 'fake-model-ws4', 'Verified workspace model input must survive sibling control toggle');
+    assert.match((await appFrame.locator('[data-kit-model-status].kit-status-success').textContent()) || '', /Verified fake-model-ws4/i, 'Verified workspace model status must survive sibling control toggle');
+    await footerSave.click();
+    await gatePage.waitForTimeout(200);
+    assert.equal(gateSettingsState.workspace.model, 'fake-model-ws4', 'Workspace model must persist alongside sibling edit');
+    assert.equal(gateSettingsState.workspace.docType, 'page', 'Sibling workspace edit must persist alongside workspace model');
+
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    await appFrame.locator('[data-kit-settings-scope="workspace"]').click();
+    await gatePage.waitForTimeout(100);
+    await appFrame.locator('[data-kit-model-picker] button:visible', { hasText: /Reset to General/i }).click();
+    await gatePage.waitForTimeout(100);
+    assert.equal(await footerSave.isDisabled(), false, 'Staging workspace model reset must enable Save');
+    await appFrame.locator('.kit-model-input').fill('fake-model-ws4');
+    await gatePage.waitForTimeout(100);
+    assert.equal(await footerSave.isDisabled(), true, 'Typing back persisted workspace model must clear reset tombstone and disable Save');
+    assert.equal(await appFrame.locator('[data-kit-model-picker] .kit-settings-override-row').isVisible(), true, 'Workspace override row must be visible when persisted model is typed back');
+    assert.equal(gateSettingsState.workspace.model, 'fake-model-ws4', 'Persisted workspace model must remain intact');
+
+    // 4h-3. Unverified AND empty Global model + Reset to General on General tab keeps typed/empty text and keeps Save disabled
+    await appFrame.locator('[data-kit-settings-scope="global"]').click();
+    await gatePage.waitForTimeout(100);
+    await appFrame.locator('.kit-model-input').fill('fake-model-unverified');
+    assert.equal(await footerSave.isDisabled(), true, 'Save must be disabled for unverified Global model');
+    await appFrame.locator('[data-kit-model-picker] button:visible', { hasText: /Reset to General/i }).click();
+    await gatePage.waitForTimeout(100);
+    assert.equal(await appFrame.locator('.kit-model-input').inputValue(), 'fake-model-unverified', 'Unverified Global model input must survive Reset to General');
+    assert.equal(await footerSave.isDisabled(), true, 'Save must remain disabled until unverified Global model is tested');
+
+    // Discard & reopen to verify empty "" Global input also survives Reset to General with Save disabled
+    await footerCancel.click();
+    await appFrame.locator('[data-kit-settings-discard-prompt]').waitFor({ state: 'visible', timeout: 5000 });
+    await appFrame.locator('[data-kit-settings-discard-action="discard"]').click();
+    await gatePage.waitForTimeout(150);
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    await appFrame.locator('[data-kit-settings-scope="global"]').click();
+    await gatePage.waitForTimeout(100);
+    await appFrame.locator('.kit-model-input').fill('');
+    assert.equal(await footerSave.isDisabled(), true, 'Save must be disabled for empty Global model');
+    await appFrame.locator('[data-kit-model-picker] button:visible', { hasText: /Reset to General/i }).click();
+    await gatePage.waitForTimeout(100);
+    assert.equal(await appFrame.locator('.kit-model-input').inputValue(), '', 'Empty Global model input must survive Reset to General');
+    assert.equal(await footerSave.isDisabled(), true, 'Save must remain disabled for empty Global model after Reset to General');
     await gatePage.close();
 
     // 5. Verify WCAG 2.2 AA contrast under explicit user Light & Dark overrides (data-theme-source="user")
@@ -422,10 +709,6 @@ if (detected.kind === 'playwright' && detected.executablePath) {
         const muted = cs.getPropertyValue('--ui-fg-muted').trim();
         const outline = cs.getPropertyValue('--ui-outline').trim();
         results[mode] = {
-          bg,
-          surface,
-          container,
-          outline,
           textOnBg: Number(ratio(text, bg).toFixed(2)),
           mutedOnSurface: Number(ratio(muted, surface).toFixed(2)),
           outlineOnBg: Number(ratio(outline, bg).toFixed(2)),
