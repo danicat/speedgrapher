@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	defaultGeminiModel    = "gemini-4-hydrogen"
+	defaultGeminiModel    = "gemini-helium"
 	defaultThinkingLevel  = "LOW"
 	defaultVertexLocation = "global"
 

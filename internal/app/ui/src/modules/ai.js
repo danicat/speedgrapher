@@ -186,7 +186,7 @@ export async function dispatchReviewCommentsToAgent(options = {}) {
   recordHistorySnapshot('Before resolving review comments with AI');
 
   const fullDocumentWithComments = serializeBlocksToMarkdown(state.blocks);
-  const modelLabel = state.aiSettings?.model || 'gemini-4-hydrogen';
+  const modelLabel = state.aiSettings?.model || 'gemini-helium';
 
   for (const info of targetBlocksInfo) {
     const liveBlock = state.blocks.find((b) => b.id === info.id);
@@ -403,7 +403,7 @@ export async function launchVariantTournamentForBlock(blockId) {
   closeAllPopovers();
   clearError();
 
-  const modelLabel = state.aiSettings?.model || 'gemini-4-hydrogen';
+  const modelLabel = state.aiSettings?.model || 'gemini-helium';
   const thinkingLabel = (state.aiSettings?.thinkingLevel || 'LOW').toUpperCase();
   initialBlock.tournament = null;
   initialBlock.busy = true;
@@ -708,7 +708,7 @@ export async function dispatchScopedAgentSkill(skillName, blockOrId, instruction
   }
 
   clearError();
-  const modelLabel = state.aiSettings?.model || 'gemini-4-hydrogen';
+  const modelLabel = state.aiSettings?.model || 'gemini-helium';
   const selectedFocus = state.cmdSelectedText
     ? `\n\nFocused selection inside paragraph:\n"${state.cmdSelectedText}"`
     : '';

@@ -246,7 +246,7 @@ func TestLoadUserSkillIgnoresUntrustedWorkspaceSkills(t *testing.T) {
 func TestHandleAppTestModelRejectsInvalidModelID(t *testing.T) {
 	_, rt, cleanup := setupTestMCPApp(t, nil, "")
 	defer cleanup()
-	for _, bad := range []string{"../admin", "gemini-4?key=evil", "gemini-4#frag", "model with spaces"} {
+	for _, bad := range []string{"../admin", "fake-model?key=evil", "fake-model#frag", "model with spaces"} {
 		_, res, err := rt.handleAppTestModel(context.Background(), nil, TestModelParams{ModelID: bad})
 		if err != nil {
 			t.Fatalf("unexpected transport error for %q: %v", bad, err)

@@ -388,6 +388,7 @@ function mountWorkspaceBindControl() {
       state.needsWorkspace = false;
       applyWorktreeInfo(payload.worktree);
       syncBoundWorkspaceUI();
+      if (payload?.skipReload) return;
       if (payload.state && typeof payload.state === 'object') {
         applyAppStateResponse(payload.state);
       } else {
@@ -687,11 +688,14 @@ function applyAppStateResponse(res) {
     }
   }
   applyWorktreeInfo(res.worktree);
+  const wasUnbound = !state.workspacePath;
   const incomingStateWs = sanitizeWorkspacePath(res.workspaceDir);
   if (incomingStateWs) {
     state.workspacePath = incomingStateWs;
     state.needsWorkspace = false;
-    workspaceBindControl?.notifyExternalBound({ workspace: incomingStateWs, worktree: res.worktree });
+    if (wasUnbound) {
+      workspaceBindControl?.notifyExternalBound({ workspace: incomingStateWs, worktree: res.worktree, skipReload: true });
+    }
   } else if (res.needsWorkspace === true && !state.workspacePath) {
     state.needsWorkspace = true;
   }

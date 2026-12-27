@@ -52,7 +52,7 @@ function makeSettingsSnapshot(workspaceBound) {
   };
 }
 
-function createToolHandlers({ bound, aiConfigured }) {
+function createToolHandlers({ bound, aiConfigured, savedModels = [] }) {
   const wsDir = bound ? '/Users/demo/repo' : '';
   return {
     app_get_state: () => ({
@@ -132,17 +132,35 @@ function createToolHandlers({ bound, aiConfigured }) {
       }
       return { action: String(args.action || ''), ok: true };
     },
-    speedgrapher_config: (args) => ({
-      action: String(args.action || 'get'),
-      settings: makeSettingsSnapshot(bound),
-    }),
-    app_test_model: (args) => ({
-      ok: true,
-      model: String(args.model_id || 'gemini-4-hydrogen'),
-      backend: 'gemini_api',
-      detail: 'OK',
-      latencyMs: 42,
-    }),
+    speedgrapher_config: (args) => {
+      if (args.action === 'set') {
+        const m = args.patch?.model || args.workspaceConfig?.modelOverride || '';
+        if (m) savedModels.push(String(m));
+      }
+      return {
+        action: String(args.action || 'get'),
+        settings: makeSettingsSnapshot(bound),
+      };
+    },
+    app_test_model: (args) => {
+      const id = String(args.model_id || '');
+      if (!id || id.includes('nonexistent') || id.includes('bad')) {
+        return {
+          ok: false,
+          model: id,
+          backend: 'gemini_api',
+          detail: `models/${id || '(empty)'} is not found (HTTP 404)`,
+          latencyMs: 18,
+        };
+      }
+      return {
+        ok: true,
+        model: id,
+        backend: 'gemini_api',
+        detail: `Verified ${id} (HTTP 200)`,
+        latencyMs: 42,
+      };
+    },
   };
 }
 
@@ -243,7 +261,7 @@ if (detected.kind === 'playwright' && detected.executablePath) {
   const pw = require(detected.packageName || 'playwright-core');
   const htmlText = fs.readFileSync(HTML_PATH, 'utf8');
   const srv = http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' });
     res.end(htmlText);
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -295,7 +313,80 @@ if (detected.kind === 'playwright' && detected.executablePath) {
     }
     await page.setViewportSize({ width: 420, height: 760 });
 
-    // 4. Verify WCAG 2.2 AA contrast under explicit user Light & Dark overrides (data-theme-source="user")
+    // 4. Verify zero hardcoded model preset chips & live Test-before-save gate in Settings (connected iframe host)
+    const gateSavedModels = [];
+    const gateProbedModels = [];
+    const gatePage = await browser.newPage({ viewport: { width: 480, height: 760 } });
+    await gatePage.exposeFunction('__sgMockCallTool', (name, args) => {
+      if (name === 'app_test_model') {
+        const id = String(args?.model_id || '');
+        gateProbedModels.push(id);
+        if (!id || id.includes('bad') || id.includes('nonexistent')) {
+          return { ok: false, model: id, backend: 'gemini_api', detail: `models/${id} is not found (HTTP 404)`, latencyMs: 18 };
+        }
+        return { ok: true, model: id, backend: 'gemini_api', detail: `Verified ${id} (HTTP 200)`, latencyMs: 42 };
+      }
+      if (name === 'speedgrapher_config') {
+        if (args?.action === 'set' && args?.patch?.model) {
+          gateSavedModels.push(String(args.patch.model));
+        }
+        return { action: String(args?.action || 'get'), settings: makeSettingsSnapshot(true) };
+      }
+      const handlers = createToolHandlers({ bound: true, aiConfigured: true });
+      const fn = handlers[name];
+      return fn ? fn(args || {}) : { ok: true };
+    });
+    await gatePage.setContent(`<!doctype html><html><body style="margin:0"><iframe id="app" src="http://127.0.0.1:${port}/" style="width:480px;height:760px;border:0"></iframe><script>
+      window.addEventListener('message', async (ev) => {
+        const msg = ev.data;
+        if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+        const win = document.getElementById('app').contentWindow;
+        if (msg.method === 'ui/initialize') {
+          win.postMessage({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2026-01-26', hostInfo: { name: 'smoke-host', version: '1.0' }, hostCapabilities: { serverTools: {}, message: { text: {} }, updateModelContext: { text: {} }, openLinks: {} }, hostContext: { theme: 'light' } } }, '*');
+          return;
+        }
+        if (msg.method === 'tools/call') {
+          const out = await window.__sgMockCallTool(msg.params?.name, msg.params?.arguments || {});
+          win.postMessage({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out } }, '*');
+        }
+      });
+    </script></body></html>`);
+    const appFrame = gatePage.frameLocator('#app');
+    await appFrame.locator('#btn-settings').waitFor({ state: 'visible', timeout: 5000 });
+    await appFrame.locator('#btn-settings').click();
+    await appFrame.locator('dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+    await gatePage.waitForTimeout(200);
+    const modelUiCheck = await appFrame.locator('body').evaluate(() => ({
+      presetButtons: document.querySelectorAll('.kit-model-preset-btn').length,
+      presetGroup: Boolean(document.querySelector('.kit-model-presets')),
+      inputValue: document.querySelector('.kit-model-input')?.value || '',
+      inputPlaceholder: document.querySelector('.kit-model-input')?.placeholder || '',
+    }));
+    assert.equal(modelUiCheck.presetButtons, 0, 'Settings must render ZERO hardcoded model preset chips');
+    assert.equal(modelUiCheck.presetGroup, false, 'Settings must render ZERO model preset group container');
+    assert.ok(modelUiCheck.inputValue.length > 0, 'Default model input must be non-empty');
+    assert.equal(modelUiCheck.inputValue, modelUiCheck.inputPlaceholder, 'Default model input must match default placeholder');
+
+    // 4a. Attempting to save a corrupt model ID fails live probe and NEVER writes to settings
+    await appFrame.locator('.kit-model-input').fill('fake-model-bad');
+    await appFrame.locator('[data-kit-model-action="save"]').click();
+    await appFrame.locator('[data-kit-model-status].kit-status-error').waitFor({ state: 'visible', timeout: 5000 });
+    const badStatus = await appFrame.locator('[data-kit-model-status]').textContent();
+    assert.match(badStatus || '', /not found/i, `Expected inline 404 error, got: ${badStatus}`);
+    assert.equal(gateProbedModels.includes('fake-model-bad'), true, 'Save must probe app_test_model before writing');
+    assert.equal(gateSavedModels.includes('fake-model-bad'), false, 'Corrupt model ID must NEVER be persisted');
+
+    // 4b. Valid custom model ID passes live Test and persists cleanly on Save
+    await appFrame.locator('.kit-model-input').fill('fake-model-alpha');
+    await appFrame.locator('[data-kit-model-action="test"]').click();
+    await appFrame.locator('[data-kit-model-status].kit-status-success').waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await appFrame.locator('[data-kit-model-status]').textContent()) || '', /Verified fake-model-alpha/i);
+    await appFrame.locator('[data-kit-model-action="save"]').click();
+    await appFrame.locator('[data-kit-model-status].kit-status-success', { hasText: /Saved fake-model-alpha/i }).waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(gateSavedModels.includes('fake-model-alpha'), true, 'Verified custom model ID must be persisted');
+    await gatePage.close();
+
+    // 5. Verify WCAG 2.2 AA contrast under explicit user Light & Dark overrides (data-theme-source="user")
     const contrastReport = await page.evaluate(() => {
       const parseRgb = (cssColor) => {
         const probe = document.createElement('div');

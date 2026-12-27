@@ -1092,7 +1092,7 @@ export function applyTwoTierSettingsFromPayload(res) {
   if (typeof eff.model === 'string') {
     state.workspaceConfig.modelOverride = eff.model;
     state.aiSettings.modelOverride = eff.model;
-    state.aiSettings.model = eff.model || state.aiSettings.defaultModel || 'gemini-4-hydrogen';
+    state.aiSettings.model = eff.model || state.aiSettings.defaultModel || 'gemini-helium';
   }
   if (typeof eff.thinkingLevel === 'string' && eff.thinkingLevel) {
     state.workspaceConfig.thinkingLevel = eff.thinkingLevel;
@@ -1223,20 +1223,23 @@ function applyEffectiveSettingSideEffects(key, val) {
   } else if (key === 'model') {
     state.workspaceConfig.modelOverride = String(val || '');
     state.aiSettings.modelOverride = String(val || '');
-    state.aiSettings.model = String(val || '') || state.aiSettings.defaultModel || 'gemini-4-hydrogen';
+    state.aiSettings.model = String(val || '') || state.aiSettings.defaultModel || 'gemini-helium';
   } else if (key === 'thinkingLevel' && val) {
     state.workspaceConfig.thinkingLevel = String(val).toUpperCase();
     state.aiSettings.thinkingLevel = String(val).toUpperCase();
   }
 }
 
-export async function saveTwoTierSetting(scope, patch = {}) {
+export async function saveTwoTierSetting(scope, patch = {}, opts = {}) {
+  const skipRerender = Boolean(opts.skipRerender);
   const targetScope = scope === 'workspace' && state.workspacePath ? 'workspace' : 'global';
   state.twoTierSettings = applySettingsPatch(state.twoTierSettings, targetScope, patch);
   for (const k of Object.keys(patch)) {
     applyEffectiveSettingSideEffects(k, state.twoTierSettings.effective[k]);
   }
-  renderSettingsPopover();
+  if (!skipRerender) {
+    renderSettingsPopover();
+  }
   try {
     clearError();
     const res = await callMcpTool('speedgrapher_config', {
@@ -1254,10 +1257,15 @@ export async function saveTwoTierSetting(scope, patch = {}) {
     if (res?.settings) {
       applyTwoTierSettingsFromPayload(res);
     }
-    renderSettingsPopover();
+    if (!skipRerender) {
+      renderSettingsPopover();
+    }
     flashSettingsSaved(targetScope);
-  } catch {
+  } catch (err) {
     showError('Could not save that setting. Check disk permissions and try again.');
+    if (skipRerender) {
+      throw err;
+    }
   }
 }
 
@@ -1531,18 +1539,27 @@ export function renderSettingsPopover() {
   viewerRow.appendChild(viewerHint);
   section.appendChild(viewerRow);
 
-  // 6. Shared App AI Model Picker (quick presets + open custom model ID + Save + zero-fallback Test)
-  const defaultModelId = s.defaultModel || 'gemini-4-hydrogen';
+  // 6. Shared App AI Model Picker (single default + open custom model ID + live zero-fallback Test-before-save gate)
+  const defaultModelId = s.defaultModel || 'gemini-helium';
+  let verifiedModelId = '';
+  const probeModelId = async (modelId) => {
+    const res = await callMcpTool(
+      'app_test_model',
+      { model_id: modelId },
+      { timeoutMs: 25_000 }
+    );
+    const ok = res?.ok === true;
+    const message = res?.detail || res?.message || (ok ? `Verified ${modelId}` : `Model test failed for ${modelId}.`);
+    return {
+      ok,
+      message,
+      latencyMs: typeof res?.latencyMs === 'number' ? res.latencyMs : undefined,
+    };
+  };
   modelSelectorHandle = createModelSelector({
     title: 'App AI Model',
     defaultModel: defaultModelId,
-    description: 'Choose a preset or enter any Gemini / Vertex AI model ID. Test probes the exact model without fallback.',
-    presets: [
-      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', description: 'Fast default model for rewrites and fixes' },
-      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', description: 'Pro-tier reasoning for deeper edits' },
-      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', description: 'Fast Gemini 2.5 text model' },
-      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', description: 'High-capability Gemini 2.5 model' },
-    ],
+    description: 'Override the default model with any Gemini or Vertex AI model ID. Test verifies the exact endpoint before saving (zero fallback).',
     scope,
     snapshot: {
       globalModel: typeof snap.global?.model === 'string' ? snap.global.model : '',
@@ -1552,23 +1569,35 @@ export function renderSettingsPopover() {
       defaultModel: defaultModelId,
     },
     onSave: async (modelId, activeScope) => {
-      await saveTwoTierSetting(activeScope, { model: modelId });
+      const persistedModel =
+        activeScope === 'workspace'
+          ? (typeof snap.workspace?.model === 'string' ? snap.workspace.model.trim() : '')
+          : (typeof snap.global?.model === 'string' ? snap.global.model.trim() : '');
+      if (modelId !== persistedModel && modelId !== verifiedModelId) {
+        const probe = await probeModelId(modelId);
+        if (!probe.ok) {
+          verifiedModelId = '';
+          throw new Error(probe.message || `Model test failed for ${modelId}. Setting was not saved.`);
+        }
+        verifiedModelId = modelId;
+      }
+      await saveTwoTierSetting(activeScope, { model: modelId }, { skipRerender: true });
     },
     onTest: async (modelId) => {
-      const res = await callMcpTool(
-        'app_test_model',
-        { model: modelId, workspace: state.workspacePath || '' },
-        { timeoutMs: 25_000 }
-      );
-      return {
-        ok: res?.ok !== false,
-        message: res?.message || `Verified ${modelId}`,
-        latencyMs: typeof res?.latencyMs === 'number' ? res.latencyMs : undefined,
-      };
+      const probe = await probeModelId(modelId);
+      verifiedModelId = probe.ok ? modelId : '';
+      return probe;
     },
     onResetWorkspaceOverride: async () => {
+      verifiedModelId = '';
       await resetTwoTierSettingKey('model');
     },
+  });
+  const modelInputEl = modelSelectorHandle.element.querySelector('.kit-model-input');
+  modelInputEl?.addEventListener('input', () => {
+    if (modelInputEl.value.trim() !== verifiedModelId) {
+      verifiedModelId = '';
+    }
   });
   section.appendChild(modelSelectorHandle.element);
 

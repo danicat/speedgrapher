@@ -622,7 +622,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 			"action":    "set",
 			"workspace": workDir,
 			"workspaceConfig": map[string]any{
-				"modelOverride": "gemini-4-hydrogen",
+				"modelOverride": "fake-model-alpha",
 				"thinkingLevel": "LOW",
 				"valeScope":     "project",
 				"docType":       "doc",
@@ -642,7 +642,7 @@ func TestAppDocLifecycleConflictCommentsImagesSettingsAndAI(t *testing.T) {
 	}
 	var saveOut SpeedgrapherConfigResult
 	decodeStructured(t, saveRes, &saveOut)
-	if !saveOut.AISettings.Configured || !saveOut.AISettings.HasAPIKey || saveOut.WorkspaceConfig.ModelOverride != "gemini-4-hydrogen" || saveOut.WorkspaceConfig.ValeScope != "local" {
+	if !saveOut.AISettings.Configured || !saveOut.AISettings.HasAPIKey || saveOut.WorkspaceConfig.ModelOverride != "fake-model-alpha" || saveOut.WorkspaceConfig.ValeScope != "local" {
 		t.Fatalf("expected Layer 1 env auth + Layer 2 workspace override: %+v / %+v", saveOut.AISettings, saveOut.WorkspaceConfig)
 	}
 
@@ -1054,7 +1054,7 @@ func TestGitWorktreeDetectionAndLayer2RepoInheritance(t *testing.T) {
 			"action":    "set",
 			"workspace": primaryDir,
 			"workspaceConfig": map[string]any{
-				"modelOverride": "gemini-4-hydrogen",
+				"modelOverride": "fake-model-alpha",
 				"keyword":       "worktree-inherited",
 			},
 		},
@@ -1076,7 +1076,7 @@ func TestGitWorktreeDetectionAndLayer2RepoInheritance(t *testing.T) {
 	if linkState.Worktree == nil || !linkState.Worktree.IsLinked || linkState.Worktree.Repo != "myrepo" || linkState.Worktree.Branch != "feat/worktree-test" {
 		t.Fatalf("unexpected linked worktree info: %+v", linkState.Worktree)
 	}
-	if linkState.WorkspaceConfig.Keyword != "worktree-inherited" || linkState.WorkspaceConfig.ModelOverride != "gemini-4-hydrogen" {
+	if linkState.WorkspaceConfig.Keyword != "worktree-inherited" || linkState.WorkspaceConfig.ModelOverride != "fake-model-alpha" {
 		t.Fatalf("expected linked worktree to inherit Layer 2 repo config, got %+v", linkState.WorkspaceConfig)
 	}
 }
@@ -1089,7 +1089,7 @@ func TestLayer1DotEnvOpenEnvAndPreferencesPath(t *testing.T) {
 			hdr.Set("Content-Type", "application/json")
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{"models":[{"name":"models/gemini-4-hydrogen"}]}`)),
+				Body:       io.NopCloser(strings.NewReader(`{"models":[{"name":"models/fake-model-alpha"}]}`)),
 				Header:     hdr,
 			}, nil
 		}),
@@ -2106,16 +2106,16 @@ func TestAppTestModel(t *testing.T) {
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			hdr := make(http.Header)
 			hdr.Set("Content-Type", "application/json")
-			if strings.Contains(req.URL.Path, "gemini-4-hydrogen") {
+			if strings.Contains(req.URL.Path, "fake-model-alpha") {
 				return &http.Response{
 					StatusCode: http.StatusOK,
-					Body:       io.NopCloser(strings.NewReader(`{"name":"models/gemini-4-hydrogen","displayName":"Gemini 4 Hydrogen"}`)),
+					Body:       io.NopCloser(strings.NewReader(`{"name":"models/fake-model-alpha","displayName":"Fake Model Alpha"}`)),
 					Header:     hdr,
 				}, nil
 			}
 			return &http.Response{
 				StatusCode: http.StatusNotFound,
-				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":404,"message":"models/gemini-nonexistent is not found","status":"NOT_FOUND"}}`)),
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":404,"message":"models/fake-model-missing is not found","status":"NOT_FOUND"}}`)),
 				Header:     hdr,
 			}, nil
 		}),
@@ -2130,32 +2130,46 @@ func TestAppTestModel(t *testing.T) {
 		t.Fatalf("authStore.Reload: %v", err)
 	}
 
-	// 1. Success for an accessible model.
+	// 0. Default effective model resolves to defaultGeminiModel when no env or workspace override is set.
+	defaultStateRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_state",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("app_get_state default model: %v", err)
+	}
+	var defaultState AppStateResult
+	decodeStructured(t, defaultStateRes, &defaultState)
+	if defaultState.AISettings.DefaultModel == "" || defaultState.AISettings.DefaultModel != defaultGeminiModel || defaultState.AISettings.Model != defaultGeminiModel {
+		t.Fatalf("expected default effective model %q, got default=%q effective=%q", defaultGeminiModel, defaultState.AISettings.DefaultModel, defaultState.AISettings.Model)
+	}
+
+	// 1. Success for an accessible synthetic model (API key backend).
 	okRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "app_test_model",
-		Arguments: map[string]any{"model_id": "gemini-4-hydrogen"},
+		Arguments: map[string]any{"model_id": "fake-model-alpha"},
 	})
 	if err != nil {
 		t.Fatalf("app_test_model success: %v", err)
 	}
 	var okOut TestModelResult
 	decodeStructured(t, okRes, &okOut)
-	if !okOut.OK || okOut.Model != "gemini-4-hydrogen" || okOut.Backend != auth.BackendAPIKey {
+	if !okOut.OK || okOut.Model != "fake-model-alpha" || okOut.Backend != auth.BackendAPIKey {
 		t.Fatalf("unexpected app_test_model success result: %+v", okOut)
 	}
 
 	// 2. Zero-fallback failure for a missing model (HTTP 404).
 	failRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "app_test_model",
-		Arguments: map[string]any{"model_id": "gemini-nonexistent"},
+		Arguments: map[string]any{"model_id": "fake-model-missing"},
 	})
 	if err != nil {
 		t.Fatalf("app_test_model missing model: %v", err)
 	}
 	var failOut TestModelResult
 	decodeStructured(t, failRes, &failOut)
-	if failOut.OK || !strings.Contains(failOut.Detail, "gemini-nonexistent") {
-		t.Fatalf("expected structured failure naming gemini-nonexistent, got %+v", failOut)
+	if failOut.OK || !strings.Contains(failOut.Detail, "fake-model-missing") {
+		t.Fatalf("expected structured failure naming fake-model-missing, got %+v", failOut)
 	}
 
 	// 3. Empty model_id returns structured failure.
@@ -2170,5 +2184,27 @@ func TestAppTestModel(t *testing.T) {
 	decodeStructured(t, emptyRes, &emptyOut)
 	if emptyOut.OK || emptyOut.Detail == "" {
 		t.Fatalf("expected structured failure for empty model_id, got %+v", emptyOut)
+	}
+
+	// 4. Vertex / Enterprise ADC backend fails fast with zero fallback on invalid model ID.
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	if err := os.WriteFile(rt.authStore.EnvPath(), []byte("GOOGLE_GENAI_USE_ENTERPRISE=true\nGOOGLE_CLOUD_PROJECT=demo-vertex-proj\nGOOGLE_CLOUD_LOCATION=global\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.authStore.Reload(); err != nil {
+		t.Fatalf("authStore.Reload enterprise: %v", err)
+	}
+	vertexFailRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_test_model",
+		Arguments: map[string]any{"model_id": "fake-model-missing"},
+	})
+	if err != nil {
+		t.Fatalf("app_test_model enterprise invalid model: %v", err)
+	}
+	var vertexFailOut TestModelResult
+	decodeStructured(t, vertexFailRes, &vertexFailOut)
+	if vertexFailOut.OK || vertexFailOut.Detail == "" {
+		t.Fatalf("expected Vertex/Enterprise ADC path to fail fast with zero fallback, got %+v", vertexFailOut)
 	}
 }
