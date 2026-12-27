@@ -6,7 +6,8 @@
   "description": "AI-assisted developmental editor, copyeditor, side-panel Markdown studio, and MCP server for Antigravity with advisory Fog, Slop, Vale, and SEO/GEO lenses.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Review my draft with editor and leave cold-reader margin notes with contrasting opening angles",
-    "Copyedit this draft with readability using fog, slop, and vale as advisory signals"
+    "Open README.md for editing",
+    "Open README.md for review",
+    "Run a readability check on my draft and add reviewer notes to it"
   ]
 }
