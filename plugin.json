@@ -7,7 +7,7 @@
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open README.md for editing",
-    "Open README.md for review",
-    "Run a readability check on my draft and add reviewer notes to it"
+    "Review my draft for clarity and structure and add inline notes",
+    "Check my draft for readability issues and suggest tighter phrasing"
   ]
 }
