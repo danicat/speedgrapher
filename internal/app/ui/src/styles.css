@@ -192,65 +192,6 @@
   --col-heat-bad: #f87171;
 }
 
-/* Manual theme override: decouple from inline host --color-* variables */
-html[data-theme-source="user"][data-theme="light"] {
-  --ui-bg: #ffffff;
-  --ui-surface: #ffffff;
-  --ui-surface-container: #f1f5f9;
-  --ui-surface-high: #e2e8f0;
-  --ui-surface-lowest: color-mix(in oklab, #f1f5f9 85%, #ffffff);
-  --ui-surface-highest: color-mix(in oklab, #ffffff 92%, #0f172a);
-  --ui-surface-subtle: #f1f5f9;
-  --ui-tooltip-bg: #18181b;
-  --ui-tooltip-fg: #f8fafc;
-  --ui-tooltip-border: #3f3f46;
-  --ui-tooltip-kbd-bg: #27272a;
-  --ui-tooltip-kbd-fg: #e4e4e7;
-  --ui-tooltip-kbd-border: #52525b;
-  --ui-text: #0f172a;
-  --ui-text-secondary: #1e293b;
-  --ui-fg: #0f172a;
-  --ui-fg-secondary: #1e293b;
-  --ui-fg-muted: #475569;
-  --ui-border: #cbd5e1;
-  --ui-border-subtle: #e2e8f0;
-  --ui-accent: #2563eb;
-  --ui-on-accent: #ffffff;
-  --ui-outline-subtle: #cbd5e1;
-  --ui-outline: #64748b;
-  --ui-tonal-bg: color-mix(in oklab, #2563eb 14%, #ffffff);
-  --ui-tonal-fg: #0f172a;
-}
-
-html[data-theme-source="user"][data-theme="dark"] {
-  --ui-bg: #181a20;
-  --ui-surface: #1e222b;
-  --ui-surface-container: #20242e;
-  --ui-surface-high: #282c36;
-  --ui-surface-lowest: color-mix(in oklab, #181a20 85%, #1e222b);
-  --ui-surface-highest: color-mix(in oklab, #1e222b 92%, #f0f6fc);
-  --ui-surface-subtle: #20242e;
-  --ui-tooltip-bg: #f8fafc;
-  --ui-tooltip-fg: #0f172a;
-  --ui-tooltip-border: #cbd5e1;
-  --ui-tooltip-kbd-bg: #e2e8f0;
-  --ui-tooltip-kbd-fg: #0f172a;
-  --ui-tooltip-kbd-border: #94a3b8;
-  --ui-text: #f0f6fc;
-  --ui-text-secondary: #e6edf3;
-  --ui-fg: #f0f6fc;
-  --ui-fg-secondary: #e6edf3;
-  --ui-fg-muted: #9ca3af;
-  --ui-border: #383f4c;
-  --ui-border-subtle: #2d3340;
-  --ui-accent: #58a6ff;
-  --ui-on-accent: #181a20;
-  --ui-outline-subtle: #383f4c;
-  --ui-outline: #6e7681;
-  --ui-tonal-bg: color-mix(in oklab, #58a6ff 16%, #1e222b);
-  --ui-tonal-fg: #f0f6fc;
-}
-
 *,
 *::before,
 *::after {
@@ -3863,15 +3804,6 @@ a.hugo-ref-link {
   flex-shrink: 0;
 }
 
-.app-wordmark {
-  font-family: var(--ui-font-sans);
-  font-size: 13px;
-  font-weight: 650;
-  color: var(--ui-fg);
-  letter-spacing: -0.01em;
-  flex-shrink: 0;
-}
-
 .studio-shell button.bare-file-pill {
   display: inline-flex;
   align-items: center;
@@ -4847,10 +4779,6 @@ dialog.settings-dialog::backdrop {
 
 /* Container-Query Responsive Rules (380px–600px native aux pane, zero clipping) */
 @container (max-width: 480px) {
-  .app-wordmark {
-    display: none;
-  }
-
   .studio-shell button.bare-file-pill {
     max-width: 150px;
   }

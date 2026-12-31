@@ -116,6 +116,7 @@ export function formatAgentEnvelope({
 export function buildSpeedgrapherEnvelope({
   filePath = '',
   worktree = null,
+  resourceUri = '',
   note = '',
   includeLineRanges = true,
   includeReviewNotes = false,
@@ -128,7 +129,7 @@ export function buildSpeedgrapherEnvelope({
 
   const contextLines = [];
   let contextType = 'Document Pointer';
-  let target = 'File pointer only';
+  let target = !filePath && resourceUri ? 'Resource pointer only' : 'File pointer only';
 
   if (hasNotes && hasSelection) {
     contextType = `Review Notes (${reviewItems.length}) + Selection`;
@@ -173,6 +174,7 @@ export function buildSpeedgrapherEnvelope({
     note,
     filePath,
     worktree,
+    resourceUri,
     target,
     contextLines,
   });

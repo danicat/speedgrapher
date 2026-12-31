@@ -334,13 +334,6 @@ export function detectIdeThemeMode() {
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-export function applyThemeMode(mode, source = state.userToggledTheme ? 'user' : 'host') {
-  const next = mode === 'dark' ? 'dark' : 'light';
-  const nextSource = source === 'user' ? 'user' : 'host';
-  state.themeMode = next;
-  document.documentElement.setAttribute('data-theme-source', nextSource);
-}
-
 let toastRegion = null;
 
 function ensureToastRegion() {

@@ -28,7 +28,7 @@ Speedgrapher uses a four-zone side-pane layout designed for narrow panels withou
 | **1. Top bar** | Pastel Speedgrapher mark, active filename switcher (`⌘O`), compact file actions (`New`, `Open`, `Save`), mode buttons (**Reader**, **Editor**, **Reviewer**, **Raw**), **Folder Switcher** (`Browse...` + Recent folders), and **Settings** (`⌘,`). |
 | **2. Contextual strip** | Collapses in **Reader** mode and when no document is open. In other modes, holds icon toggles for **Heatmap**, **Slop**, **Vale**, and **Fog** lenses, **SEO & GEO** (`G`), undo/redo, **AI Rewrite** (`⇧⌘K`), and **Save** (`⌘S`). |
 | **3. Main stage** | Clean document sheet with inline local images, clickable Hugo `ref` and `relref` links, and inline drawers for file browsing (`$HOME` or bound workspace), search audits, and review notes. |
-| **4. Agent Dock** | Dedicated to **Host AI** (your main coding agent). Stages chips (`Review Notes`, active line range, or a file/scratch resource pointer) without dumping full files inline. Click **Attach** (`⇧⌘↵`) to queue items for your next chat message (`updateModelContext`), or **Send** (`⌘↵`) to start an agent turn right away (`sendMessage`) without replacing queued items. |
+| **4. Agent Dock** | Dedicated to **Host AI** (your main agent). Stages chips (`Review Notes`, active line range, or a file/scratch resource pointer) without dumping full files inline. Click **Attach** (`⇧⌘↵`) to queue items for your next chat message (`updateModelContext`), or **Send** (`⌘↵`) to start an agent turn right away (`sendMessage`) without replacing queued items. |
 
 ### Four document modes
 

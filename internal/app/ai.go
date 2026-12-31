@@ -172,14 +172,14 @@ func FormatSummary(payload auth.SettingsPayload, snap auth.Snapshot, wsCfg Works
 
 func (c *AIClient) resolveConfig(workspaceDir string) (auth.Snapshot, AISettingsSummary, error) {
 	if c == nil || c.authStore == nil || c.provider == nil {
-		return auth.Snapshot{}, AISettingsSummary{}, fmt.Errorf("local AI authentication store is not configured")
+		return auth.Snapshot{}, AISettingsSummary{}, fmt.Errorf("App AI authentication store is not configured")
 	}
 	payload := c.authStore.Settings()
 	snap := c.authStore.Snapshot()
 	wsCfg, _ := c.store.LoadWorkspaceConfig(workspaceDir)
 	summary := FormatSummary(payload, snap, wsCfg)
 	if !summary.Configured {
-		return snap, summary, fmt.Errorf("local AI is not configured: %s", firstNonEmpty(summary.Remediation, "configure AI credentials in Settings"))
+		return snap, summary, fmt.Errorf("App AI is not configured: %s", firstNonEmpty(summary.Remediation, "configure AI credentials in Settings"))
 	}
 	if !geminiModelIDRe.MatchString(summary.Model) {
 		return snap, summary, fmt.Errorf("invalid Gemini model identifier %q", summary.Model)

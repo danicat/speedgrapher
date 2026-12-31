@@ -38,7 +38,6 @@ import {
   escapeHtml,
   pathBasename,
   isScratchWorkspacePath,
-  applyThemeMode,
   setSyncStatus,
   showError,
   clearError,
@@ -677,7 +676,7 @@ export function renderValeRulesTab() {
 
   listEl.innerHTML = '';
   if (state.needsWorkspace || !state.workspacePath) {
-    listEl.innerHTML = `<div class="settings-empty-msg">Connect a workspace to view or edit grammar rules.</div>`;
+    listEl.innerHTML = `<div class="settings-empty-msg">Select a folder to view or edit grammar rules.</div>`;
     return;
   }
   if (filtered.length === 0) {
@@ -1216,25 +1215,21 @@ export function applyResolvedThemePreference(pref) {
   const normalized = pref === 'light' || pref === 'dark' ? pref : 'system';
   if (normalized === 'light' || normalized === 'dark') {
     state.userToggledTheme = true;
+    state.themeMode = normalized;
     if (themeBindingHandle) {
       themeBindingHandle.setPreference(normalized);
     } else {
       applyThemePreference(normalized);
     }
-    applyThemeMode(normalized, 'user');
   } else {
     state.userToggledTheme = false;
+    state.themeMode = state.hostTheme;
     if (themeBindingHandle) {
       themeBindingHandle.setPreference('system');
     } else {
       applyThemePreference('system', { fallbackTheme: state.hostTheme });
     }
-    applyThemeMode(state.hostTheme, 'host');
   }
-}
-
-export function applyLiveThemePreview(pref) {
-  applyResolvedThemePreference(pref);
 }
 
 function syncDraftThemePreview() {
@@ -1627,8 +1622,9 @@ export function renderSettingsPopover() {
   const valThinking = String(getScopedSettingValue(snap, scope, 'thinkingLevel') || 'LOW').toUpperCase();
   const valValeScope = getScopedSettingValue(snap, scope, 'valeScope') === 'global' ? 'global' : 'local';
 
-  // Preserve open state of Vale disclosure and keep modelSelectorHandle alive across sibling edits
-  const prevDetailsOpen = Boolean(body.querySelector('#settings-vale-disclosure')?.open);
+  // Preserve open state of disclosures and keep modelSelectorHandle alive across sibling edits
+  const prevValeDetailsOpen = Boolean(body.querySelector('#settings-vale-disclosure')?.open);
+  const prevVocabDetailsOpen = Boolean(body.querySelector('#settings-vocab-disclosure')?.open);
   if (modelSelectorHandle?.element?.parentNode) {
     modelSelectorHandle.element.parentNode.removeChild(modelSelectorHandle.element);
   }
@@ -1940,13 +1936,13 @@ export function renderSettingsPopover() {
     )
   );
 
-  // Collapsible Vale Rules & Vocabulary (when bound)
+  // Collapsible Vale grammar rules
   const valeDetails = document.createElement('details');
   valeDetails.id = 'settings-vale-disclosure';
   valeDetails.className = 'settings-disclosure';
-  valeDetails.open = prevDetailsOpen;
+  valeDetails.open = prevValeDetailsOpen;
   valeDetails.innerHTML = `
-    <summary class="settings-disclosure-summary">Vale grammar rules &amp; allowed words</summary>
+    <summary class="settings-disclosure-summary">Vale grammar rules</summary>
     <div class="settings-disclosure-body">
       <div id="vale-config-path-badge" class="settings-path-hint"></div>
       <div class="settings-inline-row">
@@ -1954,12 +1950,6 @@ export function renderSettingsPopover() {
         <button id="vale-filter-active-btn" class="m3-btn m3-btn-outlined" type="button">Used here</button>
       </div>
       <div id="vale-rules-list" class="vale-rules-list"></div>
-      <div class="settings-subhead">Allowed words (<code>accept.txt</code>)</div>
-      <div class="settings-inline-row">
-        <input id="vocab-new-term-input" class="text-input" type="text" placeholder="Add word (e.g. Ebitengine, Genkit)…" />
-        <button id="btn-add-vocab-term" class="m3-btn m3-btn-tonal" type="button">Add</button>
-      </div>
-      <div id="vocab-list" class="vocab-terms-list"></div>
     </div>
   `;
   valeDetails.querySelector('#vale-filter-input')?.addEventListener('input', (e) => {
@@ -1970,15 +1960,32 @@ export function renderSettingsPopover() {
     state.valeRulesData.onlyActiveInDoc = !state.valeRulesData.onlyActiveInDoc;
     renderValeRulesTab();
   });
-  valeDetails.querySelector('#btn-add-vocab-term')?.addEventListener('click', () => {
-    const inp = valeDetails.querySelector('#vocab-new-term-input');
+  section.appendChild(valeDetails);
+
+  // Collapsible allowed words
+  const vocabDetails = document.createElement('details');
+  vocabDetails.id = 'settings-vocab-disclosure';
+  vocabDetails.className = 'settings-disclosure';
+  vocabDetails.open = prevVocabDetailsOpen;
+  vocabDetails.innerHTML = `
+    <summary class="settings-disclosure-summary">Allowed words</summary>
+    <div class="settings-disclosure-body">
+      <div class="settings-inline-row">
+        <input id="vocab-new-term-input" class="text-input" type="text" placeholder="Add word (e.g. Ebitengine, Genkit)…" />
+        <button id="btn-add-vocab-term" class="m3-btn m3-btn-tonal" type="button">Add</button>
+      </div>
+      <div id="vocab-list" class="vocab-terms-list"></div>
+    </div>
+  `;
+  vocabDetails.querySelector('#btn-add-vocab-term')?.addEventListener('click', () => {
+    const inp = vocabDetails.querySelector('#vocab-new-term-input');
     const term = inp?.value.trim() || '';
     if (term) {
       addTermToValeVocab(term);
       inp.value = '';
     }
   });
-  valeDetails.querySelector('#vocab-new-term-input')?.addEventListener('keydown', (e) => {
+  vocabDetails.querySelector('#vocab-new-term-input')?.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -1989,7 +1996,7 @@ export function renderSettingsPopover() {
       }
     }
   });
-  section.appendChild(valeDetails);
+  section.appendChild(vocabDetails);
 
   if (scope === 'workspace' && isWsBound && snap.overrides.length > 0) {
     const resetRow = document.createElement('div');

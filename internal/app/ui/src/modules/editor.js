@@ -239,8 +239,8 @@ const InlineImage = Node.create({
         if (isRemoteHttpUrl(src)) {
           const chip = document.createElement('span');
           chip.className = 'md-remote-image-chip';
-          chip.setAttribute('data-tip', src);
-          chip.setAttribute('data-axis', 'top');
+          chip.setAttribute('data-kit-tooltip', src);
+          chip.setAttribute('data-kit-tooltip-placement', 'top');
           chip.innerHTML = `${ICONS.image(13)}<span>${escapeHtml(alt || src)}</span>`;
           wrap.appendChild(chip);
         } else {
@@ -1289,8 +1289,8 @@ function buildOverlayDecorations(doc) {
             btn.className = 'sg-margin-comment-pill';
             btn.contentEditable = 'false';
             btn.setAttribute('aria-label', `${block.reviews.length} review comment${block.reviews.length === 1 ? '' : 's'}`);
-            btn.setAttribute('data-tip', `${block.reviews.length} review note${block.reviews.length === 1 ? '' : 's'}`);
-            btn.setAttribute('data-axis', 'top');
+            btn.setAttribute('data-kit-tooltip', `${block.reviews.length} review note${block.reviews.length === 1 ? '' : 's'}`);
+            btn.setAttribute('data-kit-tooltip-placement', 'top');
             btn.innerHTML = `${ICONS.comment(12)}<span>${block.reviews.length}</span>`;
             btn.addEventListener('mousedown', (e) => e.preventDefault());
             btn.addEventListener('click', (e) => {

@@ -425,28 +425,6 @@ export async function listHomeDirectoryForFolderPicker(dirPath = null) {
   };
 }
 
-export async function loadFileBrowserDirectory(targetDir = '') {
-  return await listDirectoryForPicker(targetDir || null);
-}
-
-export function getFilteredFileBrowserEntries() {
-  return [];
-}
-
-export function renderFileBrowserPopover() {
-  // Handled by shared FilePickerDialog.
-}
-
-export async function activateFileBrowserEntry(entry) {
-  if (!entry) return;
-  if (entry.type === 'dir' || entry.kind === 'directory') {
-    await listDirectoryForPicker(entry.path);
-  } else {
-    closeFileBrowserPopover();
-    await navigateToLinkedDocument(entry.path);
-  }
-}
-
 export function scheduleDebouncedDraftSave() {
   if (!state.hasOpenDocument || state.filePath) return;
   if (runtime.draftSaveDebounceTimer) {

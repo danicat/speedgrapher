@@ -64,14 +64,14 @@ export function renderCommentPopover(block) {
     const item = document.createElement('div');
     item.className = 'comment-popover-item';
     const stageBtnHtml = canDock
-      ? `<button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="stage-existing-dock" data-tip="Stage to Agent Dock" data-axis="bottom">${ICONS.attach(12)}<span>Dock</span></button>`
+      ? `<button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="stage-existing-dock" data-kit-tooltip="Stage to Agent Dock" data-kit-tooltip-placement="bottom">${ICONS.attach(12)}<span>Dock</span></button>`
       : '';
     item.innerHTML = `
       <div class="comment-popover-item-head">
         <span class="comment-head-meta">${ICONS.comment(12)}<span>Note${rev.ts ? ` · ${escapeHtml(formatTimestampForHost(rev.ts))}` : ''}</span></span>
         <div class="comment-head-actions">
           ${stageBtnHtml}
-          <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="resolve-ai-single" data-tip="Resolve Notes with App AI" data-axis="bottom">${ICONS.aiWand(12)}<span>Resolve Notes</span></button>
+          <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="resolve-ai-single" data-kit-tooltip="Resolve Notes with App AI" data-kit-tooltip-placement="bottom">${ICONS.aiWand(12)}<span>Resolve Notes</span></button>
           <button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="save-existing">Save</button>
           <button class="m3-btn m3-btn-primary btn-compact" type="button" data-action="resolve-existing">Resolve</button>
         </div>
@@ -281,14 +281,14 @@ export function createReviewThreadCard(block) {
     const item = document.createElement('div');
     item.className = 'review-comment-card';
     const stageBtnHtml = canDock
-      ? `<button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="stage-rev" data-tip="Stage to Agent Dock" data-axis="bottom">${ICONS.attach(12)}</button>`
+      ? `<button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="stage-rev" data-kit-tooltip="Stage to Agent Dock" data-kit-tooltip-placement="bottom">${ICONS.attach(12)}</button>`
       : '';
     item.innerHTML = `
       <div class="review-comment-head">
         <span class="comment-head-meta">${ICONS.comment(12)}<span>L${block.startLine}${rev.ts ? ` · ${escapeHtml(formatTimestampForHost(rev.ts))}` : ''}</span></span>
         <div class="comment-head-actions">
           ${stageBtnHtml}
-          <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="ai-rev" data-tip="Resolve Notes with App AI" data-axis="bottom">${ICONS.aiWand(12)}<span>AI</span></button>
+          <button class="m3-btn m3-btn-tonal btn-compact" type="button" data-action="ai-rev" data-kit-tooltip="Resolve Notes with App AI" data-kit-tooltip-placement="bottom">${ICONS.aiWand(12)}<span>AI</span></button>
           <button class="m3-btn m3-btn-outlined btn-compact" type="button" data-action="edit-rev">Edit</button>
           <button class="m3-btn m3-btn-primary btn-compact" type="button" data-action="resolve-rev">Resolve</button>
         </div>

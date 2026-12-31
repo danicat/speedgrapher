@@ -53,7 +53,6 @@ import {
   isScratchWorkspacePath,
   countWordsInText,
   detectIdeThemeMode,
-  applyThemeMode,
   setSyncStatus,
   showError,
   clearError,
@@ -87,7 +86,6 @@ import {
   discardPendingSettings,
   onSettingsScopeChanged,
   getCurrentThemePreference,
-  applyLiveThemePreview,
   applyResolvedThemePreference,
   setThemeBindingHandle,
   saveWorkspaceSettingsPatch,
@@ -297,10 +295,8 @@ function handleHostContextChange(ctx) {
       ? ctx.theme
       : detectIdeThemeMode();
   state.hostTheme = detectedHostTheme;
-  if (state.userToggledTheme) {
-    applyThemeMode(state.themeMode, 'user');
-  } else {
-    applyThemeMode(detectedHostTheme, 'host');
+  if (!state.userToggledTheme) {
+    state.themeMode = detectedHostTheme;
   }
 }
 
@@ -348,7 +344,6 @@ function buildFolderStateFromAppState(ws, wt, homeDir) {
   return {
     path: cleanWs,
     homeDir: homeDir || state.homeDir || undefined,
-    label: wt?.repo || pathBasename(cleanWs) || cleanWs,
     worktree: toFolderWorktreeMeta(wt),
   };
 }
@@ -364,6 +359,20 @@ function syncBoundWorkspaceUI({ recordRecent = true } = {}) {
     buildFolderStateFromAppState(ws, state.worktree, state.homeDir),
     { recordRecent }
   );
+  if (folderSwitcher?.triggerButton) {
+    if (ws && state.worktree?.isLinked && state.worktree?.branch) {
+      setElementTooltip(
+        folderSwitcher.triggerButton,
+        `Linked worktree: ${repoName} (${state.worktree.branch}) — ${ws}`,
+        '',
+        'bottom'
+      );
+    } else if (ws) {
+      setElementTooltip(folderSwitcher.triggerButton, `Folder: ${ws}`, '', 'bottom');
+    } else {
+      setElementTooltip(folderSwitcher.triggerButton, 'Switch folder', '', 'bottom');
+    }
+  }
   settingsDialog?.setWorkspaceBound(bound, repoName);
   filePickerDialog?.setWorkspaceBound(bound, repoName);
 }
@@ -604,7 +613,7 @@ function mountAIAuthAndSettingsDialogs() {
     onDiscard: () => discardPendingSettings(),
     themePreview: {
       getCurrent: () => getCurrentThemePreference(),
-      apply: (pref) => applyLiveThemePreview(pref),
+      apply: (pref) => applyResolvedThemePreference(pref),
     },
     scopes: {
       workspaceBound: Boolean(state.workspacePath),
@@ -845,8 +854,8 @@ function initStudioEvents() {
 
   const initialTheme = detectIdeThemeMode();
   state.hostTheme = initialTheme;
+  state.themeMode = initialTheme;
   applyThemePreference('system', { fallbackTheme: initialTheme });
-  applyThemeMode(initialTheme, 'host');
   setStudioMode('editor', { skipPersist: true });
 
   window.addEventListener('focus', () => {

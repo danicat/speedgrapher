@@ -263,9 +263,7 @@ export async function attachContextToModel(text, resourceLink = null, label = ''
   if (!mcpApp || !cap) {
     return false;
   }
-  const supportsResourceLink = Boolean(
-    cap && typeof cap === 'object' ? cap.resourceLink !== false : false
-  );
+  const supportsResourceLink = Boolean(cap?.resourceLink);
   const includeLink = Boolean(
     supportsResourceLink && resourceLink && typeof resourceLink === 'object' && resourceLink.uri
   );

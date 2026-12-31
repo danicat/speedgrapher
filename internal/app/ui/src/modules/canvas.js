@@ -258,8 +258,8 @@ export function renderEmptyState() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'empty-file-item';
-    btn.setAttribute('data-tip', fp);
-    btn.setAttribute('data-axis', 'top');
+    btn.setAttribute('data-kit-tooltip', fp);
+    btn.setAttribute('data-kit-tooltip-placement', 'top');
     const parentName = pathBasename(pathDirname(fp));
     btn.innerHTML = `
       <span class="empty-file-name">${escapeHtml(pathBasename(fp))}</span>
@@ -433,15 +433,15 @@ function isOnlyHtmlComments(str) {
 
       const commentTriggerHtml =
         revCount > 0
-          ? `<button class="block-comment-trigger" type="button" data-action="comment" data-tip="Comments" data-axis="top">${commentIconSvg}<span>${revCount}</span></button>`
-          : `<button class="block-mini-icon" type="button" data-action="comment" data-tip="Comment" data-axis="top">${commentIconSvg}</button>`;
+          ? `<button class="block-comment-trigger" type="button" data-action="comment" data-kit-tooltip="Comments" data-kit-tooltip-placement="top">${commentIconSvg}<span>${revCount}</span></button>`
+          : `<button class="block-mini-icon" type="button" data-action="comment" data-kit-tooltip="Comment" data-kit-tooltip-placement="top">${commentIconSvg}</button>`;
 
       const diagPillHtml = diag
-        ? `<button class="block-heatmap-pill" type="button" data-action="block-diag" data-health="${diag.health}" data-tip="Diagnostics" data-axis="top">${formatDiagPillLabel(diag)}</button>`
+        ? `<button class="block-heatmap-pill" type="button" data-action="block-diag" data-health="${diag.health}" data-kit-tooltip="Diagnostics" data-kit-tooltip-placement="top">${formatDiagPillLabel(diag)}</button>`
         : '';
 
       const sendChatBtnHtml = canMessage || state.hostCapabilities?.updateModelContext
-        ? `<button class="block-mini-icon" type="button" data-action="send-chat" aria-label="Stage paragraph to Agent Dock" data-tip="Stage to Agent Dock" data-axis="top">
+        ? `<button class="block-mini-icon" type="button" data-action="send-chat" aria-label="Stage paragraph to Agent Dock" data-kit-tooltip="Stage to Agent Dock" data-kit-tooltip-placement="top">
             ${ICONS.attach(13)}
           </button>`
         : '';
@@ -455,18 +455,18 @@ function isOnlyHtmlComments(str) {
           <div class="block-header-right">
             ${commentTriggerHtml}
             ${sendChatBtnHtml}
-            <button class="block-mini-icon" type="button" data-action="cmd" aria-label="AI Rewrite" data-tip="AI Rewrite" data-axis="top">
+            <button class="block-mini-icon" type="button" data-action="cmd" aria-label="AI Rewrite" data-kit-tooltip="AI Rewrite" data-kit-tooltip-placement="top">
               ${ICONS.aiWand(13)}
             </button>
           </div>
         `;
       } else {
         const doneBtnHtml = isEditing
-          ? `<button class="block-done-btn" type="button" data-action="done-edit" data-tip="Done" data-kbd="Esc" data-axis="top">Done</button>`
+          ? `<button class="block-done-btn" type="button" data-action="done-edit" data-kit-tooltip="Done" data-kit-tooltip-kbd="Esc" data-kit-tooltip-placement="top">Done</button>`
           : '';
         hoverPill.innerHTML = `
           <div class="block-header-left">
-            <button class="block-mini-icon block-drag-handle" type="button" draggable="${isEditing ? 'false' : 'true'}" data-action="drag-handle" aria-label="Reorder" data-tip="Reorder" data-axis="top">
+            <button class="block-mini-icon block-drag-handle" type="button" draggable="${isEditing ? 'false' : 'true'}" data-action="drag-handle" aria-label="Reorder" data-kit-tooltip="Reorder" data-kit-tooltip-placement="top">
               ${dragGripIconSvg}
             </button>
             <span class="block-tag-label">L${block.startLine}</span>
@@ -476,10 +476,10 @@ function isOnlyHtmlComments(str) {
             ${doneBtnHtml}
             ${commentTriggerHtml}
             ${sendChatBtnHtml}
-            <button class="block-mini-icon" type="button" data-action="cmd" aria-label="AI Rewrite" data-tip="AI Rewrite" data-axis="top">
+            <button class="block-mini-icon" type="button" data-action="cmd" aria-label="AI Rewrite" data-kit-tooltip="AI Rewrite" data-kit-tooltip-placement="top">
               ${ICONS.aiWand(13)}
             </button>
-            <button class="block-mini-icon" type="button" data-action="tourney" aria-label="3 Angles" data-tip="3 Angles" data-axis="top">
+            <button class="block-mini-icon" type="button" data-action="tourney" aria-label="3 Angles" data-kit-tooltip="3 Angles" data-kit-tooltip-placement="top">
               ${ICONS.tourney(13)}
             </button>
           </div>
@@ -696,7 +696,7 @@ function isOnlyHtmlComments(str) {
           <span class="busy-spinner"></span>
           <span>${escapeHtml(block.busyLabel)}</span>
         </div>
-        <button class="btn-secondary block-busy-cancel-btn" type="button" data-action="cancel-ai" data-tip="Cancel in-flight AI request" data-axis="top">${ICONS.close(12)}<span>Cancel</span></button>
+        <button class="btn-secondary block-busy-cancel-btn" type="button" data-action="cancel-ai" data-kit-tooltip="Cancel in-flight AI request" data-kit-tooltip-placement="top">${ICONS.close(12)}<span>Cancel</span></button>
       `;
       busyBanner.querySelector('[data-action="cancel-ai"]')?.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1158,7 +1158,7 @@ export function createBusyBannerElement(block) {
       <span class="busy-spinner"></span>
       <span>${escapeHtml(block.busyLabel)}</span>
     </div>
-    <button class="btn-secondary block-busy-cancel-btn" type="button" data-action="cancel-ai" data-tip="Cancel in-flight AI request" data-axis="top">${ICONS.close(12)}<span>Cancel</span></button>
+    <button class="btn-secondary block-busy-cancel-btn" type="button" data-action="cancel-ai" data-kit-tooltip="Cancel in-flight AI request" data-kit-tooltip-placement="top">${ICONS.close(12)}<span>Cancel</span></button>
   `;
   busyBanner.querySelector('[data-action="cancel-ai"]')?.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1177,8 +1177,8 @@ export function createInlineDiffCard(block, diffObj) {
   const totalPendingDiffs = state.blocks.filter((b) => Boolean(b.diff)).length;
   const batchButtonsHtml =
     totalPendingDiffs > 1
-      ? `<button class="btn-secondary" type="button" data-action="accept-all" data-tip="Accept all ${totalPendingDiffs} pending changes" data-axis="top">Accept All (${totalPendingDiffs})</button>
-         <button class="btn-secondary" type="button" data-action="reject-all" data-tip="Reject all ${totalPendingDiffs} pending changes" data-axis="top">Reject All</button>`
+      ? `<button class="btn-secondary" type="button" data-action="accept-all" data-kit-tooltip="Accept all ${totalPendingDiffs} pending changes" data-kit-tooltip-placement="top">Accept All (${totalPendingDiffs})</button>
+         <button class="btn-secondary" type="button" data-action="reject-all" data-kit-tooltip="Reject all ${totalPendingDiffs} pending changes" data-kit-tooltip-placement="top">Reject All</button>`
       : '';
   card.innerHTML = `
     <div class="diff-card-header">
@@ -1269,9 +1269,9 @@ export function createTournamentCard(block) {
   const header = document.createElement('div');
   header.className = 'tourney-card-header';
   header.innerHTML = `
-    <span class="diff-source-badge" data-tip="Click sentences from any angle to combine into a composite paragraph" data-axis="top">App AI · 3 Angles${escapeHtml(modelBadge)}</span>
+    <span class="diff-source-badge" data-kit-tooltip="Click sentences from any angle to combine into a composite paragraph" data-kit-tooltip-placement="top">App AI · 3 Angles${escapeHtml(modelBadge)}</span>
     <div class="diff-actions">
-      <button class="btn-secondary" type="button" data-action="regenerate-tourney" aria-label="Generate 3 fresh angles" data-tip="Regenerate 3 angles" data-axis="top">${ICONS.refresh(13)}</button>
+      <button class="btn-secondary" type="button" data-action="regenerate-tourney" aria-label="Generate 3 fresh angles" data-kit-tooltip="Regenerate 3 angles" data-kit-tooltip-placement="top">${ICONS.refresh(13)}</button>
       <button class="btn-success" type="button" data-action="accept-composite">Accept</button>
       <button class="btn-secondary" type="button" data-action="cancel-tourney">Cancel</button>
     </div>

@@ -706,26 +706,10 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 
 	var workspaceDir string
 	if requestedWorkspace != "" {
-		if rt.scratch != nil {
-			normWS := requestedWorkspace
-			if n, nErr := normalizeTargetPath(requestedWorkspace, "", ""); nErr == nil && n != "" {
-				normWS = n
-			}
-			if err := mcpui.ValidateWorkspacePath(normWS, rt.scratch.BaseDir()); err != nil {
-				rt.logger.Errorf("open_speedgrapher rejected scratch workspace %q: %v", requestedWorkspace, err)
-				return nil, OpenResult{}, err
-			}
-		}
-		workspaceDir, err = validateWorkspaceDir(requestedWorkspace)
+		workspaceDir, err = rt.validateRequiredWorkspace(requestedWorkspace)
 		if err != nil {
 			rt.logger.Errorf("open_speedgrapher workspace error for %q: %v", requestedWorkspace, err)
 			return nil, OpenResult{}, err
-		}
-		if rt.scratch != nil {
-			if err := mcpui.ValidateWorkspacePath(workspaceDir, rt.scratch.BaseDir()); err != nil {
-				rt.logger.Errorf("open_speedgrapher rejected scratch workspace %q: %v", workspaceDir, err)
-				return nil, OpenResult{}, err
-			}
 		}
 	}
 
@@ -741,15 +725,10 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 			if derivedWS == "" {
 				derivedWS = filepath.Dir(resolvedPath)
 			}
-			workspaceDir, err = validateWorkspaceDir(derivedWS)
+			workspaceDir, err = rt.validateRequiredWorkspace(derivedWS)
 			if err != nil {
+				rt.logger.Errorf("open_speedgrapher derived workspace error for %q: %v", derivedWS, err)
 				return nil, OpenResult{}, err
-			}
-			if rt.scratch != nil {
-				if err := mcpui.ValidateWorkspacePath(workspaceDir, rt.scratch.BaseDir()); err != nil {
-					rt.logger.Errorf("open_speedgrapher rejected derived scratch workspace %q: %v", workspaceDir, err)
-					return nil, OpenResult{}, err
-				}
 			}
 		}
 	}
@@ -861,30 +840,10 @@ type AppStateResult struct {
 }
 
 func (rt *runtimeApp) handleAppGetState(_ context.Context, _ *mcp.CallToolRequest, in GetStateParams) (*mcp.CallToolResult, AppStateResult, error) {
-	workspaceDir := ""
-	if rawWS := strings.TrimSpace(in.Workspace); rawWS != "" {
-		if rt.scratch != nil {
-			normWS := rawWS
-			if n, nErr := normalizeTargetPath(rawWS, "", ""); nErr == nil && n != "" {
-				normWS = n
-			}
-			if err := mcpui.ValidateWorkspacePath(normWS, rt.scratch.BaseDir()); err != nil {
-				rt.logger.Errorf("app_get_state rejected scratch workspace %q: %v", rawWS, err)
-				return nil, AppStateResult{}, err
-			}
-		}
-		var err error
-		workspaceDir, err = validateWorkspaceDir(rawWS)
-		if err != nil {
-			rt.logger.Errorf("app_get_state invalid workspace %q: %v", rawWS, err)
-			return nil, AppStateResult{}, err
-		}
-		if rt.scratch != nil {
-			if err := mcpui.ValidateWorkspacePath(workspaceDir, rt.scratch.BaseDir()); err != nil {
-				rt.logger.Errorf("app_get_state rejected scratch workspace %q: %v", workspaceDir, err)
-				return nil, AppStateResult{}, err
-			}
-		}
+	workspaceDir, err := rt.validateOptionalWorkspace(in.Workspace)
+	if err != nil {
+		rt.logger.Errorf("app_get_state invalid workspace %q: %v", in.Workspace, err)
+		return nil, AppStateResult{}, err
 	}
 	state, err := rt.buildAppState(workspaceDir)
 	if err != nil {

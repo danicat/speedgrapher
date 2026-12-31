@@ -268,7 +268,13 @@ function buildCurrentEnvelopeAndSummary(mode = 'send', scratch = null) {
     );
   }
   if (parts.length === 0) {
-    parts.push(state.filePath ? pathBasename(state.filePath) : 'Draft');
+    parts.push(
+      state.filePath
+        ? pathBasename(state.filePath)
+        : state.hostFileUri
+          ? state.hostFileName || 'document.md'
+          : 'Draft'
+    );
   }
 
   if (!state.filePath && !state.hostFileUri && scratch?.resourceUri) {
@@ -317,9 +323,11 @@ function buildCurrentEnvelopeAndSummary(mode = 'send', scratch = null) {
     };
   }
 
+  const hostResourceUri = !state.filePath && state.hostFileUri ? state.hostFileUri : '';
   const envelope = buildSpeedgrapherEnvelope({
     filePath: state.filePath || '',
     worktree: state.worktree,
+    resourceUri: hostResourceUri,
     note: mode === 'attach' ? (note ? `Context note: ${note}` : 'Passive context for my next chat message.') : note,
     includeLineRanges: state.includeLineRanges !== false,
     includeReviewNotes: notesActive,
@@ -332,8 +340,14 @@ function buildCurrentEnvelopeAndSummary(mode = 'send', scratch = null) {
     envelope,
     note,
     summaryLabel: parts.join(' + '),
-    shouldFlushDisk: Boolean(state.filePath),
-    resourceLink: null,
+    shouldFlushDisk: Boolean(state.filePath || (state.hostFileUri && state.hostFileWritable)),
+    resourceLink: hostResourceUri
+      ? {
+          uri: hostResourceUri,
+          name: state.hostFileName || 'document.md',
+          mimeType: 'text/markdown',
+        }
+      : null,
   };
 }
 

@@ -147,3 +147,15 @@ test('canonical pointer rule never mixes File: and Resource: for scratch drafts'
   assert.match(disk, /^File: \/Users\/dev\/docs\/post\.md$/m);
   assert.equal(disk.includes('Resource:'), false);
 });
+
+test('host file resourceUri emits Resource pointer without File fallback', () => {
+  const text = buildSpeedgrapherEnvelope({
+    filePath: '',
+    resourceUri: 'antigravity-file:///Users/dev/docs/plan.md',
+    note: 'Tighten the summary.',
+  });
+  assert.equal(assertPlainTextEnvelope(text), true);
+  assert.match(text, /^Resource: antigravity-file:\/\/\/Users\/dev\/docs\/plan\.md$/m);
+  assert.match(text, /^Target: Resource pointer only$/m);
+  assert.equal(text.includes('File:'), false);
+});

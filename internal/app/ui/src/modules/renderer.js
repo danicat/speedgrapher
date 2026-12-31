@@ -196,7 +196,7 @@ function renderInlineImageHtml(rawSrc, alt = '', title = '') {
   const cleanSrc = String(rawSrc || '').trim().replace(/^<(.+)>$/, '$1').trim();
   if (isRemoteHttpUrl(cleanSrc)) {
     const label = alt || cleanSrc;
-    return `<span class="md-remote-image-chip" data-tip="${escapeAttr(cleanSrc)}" data-axis="top">${ICONS.image(13)}<span>External image: ${escapeHtml(label)}</span></span>`;
+    return `<span class="md-remote-image-chip" data-kit-tooltip="${escapeAttr(cleanSrc)}" data-kit-tooltip-placement="top">${ICONS.image(13)}<span>External image: ${escapeHtml(label)}</span></span>`;
   }
   const resolvedUrl = resolveMarkdownImageUrl(cleanSrc);
   const pendingAttr = !isInlineDataOrBlobUrl(cleanSrc) && resolvedUrl === TRANSPARENT_PIXEL
