@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   release:
-    uses: danicat/mcp-app-kit/.github/workflows/release-go.yml@a441266ae75fc141489abeb4ca0c4a0fc5c6057e
+    uses: danicat/mcp-app-kit/.github/workflows/release-go.yml@85b79dbd1dfc758edf40e21316dad58e195911f0
     with:
       cmd-path: './cmd/speedgrapher'
       binary-name: 'speedgrapher'

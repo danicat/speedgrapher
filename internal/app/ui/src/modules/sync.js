@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { isScratchWorkspacePath } from '@danicat/mcp-app-kit-ui/bind';
 import {
   state,
   fileBrowserState,
@@ -22,6 +21,7 @@ import {
   escapeHtml,
   pathBasename,
   pathDirname,
+  isScratchWorkspacePath,
   countWordsInText,
   setSyncStatus,
   showError,
@@ -401,6 +401,27 @@ export async function listDirectoryForPicker(dirPath = null) {
       ? state.worktree?.repo || pathBasename(state.workspacePath) || 'Workspace'
       : 'Home ($HOME)',
     entries: [...dirs, ...files],
+  };
+}
+
+export async function listHomeDirectoryForFolderPicker(dirPath = null) {
+  const res = await callMcpTool('app_list_dir', {
+    dir: dirPath || '',
+    workspace: '',
+  });
+  if (res.homeDir && !state.homeDir) {
+    state.homeDir = res.homeDir;
+  }
+  const dirs = (Array.isArray(res.directories) ? res.directories : []).map((d) => ({
+    name: d.name,
+    path: d.path,
+    kind: 'directory',
+  }));
+  return {
+    currentDir: res.currentDir || '',
+    parentDir: res.parentDir || null,
+    rootLabel: 'Home ($HOME)',
+    entries: dirs,
   };
 }
 

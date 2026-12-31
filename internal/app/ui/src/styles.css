@@ -154,11 +154,11 @@
 }
 
 :root[data-theme="dark"] {
-  --ui-surface: var(--color-background-primary, #161b22);
-  --ui-surface-container: var(--color-background-secondary, #0d1117);
-  --ui-surface-high: color-mix(in oklab, var(--ui-surface) 95%, var(--ui-fg));
-  --ui-surface-lowest: color-mix(in oklab, var(--ui-surface-container) 85%, var(--ui-surface));
-  --ui-surface-highest: color-mix(in oklab, var(--ui-surface) 92%, var(--ui-fg));
+  --ui-surface: var(--color-background-primary, #1e2028);
+  --ui-surface-container: var(--color-background-secondary, #181a20);
+  --ui-surface-high: color-mix(in oklab, var(--ui-surface) 92%, var(--ui-fg));
+  --ui-surface-lowest: #181a20;
+  --ui-surface-highest: #282c36;
   --ui-tooltip-bg: #f8fafc;
   --ui-tooltip-fg: #0f172a;
   --ui-tooltip-border: #cbd5e1;
@@ -169,7 +169,7 @@
   --ui-fg-secondary: var(--color-text-secondary, #e6edf3);
   --ui-fg-muted: var(--color-text-tertiary, #9ca3af);
   --ui-accent: var(--color-ring-primary, #58a6ff);
-  --ui-on-accent: var(--color-text-inverse, #0d1117);
+  --ui-on-accent: var(--color-text-inverse, #181a20);
   --ui-outline-subtle: var(--color-border-primary, #30363d);
   --ui-outline: var(--color-border-secondary, #6e7681);
 
@@ -4868,14 +4868,6 @@ dialog.settings-dialog::backdrop {
   }
 }
 
-@supports not (container-type: inline-size) {
-  @media (max-width: 480px) {
-    .app-wordmark {
-      display: none;
-    }
-  }
-}
-
 @media (forced-colors: active) {
   .studio-shell button.studio-icon-btn[aria-pressed="true"],
   .studio-shell button.m3-chip[aria-pressed="true"],
@@ -4908,31 +4900,27 @@ dialog.settings-dialog::backdrop {
 
 
 
-/* Zone 1 Workspace Bind slot & Zone 1-below bind error banner slot */
-.workspace-bind-slot {
+/* Zone 1 Folder Switcher slot & Zone 1-below notice banner slot */
+.folder-switcher-slot {
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
 }
 
 @container (max-width: 460px) {
-  .workspace-bind-slot .kit-bind-label,
-  .workspace-bind-slot button > span:not(.kit-icon) {
-    display: none;
-  }
-  .workspace-bind-slot button {
-    padding-inline: 7px;
+  .folder-switcher-slot .kit-folder-pill-label {
+    max-width: 84px;
   }
   .studio-shell #active-file-pill {
     min-width: 72px;
   }
 }
 
-.bind-error-slot {
+.notice-banner-slot {
   flex-shrink: 0;
 }
 
-.bind-error-slot:empty {
+.notice-banner-slot:empty {
   display: none;
 }
 

@@ -72,15 +72,20 @@ export function formatAgentEnvelope({
 
   const meta = [];
   const cleanFile = sanitizePlainTextSegment(filePath, 500);
-  meta.push(`File: ${cleanFile || 'unsaved draft in Speedgrapher'}`);
-  if (worktree?.isLinked && worktree?.branch) {
-    const cleanBranch = sanitizePlainTextSegment(worktree.branch, 120);
-    if (cleanBranch) {
-      meta.push(`Worktree: ${cleanBranch} (linked)`);
+  const cleanResource = sanitizePlainTextSegment(resourceUri, 500);
+  // One canonical pointer by file ownership: never mix File: and Resource: for the same item.
+  if (cleanFile) {
+    meta.push(`File: ${cleanFile}`);
+    if (worktree?.isLinked && worktree?.branch) {
+      const cleanBranch = sanitizePlainTextSegment(worktree.branch, 120);
+      if (cleanBranch) {
+        meta.push(`Worktree: ${cleanBranch} (linked)`);
+      }
     }
-  }
-  if (resourceUri) {
-    meta.push(`Resource: ${sanitizePlainTextSegment(resourceUri, 500)}`);
+  } else if (cleanResource) {
+    meta.push(`Resource: ${cleanResource}`);
+  } else {
+    meta.push('File: unsaved draft in Speedgrapher');
   }
   const cleanTarget = sanitizePlainTextSegment(target, 240);
   if (cleanTarget) {

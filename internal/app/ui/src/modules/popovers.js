@@ -24,13 +24,12 @@ import {
   ensureAIAuth,
   openConfigureAISupport,
 } from '@danicat/mcp-app-kit-ui/auth-setup';
-import { isScratchWorkspacePath } from '@danicat/mcp-app-kit-ui/bind';
 import { createModelSelector } from '@danicat/mcp-app-kit-ui/model-picker';
 import {
   createToolbarLayoutSetting,
   isToolbarLayout,
 } from '@danicat/mcp-app-kit-ui/toolbar';
-import { applyTheme as applyKitTheme } from '@danicat/mcp-app-kit-ui/theme';
+import { applyThemePreference } from '@danicat/mcp-app-kit-ui/theme';
 import {
   state,
   DEFAULT_TWO_TIER_SETTINGS,
@@ -38,6 +37,7 @@ import {
   setHidden,
   escapeHtml,
   pathBasename,
+  isScratchWorkspacePath,
   applyThemeMode,
   setSyncStatus,
   showError,
@@ -921,9 +921,14 @@ export function toggleSeoPopover() {
 let authSetupController = null;
 let aiAuthDialog = null;
 let settingsDialogHandle = null;
+let themeBindingHandle = null;
 let onToolbarLayoutChangeCb = null;
 let modelSelectorHandle = null;
 let toolbarLayoutSettingHandle = null;
+
+export function setThemeBindingHandle(handle) {
+  themeBindingHandle = handle;
+}
 
 export function setAuthSetupController(controller) {
   authSetupController = controller;
@@ -1023,8 +1028,11 @@ export function syncSettingsAuthCard() {
 function normalizeTwoTierPrefs(raw) {
   if (!raw || typeof raw !== 'object') return {};
   const out = {};
-  if (typeof raw.theme === 'string') out.theme = raw.theme || 'host';
-  else if (typeof raw.themeMode === 'string') out.theme = raw.themeMode || 'host';
+  if (typeof raw.theme === 'string') {
+    out.theme = raw.theme === 'light' || raw.theme === 'dark' ? raw.theme : 'system';
+  } else if (typeof raw.themeMode === 'string') {
+    out.theme = raw.themeMode === 'light' || raw.themeMode === 'dark' ? raw.themeMode : 'system';
+  }
   if (typeof raw.defaultMode === 'string' && raw.defaultMode) out.defaultMode = raw.defaultMode;
   else if (typeof raw.studioMode === 'string' && raw.studioMode) out.defaultMode = raw.studioMode;
   if (typeof raw.docType === 'string' && raw.docType) out.docType = raw.docType;
@@ -1204,14 +1212,29 @@ export function getCurrentThemePreference() {
   return 'system';
 }
 
-export function applyLiveThemePreview(pref) {
-  if (pref === 'light' || pref === 'dark') {
-    applyKitTheme(pref);
-    applyThemeMode(pref, 'user');
+export function applyResolvedThemePreference(pref) {
+  const normalized = pref === 'light' || pref === 'dark' ? pref : 'system';
+  if (normalized === 'light' || normalized === 'dark') {
+    state.userToggledTheme = true;
+    if (themeBindingHandle) {
+      themeBindingHandle.setPreference(normalized);
+    } else {
+      applyThemePreference(normalized);
+    }
+    applyThemeMode(normalized, 'user');
   } else {
-    applyKitTheme(state.hostTheme);
+    state.userToggledTheme = false;
+    if (themeBindingHandle) {
+      themeBindingHandle.setPreference('system');
+    } else {
+      applyThemePreference('system', { fallbackTheme: state.hostTheme });
+    }
     applyThemeMode(state.hostTheme, 'host');
   }
+}
+
+export function applyLiveThemePreview(pref) {
+  applyResolvedThemePreference(pref);
 }
 
 function syncDraftThemePreview() {
@@ -1446,15 +1469,7 @@ export function closeAISetupView() {
 
 function applyEffectiveSettingSideEffects(key, val) {
   if (key === 'theme') {
-    if (val === 'light' || val === 'dark') {
-      state.userToggledTheme = true;
-      applyKitTheme(val);
-      applyThemeMode(val, 'user');
-    } else {
-      state.userToggledTheme = false;
-      applyKitTheme(state.hostTheme);
-      applyThemeMode(state.hostTheme, 'host');
-    }
+    applyResolvedThemePreference(val);
   } else if (key === 'docType' && val) {
     state.docType = val;
     renderSeoAndGeoPopover();
@@ -1600,7 +1615,8 @@ export function renderSettingsPopover() {
   const s = state.aiSettings || {};
   const isWsBound = Boolean(state.workspacePath);
 
-  const valTheme = getScopedSettingValue(snap, scope, 'theme') || 'host';
+  const rawTheme = getScopedSettingValue(snap, scope, 'theme');
+  const valTheme = rawTheme === 'light' || rawTheme === 'dark' ? rawTheme : 'system';
   const valMode = getScopedSettingValue(snap, scope, 'defaultMode') || 'editor';
   const valDocType = getScopedSettingValue(snap, scope, 'docType') || 'auto';
   const valLenses = Array.isArray(getScopedSettingValue(snap, scope, 'activeLenses'))
@@ -1669,7 +1685,7 @@ export function renderSettingsPopover() {
       'theme',
       makeSegControl(
         [
-          { value: 'host', label: 'Host' },
+          { value: 'system', label: 'System' },
           { value: 'light', label: 'Light' },
           { value: 'dark', label: 'Dark' },
         ],
@@ -2008,7 +2024,9 @@ export async function saveWorkspaceSettingsPatch(workspacePatch = {}) {
 
 export async function saveUiSettingsPatch(uiPatch = {}) {
   const patch = {};
-  if (uiPatch.themeMode !== undefined) patch.theme = uiPatch.themeMode || 'host';
+  if (uiPatch.themeMode !== undefined) {
+    patch.theme = uiPatch.themeMode === 'light' || uiPatch.themeMode === 'dark' ? uiPatch.themeMode : 'system';
+  }
   if (uiPatch.studioMode !== undefined) patch.defaultMode = uiPatch.studioMode;
   if (uiPatch.activeLenses !== undefined) patch.activeLenses = uiPatch.activeLenses;
   if (uiPatch.docType !== undefined) patch.docType = uiPatch.docType;

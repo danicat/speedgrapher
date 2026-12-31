@@ -17,7 +17,7 @@ import { createToastRegion } from '@danicat/mcp-app-kit-ui/feedback';
 export const MAX_HISTORY_ENTRIES = 100;
 
 export const DEFAULT_TWO_TIER_SETTINGS = {
-  theme: 'host',
+  theme: 'system',
   defaultMode: 'editor',
   docType: 'auto',
   activeLenses: ['heatmap', 'slop', 'vale'],
@@ -264,6 +264,12 @@ export function pathDirname(p) {
   const idx = str.lastIndexOf('/');
   if (idx <= 0) return idx === 0 ? '/' : '';
   return str.slice(0, idx);
+}
+
+export function isScratchWorkspacePath(raw) {
+  const norm = String(raw || '').trim().replace(/\\/g, '/').toLowerCase();
+  if (!norm) return false;
+  return /(?:^|\/)plugin_data\/[^/]+\/scratch(?:\/|$)/.test(norm);
 }
 
 export function countWordsInText(text) {

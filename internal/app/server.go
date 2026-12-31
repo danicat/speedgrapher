@@ -33,7 +33,6 @@ import (
 
 	"github.com/danicat/mcp-app-kit/auth"
 	"github.com/danicat/mcp-app-kit/auth/gemini"
-	"github.com/danicat/mcp-app-kit/bind"
 	"github.com/danicat/mcp-app-kit/drafts"
 	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/danicat/mcp-app-kit/pathguard"
@@ -58,11 +57,6 @@ const (
 	maxInlineDataURLCap = 512 * 1024 // 512 KiB threshold for inline dataUrl fallback
 )
 
-type boundWorkspace struct {
-	WorkspaceDir string
-	Worktree     *WorktreeInfo
-}
-
 // Config configures the Speedgrapher MCP App package.
 type Config struct {
 	DataDir       string
@@ -84,7 +78,6 @@ type runtimeApp struct {
 	provider         *gemini.Provider
 	logger           *Logger
 	ai               *AIClient
-	bind             *bind.Store[boundWorkspace]
 	fileLocksMu      sync.Mutex
 	fileLocks        map[string]*sync.Mutex
 	viewerMu         sync.Mutex
@@ -206,10 +199,6 @@ func Register(server *mcp.Server, cfg Config) error {
 		provider:  provider,
 		logger:    logger,
 		ai:        NewAIClient(authStore, provider, store, logger, cfg.PluginRoot),
-		bind: bind.NewStoreWithValidator(bind.Options{
-			TTL:        bind.DefaultTTL,
-			MaxEntries: 64,
-		}, bind.RejectScratchWorkspace(scratchStore.BaseDir(), func(b boundWorkspace) string { return b.WorkspaceDir })),
 		fileLocks: make(map[string]*sync.Mutex),
 	}
 
@@ -302,7 +291,7 @@ func (rt *runtimeApp) checkScratchBinding(rawWS string) error {
 	if n, err := normalizeTargetPath(trimmed, "", ""); err == nil && n != "" {
 		normWS = n
 	}
-	return mcpui.ValidateWorkspaceBinding(normWS, rt.scratch.BaseDir())
+	return mcpui.ValidateWorkspacePath(normWS, rt.scratch.BaseDir())
 }
 
 func (rt *runtimeApp) validateOptionalWorkspace(rawWS string) (string, error) {
@@ -381,7 +370,7 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) error {
 		Name:  "open_speedgrapher",
 		Title: "Speedgrapher",
 		Description: "Opens the Speedgrapher side-panel Markdown editor with Gunning Fog readability, AI slop detection, Vale grammar linting, SEO/GEO audit, and inline review comments. " +
-			"Pass the active workspace directory (and optional Markdown file path, mode, lenses, or bind_token), or call with empty {} to open in unbound mode.",
+			"Pass the active workspace directory (and optional Markdown file path, mode, or lenses), or call with empty {} to open right away with an editable draft and the Folder Switcher.",
 		Meta: openMeta,
 	}, rt.handleOpenSpeedgrapher)
 
@@ -424,11 +413,6 @@ func (rt *runtimeApp) registerTools(server *mcp.Server) error {
 	}, rt.handleSpeedgrapherConfig)
 
 	auth.RegisterAuthTools(server, rt.authStore)
-
-	mcpui.AddAppTool(server, &mcp.Tool{
-		Name:        "app_wait_workspace_bind",
-		Description: "App-only tool: waits for an active workspace to be bound via a single-use bind_token.",
-	}, rt.handleAppWaitWorkspaceBind)
 
 	mcpui.AddAppTool(server, &mcp.Tool{
 		Name:        "app_get_state",
@@ -662,11 +646,9 @@ func isPathInsideRoot(targetPath, rootDir string) bool {
 
 // OpenParams are the optional inputs for open_speedgrapher.
 type OpenParams struct {
-	Path      string `json:"path,omitempty" jsonschema:"Optional path to a Markdown (.md or .markdown) file to open in the Speedgrapher side pane."`
-	File      string `json:"file,omitempty" jsonschema:"Optional alias for path."`
-	Workspace string `json:"workspace,omitempty" jsonschema:"Optional active workspace or linked Git worktree root directory."`
-	BindToken string `json:"bind_token,omitempty" jsonschema:"Optional single-use bind token from a [Speedgrapher · Connect Workspace] request."`
-	BindError string `json:"bind_error,omitempty" jsonschema:"Optional plain-English rejection reason when replying to a [Speedgrapher · Connect Workspace] request with no active workspace available."`
+	Path      string   `json:"path,omitempty" jsonschema:"Optional path to a Markdown (.md or .markdown) file to open in the Speedgrapher side pane."`
+	File      string   `json:"file,omitempty" jsonschema:"Optional alias for path."`
+	Workspace string   `json:"workspace,omitempty" jsonschema:"Optional active workspace or linked Git worktree root directory."`
 	Mode      string   `json:"mode,omitempty" jsonschema:"Optional initial studio mode: 'reader', 'editor', 'reviewer', or 'raw'."`
 	DocType   string   `json:"doc_type,omitempty" jsonschema:"Optional SEO profile override: 'auto', 'doc', or 'page'."`
 	Keyword   string   `json:"keyword,omitempty" jsonschema:"Optional target SEO keyword."`
@@ -676,7 +658,6 @@ type OpenParams struct {
 // OpenResult is the compact structured result returned by open_speedgrapher.
 type OpenResult struct {
 	NeedsWorkspace bool          `json:"needsWorkspace"`
-	BindError      string        `json:"bindError,omitempty"`
 	Path           string        `json:"path"`
 	WorkspaceDir   string        `json:"workspaceDir"`
 	Worktree       *WorktreeInfo `json:"worktree,omitempty"`
@@ -703,25 +684,7 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 		return nil, OpenResult{}, lensErr
 	}
 
-	// Explicit bind rejection: fail the pending bind token immediately so the side pane unlocks.
-	if tok, bindErr := strings.TrimSpace(in.BindToken), strings.TrimSpace(in.BindError); tok != "" && bindErr != "" {
-		if tokErr := bind.ValidateToken(tok); tokErr != nil {
-			return nil, OpenResult{}, tokErr
-		}
-		if failErr := bind.FailBind(rt.bind, tok, bindErr); failErr != nil {
-			return nil, OpenResult{}, failErr
-		}
-		out := OpenResult{
-			NeedsWorkspace: true,
-			BindError:      bindErr,
-			Mode:           mode,
-			DocType:        docType,
-			Keyword:        keyword,
-		}
-		return mcpui.TextResult(fmt.Sprintf("Workspace bind request declined: %s", bindErr)), out, nil
-	}
-
-	// Unbound cold start ({}): return unbound state without falling back to LastWorkspace or $HOME.
+	// Unbound cold start ({}): open immediately with an editable draft and the Folder Switcher.
 	if requestedWorkspace == "" && requestedPath == "" {
 		if in.Lenses != nil {
 			uiState.ActiveLenses = lenses
@@ -738,7 +701,7 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 			Keyword:        keyword,
 			Lenses:         lenses,
 		}
-		return mcpui.TextResult("Speedgrapher opened without an active workspace. Click Connect Workspace in the panel or call open_speedgrapher with a workspace directory or Markdown file path."), out, nil
+		return mcpui.TextResult("Speedgrapher opened with a blank draft. Use the Folder Switcher in the panel or pass a workspace directory or Markdown file path to open_speedgrapher."), out, nil
 	}
 
 	var workspaceDir string
@@ -748,7 +711,7 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 			if n, nErr := normalizeTargetPath(requestedWorkspace, "", ""); nErr == nil && n != "" {
 				normWS = n
 			}
-			if err := mcpui.ValidateWorkspaceBinding(normWS, rt.scratch.BaseDir()); err != nil {
+			if err := mcpui.ValidateWorkspacePath(normWS, rt.scratch.BaseDir()); err != nil {
 				rt.logger.Errorf("open_speedgrapher rejected scratch workspace %q: %v", requestedWorkspace, err)
 				return nil, OpenResult{}, err
 			}
@@ -759,7 +722,7 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 			return nil, OpenResult{}, err
 		}
 		if rt.scratch != nil {
-			if err := mcpui.ValidateWorkspaceBinding(workspaceDir, rt.scratch.BaseDir()); err != nil {
+			if err := mcpui.ValidateWorkspacePath(workspaceDir, rt.scratch.BaseDir()); err != nil {
 				rt.logger.Errorf("open_speedgrapher rejected scratch workspace %q: %v", workspaceDir, err)
 				return nil, OpenResult{}, err
 			}
@@ -783,7 +746,7 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 				return nil, OpenResult{}, err
 			}
 			if rt.scratch != nil {
-				if err := mcpui.ValidateWorkspaceBinding(workspaceDir, rt.scratch.BaseDir()); err != nil {
+				if err := mcpui.ValidateWorkspacePath(workspaceDir, rt.scratch.BaseDir()); err != nil {
 					rt.logger.Errorf("open_speedgrapher rejected derived scratch workspace %q: %v", workspaceDir, err)
 					return nil, OpenResult{}, err
 				}
@@ -792,15 +755,6 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 	}
 
 	wt := detectGitWorktree(workspaceDir)
-
-	if tok := strings.TrimSpace(in.BindToken); tok != "" && workspaceDir != "" {
-		if tokErr := bind.ValidateToken(tok); tokErr != nil {
-			return nil, OpenResult{}, tokErr
-		}
-		if fErr := rt.bind.Fulfill(tok, boundWorkspace{WorkspaceDir: workspaceDir, Worktree: wt}); fErr != nil {
-			return nil, OpenResult{}, fErr
-		}
-	}
 
 	if in.Mode != "" || in.Lenses != nil {
 		if in.Mode != "" {
@@ -830,22 +784,6 @@ func (rt *runtimeApp) handleOpenSpeedgrapher(_ context.Context, _ *mcp.CallToolR
 		summary = fmt.Sprintf("Opened %s in Speedgrapher side pane (%s mode).", resolvedPath, mode)
 	}
 	return mcpui.TextResult(summary), out, nil
-}
-
-// WaitWorkspaceBindParams specifies inputs for app_wait_workspace_bind.
-type WaitWorkspaceBindParams struct {
-	BindToken string `json:"bind_token"`
-	TimeoutMs int    `json:"timeout_ms,omitempty"`
-}
-
-// WaitWorkspaceBindResult is returned by app_wait_workspace_bind.
-type WaitWorkspaceBindResult struct {
-	Bound        bool            `json:"bound"`
-	Rejected     bool            `json:"rejected,omitempty"`
-	RejectReason string          `json:"rejectReason,omitempty"`
-	WorkspaceDir string          `json:"workspaceDir,omitempty"`
-	Worktree     *WorktreeInfo   `json:"worktree,omitempty"`
-	State        *AppStateResult `json:"state,omitempty"`
 }
 
 func (rt *runtimeApp) buildAppState(workspaceDir string) (AppStateResult, error) {
@@ -901,53 +839,6 @@ func (rt *runtimeApp) buildAppState(workspaceDir string) (AppStateResult, error)
 	}, nil
 }
 
-func (rt *runtimeApp) handleAppWaitWorkspaceBind(ctx context.Context, _ *mcp.CallToolRequest, in WaitWorkspaceBindParams) (*mcp.CallToolResult, WaitWorkspaceBindResult, error) {
-	tok := strings.TrimSpace(in.BindToken)
-	if err := bind.ValidateToken(tok); err != nil {
-		return nil, WaitWorkspaceBindResult{}, err
-	}
-	timeoutMs := in.TimeoutMs
-	if timeoutMs <= 0 {
-		timeoutMs = 12000
-	}
-	if timeoutMs < 1000 {
-		timeoutMs = 1000
-	}
-	if timeoutMs > 15000 {
-		timeoutMs = 15000
-	}
-
-	val, bound, err := rt.bind.Wait(ctx, tok, time.Duration(timeoutMs)*time.Millisecond)
-	if err != nil {
-		var rej *bind.RejectedError
-		if errors.As(err, &rej) {
-			return mcpui.TextResult("rejected"), WaitWorkspaceBindResult{
-				Bound:        false,
-				Rejected:     true,
-				RejectReason: rej.Reason,
-			}, nil
-		}
-		return nil, WaitWorkspaceBindResult{}, err
-	}
-	if !bound {
-		return mcpui.TextResult("waiting"), WaitWorkspaceBindResult{Bound: false}, nil
-	}
-	state, err := rt.buildAppState(val.WorkspaceDir)
-	if err != nil {
-		return nil, WaitWorkspaceBindResult{}, err
-	}
-	wt := val.Worktree
-	if wt == nil {
-		wt = state.Worktree
-	}
-	return mcpui.TextResult("bound"), WaitWorkspaceBindResult{
-		Bound:        true,
-		WorkspaceDir: val.WorkspaceDir,
-		Worktree:     wt,
-		State:        &state,
-	}, nil
-}
-
 // GetStateParams specifies optional workspace scope for app_get_state.
 type GetStateParams struct {
 	Workspace string `json:"workspace,omitempty"`
@@ -977,7 +868,7 @@ func (rt *runtimeApp) handleAppGetState(_ context.Context, _ *mcp.CallToolReques
 			if n, nErr := normalizeTargetPath(rawWS, "", ""); nErr == nil && n != "" {
 				normWS = n
 			}
-			if err := mcpui.ValidateWorkspaceBinding(normWS, rt.scratch.BaseDir()); err != nil {
+			if err := mcpui.ValidateWorkspacePath(normWS, rt.scratch.BaseDir()); err != nil {
 				rt.logger.Errorf("app_get_state rejected scratch workspace %q: %v", rawWS, err)
 				return nil, AppStateResult{}, err
 			}
@@ -989,7 +880,7 @@ func (rt *runtimeApp) handleAppGetState(_ context.Context, _ *mcp.CallToolReques
 			return nil, AppStateResult{}, err
 		}
 		if rt.scratch != nil {
-			if err := mcpui.ValidateWorkspaceBinding(workspaceDir, rt.scratch.BaseDir()); err != nil {
+			if err := mcpui.ValidateWorkspacePath(workspaceDir, rt.scratch.BaseDir()); err != nil {
 				rt.logger.Errorf("app_get_state rejected scratch workspace %q: %v", workspaceDir, err)
 				return nil, AppStateResult{}, err
 			}

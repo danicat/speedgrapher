@@ -20,7 +20,7 @@ import '@danicat/mcp-app-kit-ui/auth-setup.css';
 import './styles.css';
 import { App } from '@modelcontextprotocol/ext-apps';
 import {
-  applyTheme as applyKitTheme,
+  applyThemePreference,
   connectAndBindTheme,
 } from '@danicat/mcp-app-kit-ui/theme';
 import {
@@ -28,11 +28,8 @@ import {
   createConfigureAISupportDialog,
   openConfigureAISupport,
 } from '@danicat/mcp-app-kit-ui/auth-setup';
-import {
-  createWorkspaceBindControl,
-  DEFAULT_BIND_REJECT_REASON,
-  isScratchWorkspacePath,
-} from '@danicat/mcp-app-kit-ui/bind';
+import { createFolderSwitcher } from '@danicat/mcp-app-kit-ui/folder-switcher';
+import { createInlineNoticeBanner } from '@danicat/mcp-app-kit-ui/notice-banner';
 import {
   filterDraftsForScope,
   showDraftRecoveryBanner,
@@ -53,6 +50,7 @@ import {
   fileBrowserState,
   setHidden,
   pathBasename,
+  isScratchWorkspacePath,
   countWordsInText,
   detectIdeThemeMode,
   applyThemeMode,
@@ -90,6 +88,8 @@ import {
   onSettingsScopeChanged,
   getCurrentThemePreference,
   applyLiveThemePreview,
+  applyResolvedThemePreference,
+  setThemeBindingHandle,
   saveWorkspaceSettingsPatch,
   showLensPopover,
   showBlockDiagnosticPopover,
@@ -133,6 +133,7 @@ import {
   setZone1FileActions,
   setOnDraftBannerCleared,
   listDirectoryForPicker,
+  listHomeDirectoryForFolderPicker,
   openRecoverableDraft,
   dismissRecoverableDraft,
   updateFilePickerLabel,
@@ -179,11 +180,14 @@ let openSequence = 0;
 let authSetupController = null;
 let aiAuthDialog = null;
 let settingsDialog = null;
-let workspaceBindControl = null;
+let folderSwitcher = null;
+let folderPickerDialog = null;
+let noticeBanner = null;
 let filePickerDialog = null;
 let zone1FileActions = null;
 let zoneStripToolbar = null;
 let formatToolbar = null;
+let themeBinding = null;
 const sharedModalStack = getDefaultModalStack();
 
 function sanitizeWorkspacePath(raw) {
@@ -219,7 +223,7 @@ function applyRecoverableDrafts(rawDrafts) {
     }));
   const scoped = filterDraftsForScope(normalized, state.workspacePath || '');
   state.recoverableDrafts = scoped;
-  if (scoped.length > 0 && workspaceBindControl?.noticeBanner) {
+  if (scoped.length > 0 && noticeBanner) {
     const first = scoped[0];
     if (
       state.activeDraftId &&
@@ -227,7 +231,7 @@ function applyRecoverableDrafts(rawDrafts) {
     ) {
       return;
     }
-    showDraftRecoveryBanner(workspaceBindControl.noticeBanner, first, {
+    showDraftRecoveryBanner(noticeBanner, first, {
       onOpen: (draft) => openRecoverableDraft(draft),
       onDismiss: (draft) => dismissRecoverableDraft(draft),
     });
@@ -251,10 +255,12 @@ function applyHostCapabilities(caps) {
     serverTools: caps?.serverTools !== false,
     serverResources: Boolean(caps?.serverResources),
     message: Boolean(caps?.message),
-    updateModelContext: Boolean(caps?.updateModelContext),
+    updateModelContext:
+      caps?.updateModelContext && typeof caps.updateModelContext === 'object'
+        ? caps.updateModelContext
+        : Boolean(caps?.updateModelContext),
     openLinks: Boolean(caps?.openLinks),
   };
-  workspaceBindControl?.setCanSendMessage(hasMessageCapability());
   updateFilePickerLabel();
   updateHeaderTelemetry();
   renderAgentDock();
@@ -292,10 +298,8 @@ function handleHostContextChange(ctx) {
       : detectIdeThemeMode();
   state.hostTheme = detectedHostTheme;
   if (state.userToggledTheme) {
-    applyKitTheme(state.themeMode);
     applyThemeMode(state.themeMode, 'user');
   } else {
-    applyKitTheme(detectedHostTheme);
     applyThemeMode(detectedHostTheme, 'host');
   }
 }
@@ -328,81 +332,125 @@ function applyWorktreeInfo(wt) {
   }
 }
 
-function syncBoundWorkspaceUI() {
+function toFolderWorktreeMeta(wt) {
+  if (!wt || typeof wt !== 'object') return null;
+  if (!wt.branch && !wt.repo && !wt.isLinked) return null;
+  return {
+    kind: wt.isLinked ? 'linked' : 'primary',
+    repoName: String(wt.repo || ''),
+    branch: String(wt.branch || ''),
+  };
+}
+
+function buildFolderStateFromAppState(ws, wt, homeDir) {
+  const cleanWs = sanitizeWorkspacePath(ws);
+  if (!cleanWs) return null;
+  return {
+    path: cleanWs,
+    homeDir: homeDir || state.homeDir || undefined,
+    label: wt?.repo || pathBasename(cleanWs) || cleanWs,
+    worktree: toFolderWorktreeMeta(wt),
+  };
+}
+
+function syncBoundWorkspaceUI({ recordRecent = true } = {}) {
   const ws = sanitizeWorkspacePath(state.workspacePath);
   if (ws !== state.workspacePath) {
     state.workspacePath = ws;
   }
   const bound = Boolean(ws);
   const repoName = state.worktree?.repo || (ws ? pathBasename(ws) : '');
-  const branch = state.worktree?.branch || '';
-  const isLinkedWorktree = Boolean(state.worktree?.isLinked && branch);
-  workspaceBindControl?.setState({
-    bound,
-    workspace: ws,
-    repoName,
-    branch,
-    isLinkedWorktree,
-  });
+  folderSwitcher?.setFolder(
+    buildFolderStateFromAppState(ws, state.worktree, state.homeDir),
+    { recordRecent }
+  );
   settingsDialog?.setWorkspaceBound(bound, repoName);
   filePickerDialog?.setWorkspaceBound(bound, repoName);
 }
 
-function mountWorkspaceBindControl() {
-  const slot = document.getElementById('workspace-bind-slot');
+async function switchWorkspaceFolder(folderPath) {
+  const target = String(folderPath || '').trim();
+  if (!target) {
+    throw new Error('Choose a folder under your home directory.');
+  }
+  const res = await callMcpTool('app_get_state', { workspace: target });
+  const resolvedWs = sanitizeWorkspacePath(res?.workspaceDir);
+  if (!resolvedWs) {
+    throw new Error('Could not open that folder. Pick another directory under your home directory.');
+  }
+  clearError();
+  state.workspacePath = resolvedWs;
+  state.needsWorkspace = false;
+  applyAppStateResponse(res);
+  showStudioToast(`Switched folder to ${state.worktree?.repo || pathBasename(resolvedWs)}`, {
+    tone: 'success',
+  });
+  return buildFolderStateFromAppState(resolvedWs, res.worktree, res.homeDir);
+}
+
+function browseFolderInDialog() {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    if (folderPickerDialog) {
+      folderPickerDialog.destroy();
+      folderPickerDialog = null;
+    }
+    folderPickerDialog = createFilePickerDialog({
+      mode: 'folder',
+      title: 'Select Folder',
+      workspaceBound: false,
+      modalStack: sharedModalStack,
+      autoCloseOnConfirm: true,
+      listDirectory: (dirPath) => listHomeDirectoryForFolderPicker(dirPath),
+      onConfirm: async (targetPath) => {
+        const nextFolder = await switchWorkspaceFolder(targetPath);
+        finish(nextFolder || targetPath);
+        return { savedPath: targetPath };
+      },
+      onCancel: () => finish(null),
+      onClose: () => finish(null),
+    });
+    folderPickerDialog
+      .open({
+        mode: 'folder',
+        title: 'Select Folder',
+        initialDir: state.workspacePath || state.homeDir || null,
+      })
+      .catch((err) => {
+        showError(`Could not open folder browser: ${err?.message || 'Unknown error'}`);
+        finish(null);
+      });
+  });
+}
+
+function mountFolderSwitcherAndNoticeBanner() {
+  const noticeSlot = document.getElementById('notice-banner-slot');
+  if (noticeSlot) {
+    noticeSlot.innerHTML = '';
+    noticeBanner = createInlineNoticeBanner();
+    noticeSlot.appendChild(noticeBanner.element);
+    setOnDraftBannerCleared(() => noticeBanner?.hide());
+  }
+
+  const slot = document.getElementById('folder-switcher-slot');
   if (!slot) return;
   slot.innerHTML = '';
-  workspaceBindControl = createWorkspaceBindControl({
-    appName: 'Speedgrapher',
-    entrypointTool: 'open_speedgrapher',
-    canSendMessage: hasMessageCapability(),
-    unboundMode: 'scratch-resource',
-    lockTarget: document.querySelector('.studio-shell'),
-    noticeMountParent: document.getElementById('bind-error-slot'),
-    sendMessage: (text) => sendMessageToChat(text),
-    callWaitTool: async ({ bind_token, timeout_ms }, signal) => {
-      const res = await callMcpTool(
-        'app_wait_workspace_bind',
-        { bind_token, timeout_ms },
-        { timeoutMs: timeout_ms + 6000, signal }
-      );
-      const boundWs = sanitizeWorkspacePath(res?.workspaceDir);
-      if (res?.bound && boundWs) {
-        return {
-          status: 'bound',
-          payload: {
-            workspace: boundWs,
-            worktree: res.worktree,
-            state: res.state,
-          },
-        };
-      }
-      if (res?.rejected) {
-        return {
-          status: 'rejected',
-          reason: res.rejectReason || DEFAULT_BIND_REJECT_REASON,
-        };
-      }
-      return { status: 'pending' };
-    },
-    onBound: async (payload) => {
-      const ws = sanitizeWorkspacePath(payload?.workspace);
-      if (!ws) return;
-      clearError();
-      state.workspacePath = ws;
-      state.needsWorkspace = false;
-      applyWorktreeInfo(payload.worktree);
-      syncBoundWorkspaceUI();
-      if (payload?.skipReload) return;
-      if (payload.state && typeof payload.state === 'object') {
-        applyAppStateResponse(payload.state);
-      } else {
-        await loadInitialAppState();
-      }
-    },
+  folderSwitcher = createFolderSwitcher({
+    initialFolder: buildFolderStateFromAppState(state.workspacePath, state.worktree, state.homeDir),
+    homeDir: state.homeDir || undefined,
+    placeholder: 'Select folder',
+    ariaLabel: 'Switch project folder',
+    browseLabel: 'Browse...',
+    storageKey: 'speedgrapher:recent-folders',
+    onSelectFolder: (folderPath) => switchWorkspaceFolder(folderPath),
+    onBrowse: () => browseFolderInDialog(),
   });
-  slot.appendChild(workspaceBindControl.element);
-  setOnDraftBannerCleared(() => workspaceBindControl?.hideNotice());
+  slot.appendChild(folderSwitcher.element);
 }
 
 function mountZone1FileActionsAndPicker() {
@@ -591,11 +639,6 @@ async function applyToolPayload(payload, options = {}) {
   if (!payload || typeof payload !== 'object') return;
   const seq = ++openSequence;
 
-  if (typeof payload.bindError === 'string' && payload.bindError.trim()) {
-    workspaceBindControl?.notifyExternalBindFailed(payload.bindError.trim());
-    return;
-  }
-
   const incomingWs = sanitizeWorkspacePath(
     (typeof payload.workspaceDir === 'string' && payload.workspaceDir) ||
       (typeof payload.workspace === 'string' && payload.workspace) ||
@@ -608,11 +651,10 @@ async function applyToolPayload(payload, options = {}) {
   if (incomingWs) {
     state.workspacePath = incomingWs;
     state.needsWorkspace = false;
-    workspaceBindControl?.notifyExternalBound({ workspace: incomingWs, worktree: payload.worktree });
-    syncBoundWorkspaceUI();
+    syncBoundWorkspaceUI({ recordRecent: true });
   } else if (payload.needsWorkspace === true && !state.workspacePath) {
     state.needsWorkspace = true;
-    syncBoundWorkspaceUI();
+    syncBoundWorkspaceUI({ recordRecent: false });
   }
 
   if (Array.isArray(payload.recentFiles)) {
@@ -700,21 +742,17 @@ function applyAppStateResponse(res) {
     }
   }
   applyWorktreeInfo(res.worktree);
-  const wasUnbound = !state.workspacePath;
+  if (res.homeDir) {
+    state.homeDir = res.homeDir;
+  }
   const incomingStateWs = sanitizeWorkspacePath(res.workspaceDir);
   if (incomingStateWs) {
     state.workspacePath = incomingStateWs;
     state.needsWorkspace = false;
-    if (wasUnbound) {
-      workspaceBindControl?.notifyExternalBound({ workspace: incomingStateWs, worktree: res.worktree, skipReload: true });
-    }
   } else if (res.needsWorkspace === true && !state.workspacePath) {
     state.needsWorkspace = true;
   }
-  syncBoundWorkspaceUI();
-  if (res.homeDir) {
-    state.homeDir = res.homeDir;
-  }
+  syncBoundWorkspaceUI({ recordRecent: Boolean(incomingStateWs) });
   if (Array.isArray(res.drafts)) {
     applyRecoverableDrafts(res.drafts);
   }
@@ -746,18 +784,10 @@ function applyAppStateResponse(res) {
     const kwInput = document.getElementById('keyword-input');
     if (kwInput) kwInput.value = state.keyword;
   }
-  const effectiveTheme = eff.theme || ui.themeMode || 'host';
-  if ((effectiveTheme === 'dark' || effectiveTheme === 'light') && !state.userToggledTheme) {
-    if (effectiveTheme !== state.hostTheme) {
-      state.userToggledTheme = true;
-      applyKitTheme(effectiveTheme);
-      applyThemeMode(effectiveTheme, 'user');
-    } else {
-      state.userToggledTheme = false;
-      applyKitTheme(state.hostTheme);
-      applyThemeMode(state.hostTheme, 'host');
-    }
-  }
+  const effectiveTheme = eff.theme || ui.themeMode || 'system';
+  applyResolvedThemePreference(
+    effectiveTheme === 'dark' || effectiveTheme === 'light' ? effectiveTheme : 'system'
+  );
   const defaultMode = eff.defaultMode || ui.studioMode;
   if (defaultMode && openSequence === 0 && state.filePath) {
     setStudioMode(defaultMode, { skipPersist: true });
@@ -809,13 +839,13 @@ function initStudioEvents() {
   initStudioTooltips();
   bindAgentDockEvents();
   mountResponsiveToolbars();
-  mountWorkspaceBindControl();
+  mountFolderSwitcherAndNoticeBanner();
   mountZone1FileActionsAndPicker();
   mountAIAuthAndSettingsDialogs();
 
   const initialTheme = detectIdeThemeMode();
   state.hostTheme = initialTheme;
-  applyKitTheme(initialTheme);
+  applyThemePreference('system', { fallbackTheme: initialTheme });
   applyThemeMode(initialTheme, 'host');
   setStudioMode('editor', { skipPersist: true });
 
@@ -1272,9 +1302,12 @@ async function bootstrap() {
   };
 
   try {
-    await connectAndBindTheme(app, {
+    themeBinding = await connectAndBindTheme(app, {
+      themePreference: getCurrentThemePreference(),
+      getThemePreference: () => getCurrentThemePreference(),
       onChange: (ctx) => handleHostContextChange(ctx),
     });
+    setThemeBindingHandle(themeBinding);
   } catch (err) {
     showError(`Failed to connect Speedgrapher to MCP App host: ${err.message}`);
     return;

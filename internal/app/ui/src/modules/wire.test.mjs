@@ -127,3 +127,23 @@ test('Worktree line is emitted ONLY for linked worktrees', () => {
   });
   assert.equal(none.includes('Worktree:'), false);
 });
+
+test('canonical pointer rule never mixes File: and Resource: for scratch drafts', () => {
+  const scratch = formatAgentEnvelope({
+    contextType: 'Scratch Draft',
+    note: 'Tighten the opening.',
+    resourceUri: 'speedgrapher://scratch/sess-1/untitled.md',
+    contextLines: ['Draft intro paragraph.'],
+  });
+  assert.equal(assertPlainTextEnvelope(scratch), true);
+  assert.match(scratch, /^Resource: speedgrapher:\/\/scratch\/sess-1\/untitled\.md$/m);
+  assert.equal(scratch.includes('File:'), false);
+
+  const disk = formatAgentEnvelope({
+    contextType: 'Document Pointer',
+    filePath: '/Users/dev/docs/post.md',
+    resourceUri: 'speedgrapher://scratch/sess-1/untitled.md',
+  });
+  assert.match(disk, /^File: \/Users\/dev\/docs\/post\.md$/m);
+  assert.equal(disk.includes('Resource:'), false);
+});

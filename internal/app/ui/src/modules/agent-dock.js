@@ -17,7 +17,6 @@
 // - Send (Filled Primary) -> sendMessage ONLY (never silently overwrites updateModelContext).
 // - Emits strictly canonical plain-text wire envelopes (zero raw Markdown syntax).
 
-import { formatUnboundEnvelope } from '@danicat/mcp-app-kit-ui/bind';
 import {
   state,
   setHidden,
@@ -37,7 +36,7 @@ import {
 import { getTotalReviewComments, serializeBlocksToMarkdown } from './markdown.js';
 import { suggestFilenameFromDraft } from './sync.js';
 import { ICONS } from './icons.js';
-import { buildSpeedgrapherEnvelope, sanitizePlainTextSegment } from './wire.js';
+import { buildSpeedgrapherEnvelope, formatAgentEnvelope, sanitizePlainTextSegment } from './wire.js';
 
 let dockBound = false;
 let dockCallbacks = {};
@@ -272,7 +271,7 @@ function buildCurrentEnvelopeAndSummary(mode = 'send', scratch = null) {
     parts.push(state.filePath ? pathBasename(state.filePath) : 'Draft');
   }
 
-  if (!state.workspacePath && !state.filePath && scratch?.resourceUri) {
+  if (!state.filePath && !state.hostFileUri && scratch?.resourceUri) {
     const contextLines = [];
     let contextType = 'Scratch Draft';
     if (notesActive && selActive) {
@@ -302,12 +301,12 @@ function buildCurrentEnvelopeAndSummary(mode = 'send', scratch = null) {
           ? `Context note: ${sanitizePlainTextSegment(note, 2000)}`
           : 'Passive context for my next chat message.'
         : sanitizePlainTextSegment(note, 2000);
-    const envelope = formatUnboundEnvelope(userMessage, {
+    const envelope = formatAgentEnvelope({
       appName: 'Speedgrapher',
       contextType,
-      mode: 'scratch-resource',
+      note: userMessage,
       resourceUri: scratch.resourceUri,
-      context: contextLines.join('\n'),
+      contextLines,
     });
     return {
       envelope,
@@ -333,7 +332,7 @@ function buildCurrentEnvelopeAndSummary(mode = 'send', scratch = null) {
     envelope,
     note,
     summaryLabel: parts.join(' + '),
-    shouldFlushDisk: notesActive && Boolean(state.filePath),
+    shouldFlushDisk: Boolean(state.filePath),
     resourceLink: null,
   };
 }
@@ -344,12 +343,12 @@ async function handleDockAttach() {
     return;
   }
   try {
-    const scratch = !state.workspacePath && !state.filePath ? await ensureScratchResource() : null;
+    const scratch = !state.filePath && !state.hostFileUri ? await ensureScratchResource() : null;
     const { envelope, summaryLabel, shouldFlushDisk, resourceLink } = buildCurrentEnvelopeAndSummary('attach', scratch);
     if (shouldFlushDisk && dockCallbacks.onFlushDisk) {
-      await dockCallbacks.onFlushDisk('Synced review notes before attaching context');
+      await dockCallbacks.onFlushDisk('Synced pending edits before attaching context');
     }
-    await attachContextToModel(envelope, resourceLink);
+    await attachContextToModel(envelope, resourceLink, summaryLabel);
     state.attachedContextSummary = summaryLabel;
     state.lastAttachedEnvelope = envelope;
     renderAgentDock();
@@ -367,20 +366,17 @@ async function handleDockSend() {
   }
   const input = document.getElementById('dock-composer-input');
   try {
-    const scratch = !state.workspacePath && !state.filePath ? await ensureScratchResource() : null;
+    const scratch = !state.filePath && !state.hostFileUri ? await ensureScratchResource() : null;
     let { envelope, note, summaryLabel, shouldFlushDisk } = buildCurrentEnvelopeAndSummary('send', scratch);
     // Never pass identical text to both updateModelContext and sendMessage.
     if (state.attachedContextSummary && state.lastAttachedEnvelope && envelope === state.lastAttachedEnvelope) {
       if (scratch?.resourceUri) {
-        envelope = formatUnboundEnvelope(
-          note || `Please use the attached context (${state.attachedContextSummary}) to help with this draft.`,
-          {
-            appName: 'Speedgrapher',
-            contextType: 'Scratch Draft',
-            mode: 'scratch-resource',
-            resourceUri: scratch.resourceUri,
-          }
-        );
+        envelope = formatAgentEnvelope({
+          appName: 'Speedgrapher',
+          contextType: 'Scratch Draft',
+          note: note || `Please use the attached context (${state.attachedContextSummary}) to help with this draft.`,
+          resourceUri: scratch.resourceUri,
+        });
       } else {
         envelope = buildSpeedgrapherEnvelope({
           filePath: state.filePath || '',
@@ -393,7 +389,7 @@ async function handleDockSend() {
       }
     }
     if (shouldFlushDisk && dockCallbacks.onFlushDisk) {
-      await dockCallbacks.onFlushDisk('Synced review notes before sending to chat');
+      await dockCallbacks.onFlushDisk('Synced pending edits before sending to chat');
     }
     // Strict 2-Action Split: Send calls sendMessage ONLY and NEVER overwrites updateModelContext.
     await sendMessageToChat(envelope);

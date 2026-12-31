@@ -25,7 +25,7 @@ Speedgrapher uses a four-zone side-pane layout designed for narrow panels withou
 
 | Zone | What it holds |
 | :--- | :--- |
-| **1. Top bar** | Pastel Speedgrapher mark, active filename switcher (`⌘O`), mode buttons (**Reader**, **Editor**, **Reviewer**, **Raw**), **Bind to Workspace** control, and **Settings** (`⌘,`). |
+| **1. Top bar** | Pastel Speedgrapher mark, active filename switcher (`⌘O`), compact file actions (`New`, `Open`, `Save`), mode buttons (**Reader**, **Editor**, **Reviewer**, **Raw**), **Folder Switcher** (`Browse...` + Recent folders), and **Settings** (`⌘,`). |
 | **2. Contextual strip** | Collapses in **Reader** mode and when no document is open. In other modes, holds icon toggles for **Heatmap**, **Slop**, **Vale**, and **Fog** lenses, **SEO & GEO** (`G`), undo/redo, **AI Rewrite** (`⇧⌘K`), and **Save** (`⌘S`). |
 | **3. Main stage** | Clean document sheet with inline local images, clickable Hugo `ref` and `relref` links, and inline drawers for file browsing (`$HOME` or bound workspace), search audits, and review notes. |
 | **4. Agent Dock** | Dedicated to **Host AI** (your main coding agent). Stages chips (`Review Notes`, active line range, or a file/scratch resource pointer) without dumping full files inline. Click **Attach** (`⇧⌘↵`) to queue items for your next chat message (`updateModelContext`), or **Send** (`⌘↵`) to start an agent turn right away (`sendMessage`) without replacing queued items. |
@@ -39,15 +39,15 @@ Speedgrapher uses a four-zone side-pane layout designed for narrow panels withou
 
 ## Settings and configuration
 
-Speedgrapher splits sign-in settings, project choices, and display options into three layers:
+Speedgrapher separates App AI credentials from two-tier non-secret preferences:
 
-| Layer | Where it lives | What it controls | Editable in Settings (`⌘,`)? |
+| Tier | Where it lives | What it controls | Editable in Settings (`⌘,`)? |
 | :--- | :--- | :--- | :--- |
-| **1. AI Authentication** | `${PLUGIN_DATA}/.env` (`0600`) and Google Cloud ADC | Sign-in (`GOOGLE_GENAI_USE_ENTERPRISE=true` + `GOOGLE_CLOUD_PROJECT`/`GOOGLE_CLOUD_LOCATION` with ADC, or `GOOGLE_GENAI_USE_ENTERPRISE=false` + `GEMINI_API_KEY`). | **Configure AI support** in Settings (non-secret Enterprise fields) or `speedgrapher setup auth`. |
-| **2. Workspace** | `.vale.ini`, `accept.txt`, and `${PLUGIN_DATA}/studio-state/workspaces/<hash>.json` | Optional workspace model, thinking depth, SEO page type (`Auto`, `Page`, `Docs`), target keyword, and project vs. global grammar rules and allowed words. | **Yes.** Saves right away, with a **Reset** button to return to defaults. |
-| **3. Appearance & Chat** | `${PLUGIN_DATA}/preferences.json` | Theme (`Match app`, `Light`, `Dark`), line numbers in chat handoff, and active lenses. | **Yes.** Saves right away. |
+| **App AI Authentication** | `${PLUGIN_DATA}/.env` (`0600`) and Google Cloud ADC | Sign-in (`GOOGLE_GENAI_USE_ENTERPRISE=true` + `GOOGLE_CLOUD_PROJECT`/`GOOGLE_CLOUD_LOCATION` with ADC, or `GOOGLE_GENAI_USE_ENTERPRISE=false` + `GEMINI_API_KEY`). | **Configure App AI** in Settings (non-secret Enterprise fields) or `speedgrapher setup auth`. |
+| **General** | `${PLUGIN_DATA}/settings.json` | Default theme (`System`, `Light`, `Dark`), toolbar layout, default mode, SEO profile, active lenses, line ranges in Host AI handoffs, and App AI model. | **Yes.** Transactional **Save** / **Cancel** in Settings. |
+| **This Workspace** | `<workspace>/.speedgrapher/settings.json`, `.vale.ini`, and `accept.txt` | Optional per-project overrides for any General setting plus project vs. global Vale rules and allowed vocabulary. | **Yes.** Per-key **Reset to General** or **Reset all overrides**. |
 
-To turn on **App AI** rewrites, **3 Angles**, **Resolve Notes**, and **AI Fix**, open **Settings -> Configure AI support** in the side pane (or click any **App AI** button to configure lazily), or run the cross-platform CLI:
+To turn on **App AI** rewrites, **3 Angles**, **Resolve Notes**, and **AI Fix**, open **Settings -> Configure App AI** in the side pane (or click any **App AI** button to configure lazily), or run the cross-platform CLI:
 
 ```bash
 speedgrapher setup auth --init                                            # Create mode-0600 .env template for GEMINI_API_KEY
@@ -62,7 +62,7 @@ Antigravity launches `speedgrapher mcp` automatically through [`mcp_config.json`
 
 | MCP tool | Purpose | Reference / alarm |
 | :--- | :--- | :--- |
-| `open_speedgrapher` | Opens a Markdown file or binds the active workspace in the side pane. | Side-pane UI |
+| `open_speedgrapher` | Opens a Markdown file or project folder in the side pane. | Side-pane UI |
 | `fog` | Measures Gunning Fog grade level, complex word spans, undefined acronyms, and corporate jargon. | Alarm `> 16` (`12–14` rough ref) |
 | `slop` | Scores canned phrases, AI buzzwords, filler words, and rhythm variance (0 to 100). | `< 20` clean, alarm `>= 25` |
 | `vale` | Runs [Vale](https://vale.sh) grammar and style rules (`Google`, `proselint`, `write-good`). | Grammar clean; style optional |
@@ -117,5 +117,5 @@ This is not an officially supported Google product.
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="https://danicat.dev">=^.^= Cat-Verse Plugins</a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://github.com/danicat/catwalk">Catwalk →</a>
+  <a href="https://github.com/danicat/tabby">Tabby →</a>
 </p>

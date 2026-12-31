@@ -35,10 +35,10 @@ permissions:
 
 jobs:
   ci:
-    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@a441266ae75fc141489abeb4ca0c4a0fc5c6057e
+    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@85b79dbd1dfc758edf40e21316dad58e195911f0
     with:
       ui-dir: 'internal/app/ui'
       ui-test-cmd: 'npm test'
       html-bundle-path: 'internal/app/ui/dist/index.html'
       check-launcher: true
-      kit-ref: 'a441266ae75fc141489abeb4ca0c4a0fc5c6057e'
+      kit-ref: '85b79dbd1dfc758edf40e21316dad58e195911f0'

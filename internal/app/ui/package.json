@@ -6,11 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test src/modules/wire.test.mjs src/modules/renderer.test.mjs src/modules/viewer.test.mjs",
-    "qa:smoke": "node ./smoke.mjs"
+    "test": "node --test src/modules/wire.test.mjs src/modules/renderer.test.mjs src/modules/viewer.test.mjs"
   },
   "dependencies": {
-    "@danicat/mcp-app-kit-ui": "https://github.com/danicat/mcp-app-kit/releases/download/v0.4.0/mcp-app-kit-ui-0.4.0.tgz",
+    "@danicat/mcp-app-kit-ui": "https://github.com/danicat/mcp-app-kit/releases/download/v0.6.0/mcp-app-kit-ui-0.6.0.tgz",
     "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@tiptap/core": "^3.35.1",
     "@tiptap/extension-link": "^3.35.1",
@@ -22,7 +21,6 @@
     "@tiptap/starter-kit": "^3.35.1"
   },
   "devDependencies": {
-    "playwright-core": "^1.53.1",
     "vite": "^6.2.0",
     "vite-plugin-singlefile": "^2.2.0"
   }

@@ -50,7 +50,7 @@ func TestModelVisibleParityToolsRegistration(t *testing.T) {
 		}
 	}
 
-	for _, appOnly := range []string{"app_ai_rewrite", "app_tournament", "app_test_model", "app_wait_workspace_bind"} {
+	for _, appOnly := range []string{"app_ai_rewrite", "app_tournament", "app_test_model"} {
 		tl := byName[appOnly]
 		if tl == nil {
 			t.Fatalf("expected app-only tool %q to be registered", appOnly)

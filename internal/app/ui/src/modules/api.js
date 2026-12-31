@@ -195,7 +195,6 @@ export async function callMcpTool(name, args = {}, options = {}) {
     const toolArgs = { ...(args || {}) };
     if (
       name.startsWith('app_') &&
-      name !== 'app_wait_workspace_bind' &&
       name !== 'app_configure_enterprise_auth' &&
       name !== 'app_refresh_auth' &&
       name !== 'app_save_scratch' &&
@@ -259,20 +258,37 @@ export async function openExternalLink(url) {
   return !res?.isError;
 }
 
-export async function attachContextToModel(text, resourceLink = null) {
-  if (!mcpApp || !state.hostCapabilities?.updateModelContext) {
+export async function attachContextToModel(text, resourceLink = null, label = '') {
+  const cap = state.hostCapabilities?.updateModelContext;
+  if (!mcpApp || !cap) {
     return false;
   }
+  const supportsResourceLink = Boolean(
+    cap && typeof cap === 'object' ? cap.resourceLink !== false : false
+  );
+  const includeLink = Boolean(
+    supportsResourceLink && resourceLink && typeof resourceLink === 'object' && resourceLink.uri
+  );
+  const uiMeta = {};
+  if (label) uiMeta.label = String(label);
+  if (includeLink) uiMeta.group = 'speedgrapher-context';
+  const blockMeta = Object.keys(uiMeta).length > 0 ? { 'com.google.antigravity/ui': uiMeta } : undefined;
+
   const content = [];
   if (text) {
-    content.push({ type: 'text', text: String(text) });
+    content.push({
+      type: 'text',
+      text: String(text),
+      ...(blockMeta ? { _meta: blockMeta } : {}),
+    });
   }
-  if (resourceLink && typeof resourceLink === 'object' && resourceLink.uri) {
+  if (includeLink) {
     content.push({
       type: 'resource_link',
       uri: String(resourceLink.uri),
       name: String(resourceLink.name || 'untitled.md'),
       mimeType: String(resourceLink.mimeType || 'text/markdown'),
+      ...(blockMeta ? { _meta: blockMeta } : {}),
     });
   }
   const res = await mcpApp.updateModelContext({ content });

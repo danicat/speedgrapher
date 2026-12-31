@@ -18,7 +18,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,7 +31,6 @@ import (
 
 	"github.com/danicat/mcp-app-kit/auth"
 	"github.com/danicat/mcp-app-kit/auth/gemini"
-	"github.com/danicat/mcp-app-kit/bind"
 	"github.com/danicat/mcp-app-kit/drafts"
 	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/danicat/mcp-app-kit/scratch"
@@ -160,10 +158,6 @@ func setupTestMCPAppWithUI(t *testing.T, roots []*mcp.Root, valeBin string, adve
 		provider:  provider,
 		logger:    logger,
 		ai:        NewAIClient(authStore, provider, store, logger, pluginRoot),
-		bind: bind.NewStoreWithValidator(bind.Options{
-			TTL:        bind.DefaultTTL,
-			MaxEntries: 64,
-		}, bind.RejectScratchWorkspace(scratchStore.BaseDir(), func(b boundWorkspace) string { return b.WorkspaceDir })),
 	}
 	if err := rt.registerResource(server); err != nil {
 		t.Fatalf("registerResource: %v", err)
@@ -878,7 +872,6 @@ func TestUICapabilityGate(t *testing.T) {
 		"app_tournament",
 		"app_save_scratch",
 		"app_test_model",
-		"app_wait_workspace_bind",
 		"app_configure_enterprise_auth",
 		"app_refresh_auth",
 	} {
@@ -889,110 +882,6 @@ func TestUICapabilityGate(t *testing.T) {
 		if callErr == nil && !res.IsError {
 			t.Errorf("expected %s to reject non-UI client", toolName)
 		}
-	}
-}
-
-func TestConnectWorkspaceBindTokenRendezvous(t *testing.T) {
-	ctx := context.Background()
-	session, _, cleanup := setupTestMCPApp(t, nil, "")
-	defer cleanup()
-
-	wsDir := t.TempDir()
-	canonWS, _ := filepath.EvalSymlinks(wsDir)
-
-	// 1. Wait-then-fulfill with instant wakeup.
-	token1 := "bind_tok_alpha_1234567890"
-	type waitOut struct {
-		res *mcp.CallToolResult
-		err error
-	}
-	ch := make(chan waitOut, 1)
-	go func() {
-		r, e := session.CallTool(ctx, &mcp.CallToolParams{
-			Name: "app_wait_workspace_bind",
-			Arguments: map[string]any{
-				"bind_token": token1,
-				"timeout_ms": 5000,
-			},
-		})
-		ch <- waitOut{res: r, err: e}
-	}()
-
-	time.Sleep(50 * time.Millisecond)
-	openRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "open_speedgrapher",
-		Arguments: map[string]any{
-			"workspace":  wsDir,
-			"bind_token": token1,
-		},
-	})
-	if err != nil || openRes.IsError {
-		t.Fatalf("open_speedgrapher fulfill failed: err=%v res=%+v", err, openRes)
-	}
-
-	got := <-ch
-	if got.err != nil {
-		t.Fatalf("app_wait_workspace_bind failed: %v", got.err)
-	}
-	var bindOut WaitWorkspaceBindResult
-	decodeStructured(t, got.res, &bindOut)
-	if !bindOut.Bound || bindOut.WorkspaceDir != canonWS || bindOut.State == nil || bindOut.State.NeedsWorkspace {
-		t.Fatalf("unexpected bindOut: %+v", bindOut)
-	}
-
-	// Single-use: waiting again with token1 must not re-return the consumed slot.
-	replayRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_wait_workspace_bind",
-		Arguments: map[string]any{
-			"bind_token": token1,
-			"timeout_ms": 1000,
-		},
-	})
-	if err != nil {
-		t.Fatalf("replay wait failed: %v", err)
-	}
-	var replayOut WaitWorkspaceBindResult
-	decodeStructured(t, replayRes, &replayOut)
-	if replayOut.Bound {
-		t.Fatalf("expected consumed token to be single-use, got bound=true")
-	}
-
-	// 2. Fulfill-then-wait returns immediately.
-	token2 := "bind_tok_beta_9876543210"
-	if _, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "open_speedgrapher",
-		Arguments: map[string]any{
-			"workspace":  wsDir,
-			"bind_token": token2,
-		},
-	}); err != nil {
-		t.Fatalf("fulfill token2: %v", err)
-	}
-	waitRes2, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_wait_workspace_bind",
-		Arguments: map[string]any{
-			"bind_token": token2,
-			"timeout_ms": 2000,
-		},
-	})
-	if err != nil {
-		t.Fatalf("wait token2: %v", err)
-	}
-	var bindOut2 WaitWorkspaceBindResult
-	decodeStructured(t, waitRes2, &bindOut2)
-	if !bindOut2.Bound || bindOut2.WorkspaceDir != canonWS {
-		t.Fatalf("expected immediate bind on fulfill-then-wait, got %+v", bindOut2)
-	}
-
-	// 3. Invalid bind_token is rejected.
-	badRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_wait_workspace_bind",
-		Arguments: map[string]any{
-			"bind_token": "bad tok!",
-		},
-	})
-	if err == nil && !badRes.IsError {
-		t.Fatalf("expected invalid bind_token to be rejected")
 	}
 }
 
@@ -1541,86 +1430,6 @@ func TestUnboundHomeReadWriteAndConfinement(t *testing.T) {
 	}
 }
 
-func TestConnectWorkspaceBindErrorRejection(t *testing.T) {
-	ctx := context.Background()
-	session, _, cleanup := setupTestMCPApp(t, nil, "")
-	defer cleanup()
-
-	const reason = "No active workspace is attached to this conversation."
-
-	// 1. Wait-then-reject wakes up immediately with structured rejection (not an MCP tool error).
-	token1 := "bind_rej_alpha_1234567890"
-	type waitOut struct {
-		res *mcp.CallToolResult
-		err error
-	}
-	ch := make(chan waitOut, 1)
-	go func() {
-		r, e := session.CallTool(ctx, &mcp.CallToolParams{
-			Name: "app_wait_workspace_bind",
-			Arguments: map[string]any{
-				"bind_token": token1,
-				"timeout_ms": 5000,
-			},
-		})
-		ch <- waitOut{res: r, err: e}
-	}()
-
-	time.Sleep(40 * time.Millisecond)
-	openRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "open_speedgrapher",
-		Arguments: map[string]any{
-			"bind_token": token1,
-			"bind_error": reason,
-		},
-	})
-	if err != nil {
-		t.Fatalf("open_speedgrapher bind_error: %v", err)
-	}
-	var openOut OpenResult
-	decodeStructured(t, openRes, &openOut)
-	if !openOut.NeedsWorkspace || openOut.BindError != reason {
-		t.Fatalf("unexpected openOut on bind_error: %+v", openOut)
-	}
-
-	got := <-ch
-	if got.err != nil {
-		t.Fatalf("app_wait_workspace_bind rejected transport error: %v", got.err)
-	}
-	var waitRes WaitWorkspaceBindResult
-	decodeStructured(t, got.res, &waitRes)
-	if waitRes.Bound || !waitRes.Rejected || waitRes.RejectReason != reason {
-		t.Fatalf("expected structured rejection, got %+v", waitRes)
-	}
-
-	// 2. Reject-then-wait returns immediately with structured rejection.
-	token2 := "bind_rej_beta_9876543210"
-	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "open_speedgrapher",
-		Arguments: map[string]any{
-			"bind_token": token2,
-			"bind_error": reason,
-		},
-	}); err != nil || res.IsError {
-		t.Fatalf("open_speedgrapher pre-reject failed: err=%v res=%+v", err, res)
-	}
-	waitRes2, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_wait_workspace_bind",
-		Arguments: map[string]any{
-			"bind_token": token2,
-			"timeout_ms": 2000,
-		},
-	})
-	if err != nil {
-		t.Fatalf("app_wait_workspace_bind pre-reject: %v", err)
-	}
-	var waitOut2 WaitWorkspaceBindResult
-	decodeStructured(t, waitRes2, &waitOut2)
-	if waitOut2.Bound || !waitOut2.Rejected || waitOut2.RejectReason != reason {
-		t.Fatalf("expected immediate structured rejection, got %+v", waitOut2)
-	}
-}
-
 func TestScratchSaveAndReadResource(t *testing.T) {
 	ctx := context.Background()
 	session, _, cleanup := setupTestMCPApp(t, nil, "")
@@ -1803,7 +1612,7 @@ func TestTwoTierSettingsGlobalWorkspaceAndReset(t *testing.T) {
 	}
 }
 
-func TestRejectScratchWorkspaceBinding(t *testing.T) {
+func TestRejectScratchWorkspacePath(t *testing.T) {
 	ctx := context.Background()
 	session, rt, cleanup := setupTestMCPApp(t, nil, "")
 	defer cleanup()
@@ -1829,8 +1638,8 @@ func TestRejectScratchWorkspaceBinding(t *testing.T) {
 				msg += tc.Text
 			}
 		}
-		if !strings.Contains(msg, bind.ErrScratchWorkspace.Error()) {
-			t.Errorf("expected error mentioning %q, got %q", bind.ErrScratchWorkspace.Error(), msg)
+		if !strings.Contains(msg, scratch.ErrScratchPath.Error()) {
+			t.Errorf("expected error mentioning %q, got %q", scratch.ErrScratchPath.Error(), msg)
 		}
 	}
 
@@ -1843,10 +1652,13 @@ func TestRejectScratchWorkspaceBinding(t *testing.T) {
 		t.Fatalf("expected open_speedgrapher(workspace=scratchSubdir) to fail, got %+v", resSub)
 	}
 
-	// 3. Direct rt.bind.Fulfill with a scratch subdir fails with bind.ErrScratchWorkspace.
-	fulfillErr := rt.bind.Fulfill("bind_scratch_test_123456", boundWorkspace{WorkspaceDir: scratchSubdir})
-	if !errors.Is(fulfillErr, bind.ErrScratchWorkspace) {
-		t.Fatalf("rt.bind.Fulfill(scratchSubdir) err = %v, want errors.Is(_, bind.ErrScratchWorkspace)", fulfillErr)
+	// 3. app_get_state with workspace inside scratch subdir is also rejected.
+	resState, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_state",
+		Arguments: map[string]any{"workspace": scratchSubdir},
+	})
+	if err == nil && !resState.IsError {
+		t.Fatalf("expected app_get_state(workspace=scratchSubdir) to fail, got %+v", resState)
 	}
 }
 
